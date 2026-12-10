@@ -201,6 +201,21 @@ def parse_manifest(path):
                     info["launcher"] = c["name"]
     return info
 
+def enjarify_dir(t):
+    """the extracted enjarify, patched: its decoder does not sign-extend 32-bit literals (format 31i), so
+    `const-wide/32 vA, #0x80000000` became +2147483648L instead of -2147483648L (guava Ints.saturatedCast then
+    returned MIN_VALUE; K-tune 2026-12-10). Idempotent."""
+    ejroot = os.path.join(t, "enjarify")
+    if not os.path.isdir(ejroot): return None
+    ej = os.path.join(ejroot, os.listdir(ejroot)[0])
+    f = os.path.join(ej, "enjarify", "dalvikformats.py")
+    src = open(f).read()
+    old = "    elif fmt[2] == 't' and size == 3:\n        results[-1] = sign(results[-1], 32)\n"
+    new = "    elif (fmt[2] == 't' or fmt[2] == 'i') and size == 3:   # apkrun patch: 31i literals are signed\n        results[-1] = sign(results[-1], 32)\n"
+    if old in src: open(f, "w").write(src.replace(old, new))
+    elif "apkrun patch" not in src: log("WARNING: could not patch enjarify's 31i sign extension (source changed)")
+    return ej
+
 def prepare(apk, args):
     """decode manifest/resources, convert dex->jar, build Robolectric config. Cached by APK hash."""
     apk = os.path.abspath(apk)
@@ -223,11 +238,13 @@ def prepare(apk, args):
         # dex -> jar
         jar = os.path.join(wd, "app.jar")
         rc, o = dex2jar_all(apk, jar, wd, t)
+        if "DEX2JAR_OOM" in o:
+            notes.append("dex2jar ran out of memory on " + o.split("DEX2JAR_OOM ", 1)[1].strip() + ": classes it could not finish come from enjarify (less exact)")
         errzip = os.path.join(wd, "app-error.zip")
         conv = "dex2jar"
         if not os.path.exists(jar) or os.path.getsize(jar) < 100:
             notes.append("dex2jar failed; used enjarify")
-            ej = os.path.join(t, "enjarify", os.listdir(os.path.join(t, "enjarify"))[0])
+            ej = enjarify_dir(t)
             rc, o2 = sh([sys.executable, "-m", "enjarify.main", apk, "-f", "-o", jar], cwd=ej)
             conv = "enjarify"
             if not os.path.exists(jar):
@@ -277,7 +294,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 5   # bump when prepare() output changes, so cached work dirs are rebuilt
+PREP_VERSION = 8   # bump when prepare() output changes, so cached work dirs are rebuilt
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -288,20 +305,33 @@ def dex2jar_all(apk, jar, wd, t):
     23 dex files: 25k of 62k classes, 2026-12-10); the rest then came from enjarify, which translates
     `const-wide/32 #80000000` as +2147483648 instead of -2147483648 (guava Ints.saturatedCast returned MIN_VALUE, every
     Robolectric scenario died in ShadowAssetManager.<clinit>). Each dex alone converts correctly. Run them in parallel,
-    merge in load order: on a device the first dex that defines a class wins."""
-    d2j = os.path.join(t, "dex-tools-2.4.39", "d2j-dex2jar.sh")
+    merge in load order: on a device the first dex that defines a class wins.
+    -dsn: by default dex2jar renames '-' in member names to '_' (Kotlin's `Result.constructor-impl` became
+    `constructor_impl`); the app's own calls were renamed too, but the harness's kotlin-reflect was not ->
+    NoSuchMethodError in CacheByClassKt.<clinit>, every Koin/Room user failed (K-tune MainActivity)."""
+    d2j_lib = os.path.join(t, "dex-tools-2.4.39", "lib")
     with zipfile.ZipFile(apk) as z:
         dexes = sorted((n for n in z.namelist() if re.match(r"classes\d*\.dex$", n)), key=dex_index)
-        if len(dexes) <= 1:
-            return sh(["sh", d2j, "-f", "-o", jar, apk])
         dd = os.path.join(wd, "dex"); shutil.rmtree(dd, ignore_errors=True); os.makedirs(dd)
         for n in dexes: z.extract(n, dd)
+    # d2j-dex2jar.sh hard-codes -Xmx2048m: on a big dex it runs out of heap HALF-WAY and still writes a partial jar
+    # (K-tune: OutOfMemoryError in UnSSATransformer, thousands of classes silently missing). Call it with a heap
+    # sized to this machine instead, and report any OOM.
+    workers = max(1, min(len(dexes), os.cpu_count() or 1))
+    mem_mb = 2048
+    try: mem_mb = int(re.search(r"MemAvailable:\s+(\d+)", open("/proc/meminfo").read()).group(1)) // 1024
+    except Exception: pass
+    while workers > 1 and mem_mb * 0.7 / workers < 3072: workers -= 1
+    heap = max(1536, min(8192, int(mem_mb * 0.7 / workers)))
+    cmd0 = ["java", f"-Xmx{heap}m", "-cp", os.path.join(d2j_lib, "*"), "com.googlecode.dex2jar.tools.Dex2jarCmd", "-dsn", "-f"]
     from concurrent.futures import ThreadPoolExecutor
     def one(n):
-        try: return sh(["sh", d2j, "-f", "-o", os.path.join(dd, n[:-4] + ".jar"), os.path.join(dd, n)])
+        try: return sh(cmd0 + ["-o", os.path.join(dd, n[:-4] + ".jar"), os.path.join(dd, n)])
         except subprocess.TimeoutExpired: return 124, f"{n}: dex2jar timeout"
-    with ThreadPoolExecutor(max(1, min(len(dexes), (os.cpu_count() or 1)))) as ex:
+    with ThreadPoolExecutor(workers) as ex:
         outs = list(ex.map(one, dexes))
+    oom = [n for n, (rc, o) in zip(dexes, outs) if "OutOfMemoryError" in o]
+    if oom: log(f"WARNING: dex2jar ran out of memory ({heap} MB heap) on {', '.join(oom)}: classes from it may be missing")
     seen, log_out, bad = set(), [], 0
     with zipfile.ZipFile(jar, "w", zipfile.ZIP_DEFLATED) as zo:
         for n, (rc, o) in zip(dexes, outs):
@@ -321,7 +351,7 @@ def dex2jar_all(apk, jar, wd, t):
                     for e in zi.infolist():
                         ze.writestr(os.path.basename(ez)[:-10] + "/" + e.filename, zi.read(e.filename))
     shutil.rmtree(dd, ignore_errors=True)
-    return (1 if bad == len(dexes) else 0), "\n".join(log_out)
+    return (1 if bad == len(dexes) else 0), "\n".join(log_out) + (f"\nDEX2JAR_OOM {' '.join(oom)} heap={heap}MB" if oom else "")
 
 def runtime_jars():
     """classes that must win over the app's copy: the Android framework (boot class path on a device) and the
@@ -333,10 +363,10 @@ def runtime_jars():
 
 def fix_jar(apk, jar, wd, t):
     """cross-check dex2jar with enjarify and drop runtime duplicates (see harness/src/apkrun/JarFix.java)."""
-    enj = os.path.join(wd, "app-enjarify.jar"); err = ""
-    ejroot = os.path.join(t, "enjarify")
-    if not os.path.exists(enj) and os.path.isdir(ejroot):
-        ej = os.path.join(ejroot, os.listdir(ejroot)[0])
+    enj = os.path.join(wd, "app-enjarify-v2.jar"); err = ""   # v2: patched enjarify (signed 31i literals)
+    for stale in glob.glob(os.path.join(wd, "app-enjarify.jar")): os.remove(stale)
+    ej = enjarify_dir(t)
+    if not os.path.exists(enj) and ej:
         try:
             rc, o = sh([sys.executable, "-m", "enjarify.main", apk, "-f", "-o", enj], cwd=ej, timeout=int(os.environ.get("APKRUN_ENJARIFY_TIMEOUT", "600")))
             if rc: err = clean(o)[-200:]
@@ -441,15 +471,43 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     shell_log = os.path.join(run_dir, "shell.log")
     open(shell_log, "w").close()   # one log per run; scenarios read their own part (see Harness.shellSince)
     env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log)
-    cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true",
-           f"-Drobolectric.dependency.dir={os.path.join(DEPS, 'android-all')}", f"-Dapkrun.scenarios={scen_p}", f"-Dapkrun.outdir={res_dir}",
-           "-cp", ":".join(cp), "org.junit.runner.JUnitCore", "apkrun.Harness"]
+    def jvm(scen_file):
+        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true",
+               f"-XX:ErrorFile={os.path.join(run_dir, 'hs_err_%p.log')}",
+               f"-Drobolectric.dependency.dir={os.path.join(DEPS, 'android-all')}", f"-Dapkrun.scenarios={scen_file}", f"-Dapkrun.outdir={res_dir}",
+               "-cp", ":".join(cp), "org.junit.runner.JUnitCore", "apkrun.Harness"]
+        try:
+            rc, o = sh(cmd, timeout=timeout, env=env)
+            return rc, o, False
+        except subprocess.TimeoutExpired as e:
+            return -9, (e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")), True
+    for f in glob.glob(os.path.join(run_dir, "hs_err_*.log")): os.remove(f)
     t0 = time.time()
-    try:
-        rc, out = sh(cmd, timeout=timeout, env=env)
-        timed_out = False
-    except subprocess.TimeoutExpired as e:
-        rc, out, timed_out = -9, (e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")), True
+    rc, out, timed_out = jvm(scen_p)
+    # One broken converted method can make the JVM itself abort (e.g. "Illegal class file ... in method observeReads"
+    # while the GC maps a Compose frame, K-tune 2026-12-10): every later scenario was lost. The scenario that was running
+    # is marked as a JVM crash and the remaining ones run again in a new JVM.
+    crashed = {}
+    for attempt in range(8):
+        if timed_out or "Tests run:" in out or "OK (" in out: break
+        missing = [i for i in range(len(scenarios)) if not os.path.exists(os.path.join(res_dir, f"result-{i}.json")) and i not in crashed]
+        if not missing or "callApplicationOnCreate" in out: break
+        errs = sorted(glob.glob(os.path.join(run_dir, "hs_err_*.log")), key=os.path.getmtime)
+        info = ""
+        if errs:
+            txt = open(errs[-1], errors="replace").read()
+            info = "\n".join(l for l in txt.splitlines()[:12] if l.startswith("#  ") or "fatal error" in l)
+            fr = [l for l in txt.splitlines() if l.startswith("j  ")][:6]
+            if fr: info += "\nJava frames at the crash:\n" + "\n".join(fr)
+            for f in errs: os.rename(f, f + ".seen")
+        crashed[missing[0]] = (info or clean(out)[-1500:])
+        rest = missing[1:]
+        if not rest: break
+        log(f"JVM died during scenario {missing[0]} ({scenarios[missing[0]]['name']}); re-running {len(rest)} remaining scenario(s) in a new JVM")
+        sub = os.path.join(run_dir, f"scenarios-rerun{attempt}.json")
+        json.dump({"package": meta["package"], "scenarios": [dict(scenarios[i], _index=i) for i in rest]}, open(sub, "w"), ensure_ascii=False, indent=1)
+        rc, o2, timed_out = jvm(sub)
+        out += "\n\n===== re-run after JVM crash =====\n" + o2
     dur = time.time() - t0
     try: meta["_shell_all"] = [l.rstrip("\n") for l in open(shell_log, encoding="utf-8", errors="replace") if l.strip()]
     except OSError: meta["_shell_all"] = []
@@ -459,6 +517,10 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         p = os.path.join(res_dir, f"result-{i}.json")
         if os.path.exists(p):
             results.append(json.load(open(p)))
+        elif i in crashed:
+            results.append({"name": s["name"], "status": "FAIL", "category": "jvm_crash",
+                            "stack": "The JVM itself aborted during this scenario (not a Java exception). Usually a method the dex->jar "
+                                     "conversion translated wrongly; the scenarios after it ran in a new JVM.\n" + crashed[i]})
         else:
             c_out = clean(out)
             if "callApplicationOnCreate" in c_out and not timed_out:
@@ -635,7 +697,9 @@ def main():
     ab.add_argument("--full", action="store_true", help="keep all Google apps (default: disable the ones not needed for testing, to save CPU)")
     ab.add_argument("--no-gms", action="store_true", help="also disable Google Play services (faster; apps that need Play services will fail)")
     ar = asp.add_parser("run"); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=20)
-    ar.add_argument("--tap", action="append", help="x,y tap after launch (repeatable)"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
+    ar.add_argument("--tap", action="append", help="after launch, in order (repeatable): 'x,y' or 'text:<visible text>'; screenshot after each")
+    ar.add_argument("--explore", type=int, default=0, metavar="N", help="tap up to N clickable elements, screen by screen (Compose too), screenshot after each")
+    ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow)"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "env":
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E

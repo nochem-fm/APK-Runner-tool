@@ -320,18 +320,117 @@ def run(a):
     if fatal:
         i = log_all.find("FATAL EXCEPTION"); add("no crash / ANR in logcat", "FAIL", log_all[i:i + 1800] if i >= 0 else "\n".join(fatal[:10]))
     else: add("no crash / ANR in logcat", "PASS", "no FATAL EXCEPTION / ANR for this package")
-    for step in (a.tap or []):
-        x, y = step.split(","); adb("shell", "input", "tap", x, y); time.sleep(2)
-        rc, o = adb("shell", "pidof", pkg); add(f"tap {x},{y} then process alive", "PASS" if o.strip() else "FAIL", o.strip())
     shot = os.path.join(out, "screen.png")
-    r = subprocess.run([ADB, "exec-out", "screencap", "-p"], capture_output=True, timeout=60)
-    if r.returncode == 0 and r.stdout[:4] == b"\x89PNG":
-        open(shot, "wb").write(r.stdout); add("screenshot", "PASS", shot)
+    if screencap(shot): add("screenshot", "PASS", shot)
     else: add("screenshot", "WARN", "screencap failed")
+    # ---- interaction: the point of the tool is to USE the app (taps), not only to open it
+    shots = os.path.join(out, "screens"); taps = []
+    if a.tap or a.explore:
+        os.makedirs(shots, exist_ok=True)
+        for f in os.listdir(shots): os.remove(os.path.join(shots, f))
+    for i, step in enumerate(a.tap or [], 1):
+        taps.append(tap_step(pkg, step, i, shots, a.tap_wait, add))
+    if a.explore: taps += explore(pkg, a.explore, len(taps) + 1, shots, a.tap_wait, add)
+    if taps:
+        rc, log2 = adb("logcat", "-d", "-b", "main,system,crash,events", "-v", "threadtime", timeout=120)
+        open(os.path.join(out, "logcat.txt"), "w").write(log2)
+        f2 = [l for l in log2.splitlines() if ("Process: " + pkg + ",") in l or ("ANR in " + pkg) in l]   # AndroidRuntime prints "Process: <pkg>, PID: n" under FATAL EXCEPTION
+        if f2 and not fatal:
+            i = log2.find("FATAL EXCEPTION"); add("no crash / ANR during taps", "FAIL", log2[i:i + 1800] if i >= 0 else "\n".join(f2[:10]))
+        elif not fatal: add("no crash / ANR during taps", "PASS", f"{len(taps)} tap(s)")
     rc, o = adb("shell", "su", "0", "id", timeout=15)
     add("root shell (su 0 id)", "PASS" if "uid=0" in o else "WARN", o.strip()[:120] + ("" if "uid=0" in o else "   (userdebug image should allow `adb root`; not available -> root-only features untestable)"))
     if a.uninstall: adb("uninstall", pkg)
     return finish(a, apk, pkg, res, out, t0)
+
+# ------------------------------------------------------------------ interaction (taps, UI tree)
+def screencap(path):
+    try: r = subprocess.run([ADB, "exec-out", "screencap", "-p"], capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired: return False
+    if r.returncode == 0 and r.stdout[:4] == b"\x89PNG":
+        open(path, "wb").write(r.stdout); return True
+    return False
+
+def ui_nodes():
+    """uiautomator view of the screen (also sees Jetpack Compose, which exposes semantics to accessibility).
+    Each clickable node gets a label made of its own and its descendants' text/content-desc. ~15 s under TCG."""
+    import xml.etree.ElementTree as ET
+    rc, o = adb("shell", "uiautomator dump /data/local/tmp/apkrun-ui.xml >/dev/null 2>&1; cat /data/local/tmp/apkrun-ui.xml", timeout=120)
+    i = o.find("<?xml")
+    if rc != 0 or i < 0: return None
+    try: root = ET.fromstring(o[i:o.rfind(">") + 1])
+    except ET.ParseError: return None
+    def texts(n): return [t for t in (x.get("text") or x.get("content-desc") for x in n.iter("node")) if t]
+    res = []
+    for n in root.iter("node"):
+        m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds") or "")
+        if not m: continue
+        x1, y1, x2, y2 = map(int, m.groups())
+        if x2 <= x1 or y2 <= y1: continue
+        res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true", "text": n.get("text") or "",
+                    "desc": n.get("content-desc") or "", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
+                    "bounds": n.get("bounds")})
+    return res
+
+def screen_texts(nodes): return [n["text"] or n["desc"] for n in nodes if n["text"] or n["desc"]]
+
+def after_tap(pkg, i, label, shots, wait, add, before):
+    time.sleep(wait)
+    alive = bool(adb("shell", "pidof", pkg)[1].strip())
+    path = os.path.join(shots, f"tap-{i:02d}.png"); shot_ok = screencap(path)
+    nodes = ui_nodes() or []
+    now = screen_texts(nodes); fg = {n["pkg"] for n in nodes}
+    if not alive: what = "APP PROCESS GONE (crash or exit)"
+    elif nodes and pkg not in fg: what = "left the app (now on " + ", ".join(sorted(p for p in fg if p)) + ")"
+    elif before is not None and now == before: what = "screen did not change"
+    else: what = "screen changed: " + " | ".join(t for t in now if t not in (before or []))[:200]
+    add(f"tap {i}: {label}", "PASS" if alive else "FAIL", what + (f"   screenshot: {path}" if shot_ok else "   (no screenshot)"),
+        screenshot=path if shot_ok else None)
+    return {"i": i, "label": label, "alive": alive, "result": what, "screenshot": path if shot_ok else None}, nodes
+
+def tap_step(pkg, step, i, shots, wait, add):
+    """step = "x,y" or "text:<visible text or content-desc>" (substring; the clickable that contains it is tapped)."""
+    nodes = ui_nodes() or []; before = screen_texts(nodes)
+    if step.startswith("text:"):
+        want = step[5:]
+        hit = [n for n in nodes if n["clickable"] and want in n["label"]] or [n for n in nodes if want in (n["text"] + n["desc"])]
+        if not hit:
+            add(f"tap {i}: text '{want}'", "FAIL", "not found on screen. Visible: " + " | ".join(before)[:300]); return {"i": i, "label": want, "alive": None, "result": "not found"}
+        x, y, label = hit[0]["x"], hit[0]["y"], f"'{want}' at {hit[0]['x']},{hit[0]['y']}"
+    else:
+        x, y = (int(v) for v in step.split(",")); label = f"{x},{y}"
+    adb("shell", "input", "tap", str(x), str(y))
+    return after_tap(pkg, i, label, shots, wait, add, before)[0]
+
+def explore(pkg, max_taps, start_i, shots, wait, add):
+    """Tap every clickable element of the app once, screen by screen (like a person trying each button).
+    Screens are told apart by their visible text; BACK is pressed when nothing new is left or the app was left."""
+    done, out, i, nodes, backs = set(), [], start_i, ui_nodes() or [], 0
+    while len(out) < max_taps:
+        if nodes and pkg not in {n["pkg"] for n in nodes}:
+            adb("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(wait); nodes = ui_nodes() or []; continue
+        # a screen is identified by its clickable elements, not all its text: a status/error line appearing after a tap
+        # (e.g. "cannot open the privacy policy") must not make the same buttons look new (K-tune: re-tapped in a loop)
+        sig = tuple(sorted(n["label"] or n["bounds"] for n in nodes if n["clickable"] and n["pkg"] == pkg))
+        cand = [n for n in nodes if n["clickable"] and n["pkg"] == pkg and (sig, n["label"] or n["bounds"]) not in done]
+        # try what was never tapped anywhere first, "back"-like buttons last (they only undo progress)
+        backish = lambda n: bool(re.search(r"(?i)\bback\b|navigate up|חזרה|חזור|סגור|close", n["label"]))
+        tapped = {k[1] for k in done}
+        cand.sort(key=lambda n: (backish(n), (n["label"] or n["bounds"]) in tapped))
+        if not cand:
+            backs += 1
+            if backs > 3: break
+            adb("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(wait)
+            nodes = ui_nodes() or []
+            if not bool(adb("shell", "pidof", pkg)[1].strip()) or (nodes and pkg not in {n["pkg"] for n in nodes}): break
+            continue
+        backs = 0
+        n = cand[0]; done.add((sig, n["label"] or n["bounds"]))
+        adb("shell", "input", "tap", str(n["x"]), str(n["y"]))
+        r, nodes = after_tap(pkg, i, f"explore '{n['label'] or n['bounds']}'", shots, wait, add, screen_texts(nodes))
+        out.append(r); i += 1
+        if not r["alive"]: break
+    return out
 
 def finish(a, apk, pkg, res, out, t0):
     P = sum(r["status"] == "PASS" for r in res); F = sum(r["status"] == "FAIL" for r in res); W = sum(r["status"] == "WARN" for r in res)
@@ -354,7 +453,7 @@ def finish(a, apk, pkg, res, out, t0):
     L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn   wall {time.time()-t0:.1f}s", "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
     text = "\n".join(L); open(os.path.join(out, "report.txt"), "w").write(text + "\n")
     json.dump({"apk": apk, "package": pkg, "mode": "android-emulator", "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
-    print(text); print(f"\nreports: {out}/report.txt , report.json , logcat.txt , screen.png")
+    print(text); print(f"\nreports: {out}/report.txt , report.json , logcat.txt , screen.png" + (" , screens/tap-*.png" if os.path.isdir(os.path.join(out, "screens")) else ""))
     return 1 if F else 0
 
 def status(a=None):
