@@ -92,6 +92,23 @@ assertions held in this simulation", not "works on every device".
 * dex2jar output has no stackmap frames: the JVM runs with bytecode verification off (otherwise `VerifyError` on every class).
 * If only a JRE is installed, `setup` runs `apt-get update` then installs `openjdk-21-jdk-headless`.
 * `ShadeX` and `Phone Doctor 7.1` (real apps) smoke-tested: 6/6 and 15/16 PASS + 1 WARN.
+* **JarFix** (`harness/src/apkrun/JarFix.java`, runs once per APK after dex2jar, result cached) fixes three conversion
+  problems found on real apps (2026-12-10). Each fix is listed as a NOTE in the report:
+  1. R8 writes `new-instance Sub; invoke-direct Super.<init>` (legal on ART, typical for enums). dex2jar turns it into
+     `new Super` -> `InstantiationError: java.lang.Enum` in Application.onCreate. The app is also converted with enjarify,
+     and for every method whose `new` types differ, the enjarify body is used. Only the body: enjarify drops annotations,
+     and androidx.navigation reads them (`No @Navigator.Name annotation found`).
+  2. Static/direct calls to interface methods get the interface flag (dex has none; the JVM wants an InterfaceMethodref:
+     `IncompatibleClassChangeError ... must be InterfaceMethodref constant`, seen in Jetpack Compose drawing code).
+  3. App classes that the runtime also provides are dropped (device behaviour: the boot class path wins). An app that
+     bundles `org.conscrypt` otherwise kills the JVM: `RegisterNatives failed for 'org/conscrypt/NativeCrypto'`.
+     App libraries such as kotlin, androidx, guava are NOT touched: the app keeps its own version.
+  Measured: HTransfer (Compose, R8) 0/5 -> 4/5 PASS + 1 WARN with a real screenshot; APKTranslatorAi 0/7 -> 7/7 PASS.
+* An activity that calls `finish()` during launch gets a NOTE in the report: its screen is empty because the app chose to
+  close (e.g. a device or protection check). Report that to the user. **Do not bypass an app's protection checks**
+  (no fake device files, no patching): the tool only shows what the app does on its own.
+* `Application.onCreate` exceptions are reported as category `app_start` with the app's own `Caused by`, instead of a
+  generic "harness" failure.
 
 ## Samples
 `samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`.
@@ -101,14 +118,18 @@ Slow, optional. Robolectric stays the fast default. Needs ~6.5 GB free disk, ~4 
 ```
 python3 apkrun android setup            # downloads android-v1 release (emulator, platform-tools, API 30 x86_64 image), verifies sha256, makes AVD
 python3 apkrun android boot --wait 240  # starts emulator DETACHED; repeat this call until it prints BOOTED
+                                        # (--fresh wipes /data, --full keeps all Google apps, --no-gms also disables Play services)
 python3 apkrun android status
 python3 apkrun android run app.apk [--observe 20] [--tap x,y] [--package pkg]
 python3 apkrun android stop
 ```
-`run` = adb install (retries while the system finishes starting), monkey launch, wait, process-alive check, logcat crash/ANR scan,
-tap steps, screenshot, `su 0 id` check. Report format as above (`report.txt`, `report.json`, `logcat.txt`, `screen.png`).
+`run` = watchdog guard check, adb install (600 s; skipped when the same APK is already installed and `--package` is given;
+a different signing key is reported and the old copy uninstalled), HOME, monkey launch, wait until the process exists (up to 150 s),
+process-alive check, **did the app close its own activity** (`wm_finish_activity ... app-request` -> WARN), logcat crash/ANR scan
+(main, system, crash, events buffers), tap steps, screenshot, `su 0 id` check. Pass `--package` (from `apkrun inspect`): it makes
+repeated runs fast. Use a tool-call timeout of 600 s: a first install + launch took 5-7 min. Report format as above (`report.txt`, `report.json`, `logcat.txt`, `screen.png`).
 
-### Workarounds baked in (each one was needed in a 1-CPU / no-KVM sandbox)
+### Workarounds baked in (needed in 1-CPU and 4-CPU sandboxes without KVM)
 - Emulator refuses <2 host CPUs -> tiny LD_PRELOAD shim (`~/.apkrun-shim/libncpu.so`, needs gcc) reports 2 CPUs.
 - No KVM -> `ANDROID_I_WANT_MY_TCG=yes` + `-accel off`.
 - Emulator wants >7.3 GB free to create /data -> a SPARSE 6 GB ext4 `userdata-qemu.img` is pre-made with mke2fs.
@@ -116,8 +137,27 @@ tap steps, screenshot, `su 0 id` check. Report format as above (`report.txt`, `r
 - Tool calls die at 300 s and kill background jobs -> emulator started with `start_new_session` (setsid); `boot --wait` is resumable.
 - Do NOT `pkill -f emulator` from a tool call: the pattern matches the calling shell. Kill by pid (the tool does).
 
-### Honest status (measured 2026-12-10 in a 1 CPU / 4 GB / no-KVM sandbox)
-- Download, sha256, extract, AVD, boot to zygote, /data mounted, `sys.boot_completed=1` after ~10 min, Android 11 userdebug x86_64: VERIFIED.
-- `adb install` of samples/good.apk returned Success once (after the retry fix). Launch/alive checks did NOT pass: the framework kept
-  restarting (zygote/system_server restarts, load average ~17). Likely too slow on 1 CPU (probably the system_server watchdog, NOT confirmed).
-- So the emulator path is NOT yet verified end-to-end. Try it on a host with >=2 CPUs (better 4) before relying on it.
+- **Watchdog guard** (`android/WatchdogGuard.java`, prebuilt `android/wdguard.jar`, started by `boot` and `run`): Android's
+  Watchdog kills system_server when its main thread is blocked 60 s (`watchdog: Blocked in handler on main thread`, seen in the
+  events log). Under TCG that happens during normal boot -> framework restart loop -> `Can't find service: package`. The guard is an
+  `IActivityController` (the hook `monkey` uses) run with `app_process`; it answers the watchdog "keep waiting". ANRs of the app under
+  test are handled normally (reported); ANRs of every other process (SystemUI, Google apps) are waited out without the
+  "isn't responding" dialog, which otherwise covers the app in the screenshot. The report lists both counts. Disable: `APKRUN_NO_GUARD=1`.
+- **Lite mode** (default): after the first boot 20 Google apps that are not needed for testing (search, messaging, Docs, YouTube,
+  Chrome, ...) are disabled with `pm disable-user`, and llkd is stopped. Measured: Google apps ranked right after system_server in CPU time.
+- `booted()` retries with a 30 s adb timeout: right after boot the guest load is 20+ and a 10 s check reported "not booted" wrongly.
+
+### Honest status (measured 2026-12-10 in a 4 CPU / 15.7 GB / no-KVM sandbox, single-thread TCG)
+- `boot --fresh` with the guard: `sys.boot_completed=1` after ~9 min, system_server never restarted during boot. VERIFIED.
+- Full `run` on real APKs, all VERIFIED with screenshots: Phone Doctor 7.1 (install, launch, alive, no crash, root `su 0 id`),
+  APKTranslatorAi 1.5.0 (8/8, its own storage-permission dialog on screen), HTransfer and HTransfer_fixed (the app closes its own
+  activity right after launch: a protection check of the app; reported as WARN, not bypassed). HTransfer_fixed is signed with a
+  different key than HTransfer (a phone refuses it as an update).
+- First install + launch: 5-7 min (install/dex2oat alone > 200 s). Repeat runs with `--package`: ~1-2 min.
+- OPEN: one system_server restart happened later (16:56), while 20 apps were being disabled at once under load; the dropbox entry is
+  `system_server_watchdog` "Blocked in handler on PackageManager" and the guard logged no call for it. Cause not found. The system came
+  back by itself and later runs passed. If `run` says `Can't find service: package`, wait for `boot` to print BOOTED again.
+- Tried and NOT recommended: multi-thread TCG (`-qemu -accel tcg,thread=multi`, 4 cores). All 4 host CPUs were busy, but boot was
+  slower and adb then stopped answering. The default stays single-thread TCG (one host core; the other cores stay free for Robolectric).
+- Without KVM everything is roughly 10-50x slower than a phone: the emulator shows that the app starts and runs on real Android 11,
+  not how fast it is.

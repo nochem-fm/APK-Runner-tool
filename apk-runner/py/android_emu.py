@@ -16,6 +16,8 @@ AVD_DIR = os.path.expanduser(f"~/.android/avd/{AVD_NAME}.avd")
 STATE = os.path.expanduser("~/.apkrun-android.json")
 ADB = os.path.join(SDK, "platform-tools", "adb")
 EMU = os.path.join(SDK, "emulator", "emulator")
+GUARD_JAR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "android", "wdguard.jar")
+GUARD_LOG = "/data/local/tmp/wdguard.log"
 SHIM_DIR = os.path.expanduser("~/.apkrun-shim")
 SHIM_SO = os.path.join(SHIM_DIR, "libncpu.so")
 IMG = "system-images/android-30/google_apis/x86_64"
@@ -137,9 +139,64 @@ def emu_pid():
     m = re.match(r"\s*(\d+)", out)
     return int(m.group(1)) if m else None
 
-def booted():
-    rc, out = adb("shell", "getprop", "sys.boot_completed", timeout=10)
-    return rc == 0 and out.strip() == "1"
+def booted(tries=3):
+    # under software emulation the guest is very busy right after boot (load avg 20+): a single 10 s adb call often
+    # times out although the system is up (seen on 4 CPU / no KVM). Retry with a longer timeout.
+    for i in range(tries):
+        rc, out = adb("shell", "getprop", "sys.boot_completed", timeout=30)
+        if rc == 0 and out.strip() == "1": return True
+        if rc == 0 and out.strip() in ("", "0"): return False   # answered: really not booted yet
+        time.sleep(3)
+    return False
+
+# ------------------------------------------------------------------ watchdog guard (see android/WatchdogGuard.java)
+def guard_running():
+    rc, out = adb("shell", "ps -A -o PID,ARGS | grep [W]atchdogGuard", timeout=30)
+    return rc == 0 and "WatchdogGuard" in out
+
+def ensure_guard():
+    """Start the IActivityController that tells Android's Watchdog to keep waiting instead of killing system_server
+    (on a TCG CPU the main thread is regularly blocked > 60 s during boot -> framework restart loop). Idempotent."""
+    if os.environ.get("APKRUN_NO_GUARD") or not os.path.exists(GUARD_JAR): return "off"
+    rc, st = adb("get-state", timeout=10)
+    if rc != 0 or "device" not in st: return "adb-not-ready"
+    rc, sz = adb("shell", "stat -c %s /data/local/tmp/wdguard.jar", timeout=30)
+    same = sz.strip() == str(os.path.getsize(GUARD_JAR))
+    if guard_running():
+        if same: return "running"
+        adb("shell", "pkill -f WatchdogGuard", timeout=30); log("watchdog guard: new version, restarting")   # pattern runs inside the emulator
+    rc, o = adb("push", GUARD_JAR, "/data/local/tmp/wdguard.jar", timeout=60)
+    if rc != 0: return "push-failed"
+    adb("shell", f"CLASSPATH=/data/local/tmp/wdguard.jar setsid nohup app_process /system/bin apkrun.WatchdogGuard > {GUARD_LOG} 2>&1 < /dev/null &", timeout=30)
+    log("watchdog guard started in the emulator")
+    return "started"
+
+# Google apps that eat CPU under TCG and are not needed to test an APK (measured: gms, search, messaging, docs ranked
+# right after system_server). Disabled once per AVD with `pm disable-user` (persists in /data; undone by boot --fresh).
+LITE_DISABLE = ["com.google.android.googlequicksearchbox", "com.google.android.apps.messaging", "com.google.android.apps.docs",
+                "com.google.android.apps.maps", "com.google.android.apps.photos", "com.google.android.apps.youtube.music",
+                "com.google.android.youtube", "com.google.android.videos", "com.google.android.gm", "com.google.android.calendar",
+                "com.google.android.apps.wellbeing", "com.google.android.projection.gearhead", "com.google.android.apps.pixelmigrate",
+                "com.google.android.apps.restore", "com.google.android.feedback", "com.google.android.partnersetup",
+                "com.google.android.setupwizard", "com.google.android.tts", "com.android.chrome", "com.google.android.deskclock"]
+LITE_GMS = ["com.google.android.gms", "com.google.android.gsf"]   # only with --no-gms: apps using Play services will then fail
+
+def lighten(no_gms=False):
+    """returns the packages disabled now (empty if already done or impossible)."""
+    rc, out = adb("shell", "pm list packages -d", timeout=120)
+    if rc != 0: return []
+    already = set(l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:"))
+    todo = [p for p in LITE_DISABLE + (LITE_GMS if no_gms else []) if p not in already]
+    if not todo: return []
+    adb("shell", "; ".join(f"pm disable-user --user 0 {p} >/dev/null 2>&1" for p in todo), timeout=280)
+    adb("shell", "su 0 setprop ctl.stop llkd", timeout=30)   # live-lock daemon: pure overhead in an emulator
+    rc, out = adb("shell", "pm list packages -d", timeout=120)
+    now = set(l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:"))
+    return [p for p in todo if p in now]
+
+def guard_log():
+    rc, out = adb("shell", "cat", GUARD_LOG, timeout=20)
+    return out if rc == 0 else ""
 
 def boot(a):
     st = load_state()
@@ -160,8 +217,13 @@ def boot(a):
     while time.time() < deadline:
         if emu_pid() is None:
             print("emulator process died. log tail:\n" + "".join(open(os.path.expanduser("~/apkrun-emulator.log")).readlines()[-10:])); return 2
+        ensure_guard()
         if booted():
-            el = time.time() - st.get("started", time.time()); st["boot_seconds"] = round(el); save_state(st)
+            el = time.time() - st.get("started", time.time()); st["boot_seconds"] = round(el)
+            if not getattr(a, "full", False):
+                off = lighten(getattr(a, "no_gms", False))
+                if off: st["lite_disabled"] = sorted(set(st.get("lite_disabled", []) + off)); log(f"lite: disabled {len(off)} Google apps not needed for testing")
+            save_state(st)
             print(f"BOOTED after {el/60:.1f} min since start"); return 0
         time.sleep(10)
     el = (time.time() - st.get("started", time.time())) / 60
@@ -187,26 +249,73 @@ def run(a):
     apk = os.path.abspath(a.apk); out = os.path.abspath(a.out or os.path.join("apkrun-report", os.path.basename(apk)[:-4] + "-android"))
     os.makedirs(out, exist_ok=True); res = []; t0 = time.time()
     def add(name, status, detail="", **kw): res.append({"name": name, "status": status, "detail": detail, **kw}); log(f"[{status}] {name}")
+    g = ensure_guard()
+    add("watchdog guard", "PASS" if g in ("running", "started", "off") else "WARN",
+        {"running": "running", "started": "started now", "off": "disabled (APKRUN_NO_GUARD)"}.get(g, g))
+    def installed_size(p):
+        rc, o = adb("shell", f"stat -c %s $(pm path {p} | head -1 | cut -d: -f2)", timeout=60)
+        return int(o.strip()) if rc == 0 and o.strip().isdigit() else None
     before = pkgs()
-    # right after boot the system may still be finishing (PackageManagerInternal null -> NPE): retry while that is the error
-    for attempt in range(1, 9):
-        rc, o = adb("install", "-r", "-t", "-g", apk, timeout=200)
-        ok = rc == 0 and "Success" in o
-        if ok or ("null object reference" not in o and "Can't find service" not in o and "not ready" not in o.lower()): break
-        log(f"  system not ready yet (attempt {attempt}), waiting 20s"); time.sleep(20)
-    add("adb install" + (f" (attempt {attempt})" if attempt > 1 else ""), "PASS" if ok else "FAIL", "\n".join(o.strip().splitlines()[:6]))
-    if not ok: return finish(a, apk, None, res, out, t0)
-    new = pkgs() - before
-    pkg = a.package or (sorted(new)[0] if len(new) == 1 else None)
+    pkg = None
+    if a.package and installed_size(a.package) == os.path.getsize(apk):
+        pkg = a.package
+        add("adb install", "PASS", "already installed (same size), not reinstalled")
+    else:
+        # right after boot the system may still be finishing (PackageManagerInternal null -> NPE): retry while that is the error.
+        # Under TCG, install + dex2oat of a small APK took > 200 s (measured): allow 600 s, then check what really happened.
+        for attempt in range(1, 9):
+            rc, o = adb("install", "-r", "-t", "-g", apk, timeout=int(os.environ.get("APKRUN_INSTALL_TIMEOUT", "600")))
+            ok = rc == 0 and "Success" in o
+            m = re.search(r"INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package (\S+) signatures do not match", o)
+            if m and attempt == 1:
+                # same package already installed with another signing key: a phone refuses the update too.
+                # In the emulator: uninstall the old copy (its data is lost) and install again; reported as a finding.
+                adb("uninstall", m.group(1), timeout=200)
+                add("signature differs from the installed copy", "WARN", f"{m.group(1)} was installed with another signing key; a phone would refuse this "
+                    "update (INSTALL_FAILED_UPDATE_INCOMPATIBLE) until the old app is uninstalled. Emulator: old copy uninstalled.")
+                continue
+            if ok or ("null object reference" not in o and "Can't find service" not in o and "not ready" not in o.lower()): break
+            log(f"  system not ready yet (attempt {attempt}), waiting 20s"); time.sleep(20)
+        new = pkgs() - before
+        if not ok and rc == 124:
+            cand = a.package or (sorted(new)[0] if len(new) == 1 else None)
+            if cand and installed_size(cand) == os.path.getsize(apk):
+                ok = True; o = "adb timed out, but the package is installed (pm path + size match)"
+        add("adb install" + (f" (attempt {attempt})" if attempt > 1 else ""), "PASS" if ok else "FAIL", "\n".join(o.strip().splitlines()[:6]))
+        if not ok: return finish(a, apk, None, res, out, t0)
+        pkg = a.package or (sorted(new)[0] if len(new) == 1 else None)
     if not pkg: add("detect package", "FAIL", f"could not detect (new packages: {sorted(new)}); pass --package"); return finish(a, apk, None, res, out, t0)
+    adb("shell", f"echo {pkg} > /data/local/tmp/wdguard.target")   # ANRs of this package are reported, others waited out
     adb("logcat", "-c"); adb("shell", "am", "force-stop", pkg)
-    rc, o = adb("shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1", timeout=90)
+    adb("shell", "am", "broadcast", "-a", "android.intent.action.CLOSE_SYSTEM_DIALOGS", timeout=60)   # e.g. an old "isn't responding" dialog
+    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP"); adb("shell", "wm", "dismiss-keyguard")
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")   # so the screenshot never shows the previously tested app
+    rc, o = adb("shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1", timeout=120)
     add("launch launcher activity", "PASS" if "Events injected: 1" in o else "FAIL", o.strip()[-300:])
+    # under TCG starting a process can take a minute: wait for it to appear, then observe it for --observe seconds
+    t_start = time.time(); pid = ""
+    while time.time() - t_start < int(os.environ.get("APKRUN_START_WAIT", "150")):
+        pid = adb("shell", "pidof", pkg, timeout=30)[1].strip()
+        if pid: break
+        time.sleep(3)
+    add("process started", "PASS" if pid else "FAIL", f"pid {pid} after {time.time()-t_start:.0f}s" if pid else "the app process never appeared")
     time.sleep(a.observe)
     rc, o = adb("shell", "pidof", pkg); alive = bool(o.strip())
     add("process alive after %ds" % a.observe, "PASS" if alive else "FAIL", "pid " + o.strip() if alive else "process is not running (crashed or exited)")
-    rc, log_all = adb("logcat", "-d", "-v", "threadtime", timeout=60)
+    rc, o = adb("shell", "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -2", timeout=60)
+    top = o.strip()
+    if top: add("app activity on top", "PASS" if pkg in top else "WARN", top[:300])
+    else: log("  (top activity not measured: dumpsys did not answer in time under emulation)")
+    rc, log_all = adb("logcat", "-d", "-b", "main,system,crash,events", "-v", "threadtime", timeout=120)
     open(os.path.join(out, "logcat.txt"), "w").write(log_all)
+    # did the app's own activities finish themselves? (Android 11: wm_finish_activity ... ,app-request)
+    fin = sorted({m.group(1) for m in re.finditer(r"wm_finish_activity: \[[^\]]*?(" + re.escape(pkg) + r"/[^,\]]+),app-request", log_all)})
+    resumed = re.search(r"wm_on_resume_called: \[[^\]]*" + re.escape(pkg), log_all)
+    if fin:
+        add("app activity stayed open", "WARN", "the app closed its own activity right after launch (finish(), reason app-request): " + ", ".join(fin)
+            + ". This is the app's decision (e.g. a device/protection check), not an emulator crash; the screenshot then shows something else. Do not bypass it.")
+    elif resumed:
+        add("app activity resumed", "PASS", "wm_on_resume_called for " + pkg)
     fatal = [l for l in log_all.splitlines() if "FATAL EXCEPTION" in l or ("ANR in " + pkg) in l or (" E AndroidRuntime" in l and pkg in l)]
     if fatal:
         i = log_all.find("FATAL EXCEPTION"); add("no crash / ANR in logcat", "FAIL", log_all[i:i + 1800] if i >= 0 else "\n".join(fatal[:10]))
@@ -214,7 +323,6 @@ def run(a):
     for step in (a.tap or []):
         x, y = step.split(","); adb("shell", "input", "tap", x, y); time.sleep(2)
         rc, o = adb("shell", "pidof", pkg); add(f"tap {x},{y} then process alive", "PASS" if o.strip() else "FAIL", o.strip())
-    rc, o = adb("exec-out", "screencap", "-p", timeout=60)
     shot = os.path.join(out, "screen.png")
     r = subprocess.run([ADB, "exec-out", "screencap", "-p"], capture_output=True, timeout=60)
     if r.returncode == 0 and r.stdout[:4] == b"\x89PNG":
@@ -234,6 +342,15 @@ def finish(a, apk, pkg, res, out, t0):
         L.append(f"[{r['status']}] {r['name']}")
         if r["status"] != "PASS" and r["detail"]:
             L += ["       " + l for l in r["detail"].splitlines()[:25]]
+    gl = guard_log(); deferred = gl.count("WATCHDOG_DEFERRED")
+    anr_other = sorted({l.split(" ", 2)[2] for l in gl.splitlines() if l.startswith("ANR_DEFERRED ") and len(l.split(" ", 2)) == 3})
+    anr_target = gl.count("ANR_TARGET")
+    if anr_other: L.append(f"ANRs of OTHER processes waited out without a dialog (slow emulation, not the app): {', '.join(anr_other)}")
+    if anr_target: L.append(f"ANR of the app under test: {anr_target} (see logcat.txt)")
+    _, ssc = adb("shell", "getprop", "sys.system_server.start_count", timeout=20)
+    if st.get("lite_disabled"): L.append(f"lite mode: {len(st['lite_disabled'])} Google apps disabled to save CPU (boot --full keeps them): {', '.join(st['lite_disabled'])}")
+    L += ["", f"system_server start count: {ssc.strip() or '?'} (1 = never restarted)   watchdog kills deferred by the guard: {deferred}"
+          + ("   <- the system was hung > 60 s at least once; on a real phone this would have rebooted the framework" if deferred else "")]
     L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn   wall {time.time()-t0:.1f}s", "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
     text = "\n".join(L); open(os.path.join(out, "report.txt"), "w").write(text + "\n")
     json.dump({"apk": apk, "package": pkg, "mode": "android-emulator", "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
@@ -241,7 +358,13 @@ def finish(a, apk, pkg, res, out, t0):
     return 1 if F else 0
 
 def status(a=None):
-    print(json.dumps({"host": host_report(), "sdk_present": os.path.exists(EMU), "emulator_running": emu_pid() is not None, "booted": booted() if os.path.exists(ADB) else False, "state": load_state()}, indent=1))
+    up = emu_pid() is not None
+    info = {"host": host_report(), "sdk_present": os.path.exists(EMU), "emulator_running": up, "booted": booted() if up else False, "state": load_state()}
+    if up:
+        info["guard_running"] = guard_running()
+        info["watchdog_deferred"] = guard_log().count("WATCHDOG_DEFERRED")
+        info["system_server_start_count"] = adb("shell", "getprop", "sys.system_server.start_count", timeout=20)[1].strip()
+    print(json.dumps(info, indent=1))
     return 0
 
 # ------------------------------------------------------------------ environment check / tool choice

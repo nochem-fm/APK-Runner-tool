@@ -89,6 +89,7 @@ public class Harness {
     private final List<String> broadcasts = new ArrayList<>();
     private final List<String> toasts = new ArrayList<>();
     private final List<String> screenshots = new ArrayList<>();
+    private final List<String> notes = new ArrayList<>();
     private final Map<String, Object> extra = new LinkedHashMap<>();
     private ActivityController<? extends Activity> ctl;
     private Activity activity;
@@ -139,6 +140,7 @@ public class Harness {
         res.add("broadcasts", GSON.toJsonTree(broadcasts));
         res.add("toasts", GSON.toJsonTree(toasts));
         if (!screenshots.isEmpty()) res.add("screenshots", GSON.toJsonTree(screenshots));
+        if (!notes.isEmpty()) res.add("notes", GSON.toJsonTree(notes));
         List<String> logs = new ArrayList<>();
         try {
             for (ShadowLog.LogItem l : ShadowLog.getLogs()) {
@@ -280,6 +282,10 @@ public class Harness {
         ctl.visible();
         idle();
         events.add("resumed " + cls.getName());
+        if (activity.isFinishing() || activity.isDestroyed())
+            notes.add("activity called finish() during launch: it closed itself, so its screen is empty. This is the app's own "
+                    + "decision (e.g. a device/protection check, missing permission, login or extra), not a simulator crash. "
+                    + "Report it as such; do not bypass an app's protection checks.");
     }
 
     private void lifecycleFull() {

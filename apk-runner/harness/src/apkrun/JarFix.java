@@ -1,0 +1,166 @@
+package apkrun;
+
+import java.io.*;
+import java.util.*;
+import java.util.zip.*;
+import org.objectweb.asm.*;
+import org.objectweb.asm.tree.*;
+
+/**
+ * Post-processes the dex2jar output before it runs.
+ *
+ *   java apkrun.JarFix out.jar dex2jar.jar enjarify.jar|- runtime1.jar runtime2.jar ...
+ *
+ * 1. dex2jar bug: R8 emits `new-instance Sub; invoke-direct Super.<init>` (legal on ART, e.g. enum classes
+ *    calling Enum.<init> directly). dex2jar writes `new Super`, so the JVM throws InstantiationError: java.lang.Enum
+ *    (or silently builds an object of the wrong class). For every METHOD whose NEW types differ from enjarify's
+ *    translation of the same method, the enjarify method body is used. Only the body: enjarify drops annotations,
+ *    and libraries read them by reflection (androidx.navigation: "No @Navigator.Name annotation found").
+ * 2. Classes dex2jar could not translate at all are taken from enjarify.
+ * 3. Classes that the runtime already provides (android-all framework, conscrypt, ...) are dropped from the app,
+ *    as on a device where the boot class path wins. Without this, an app bundling org.conscrypt kills the JVM
+ *    ("RegisterNatives failed for org/conscrypt/NativeCrypto").
+ * 4. invoke-static / invoke-direct on an INTERFACE method: dex has no such flag, the JVM wants an
+ *    InterfaceMethodref ("IncompatibleClassChangeError: Method ... must be InterfaceMethodref constant", seen with
+ *    Jetpack Compose). The `itf` flag of every INVOKESTATIC/INVOKESPECIAL is set from the real owner type.
+ * Prints one JSON line with the counts and a few example class names.
+ */
+public class JarFix {
+    static Map<String, byte[]> read(String jar) throws IOException {
+        Map<String, byte[]> m = new LinkedHashMap<>();
+        try (ZipInputStream z = new ZipInputStream(new BufferedInputStream(new FileInputStream(jar)))) {
+            ZipEntry e;
+            while ((e = z.getNextEntry()) != null) if (!e.isDirectory()) m.put(e.getName(), z.readAllBytes());
+        }
+        return m;
+    }
+
+    static Set<String> names(String jar) {
+        Set<String> s = new HashSet<>();
+        try (ZipFile z = new ZipFile(jar)) {
+            for (Enumeration<? extends ZipEntry> en = z.entries(); en.hasMoreElements();) {
+                String n = en.nextElement().getName();
+                if (n.endsWith(".class")) s.add(n);
+            }
+        } catch (IOException ignored) { }
+        return s;
+    }
+
+    static ClassNode node(byte[] b) {
+        ClassNode cn = new ClassNode();
+        new ClassReader(b).accept(cn, ClassReader.SKIP_FRAMES);
+        return cn;
+    }
+
+    /** sorted list of the types of all NEW instructions in a method */
+    static List<String> news(MethodNode m) {
+        List<String> l = new ArrayList<>();
+        for (AbstractInsnNode i = m.instructions.getFirst(); i != null; i = i.getNext())
+            if (i.getOpcode() == Opcodes.NEW) l.add(((TypeInsnNode) i).desc);
+        Collections.sort(l);
+        return l;
+    }
+
+    /** returns patched class bytes, or null when nothing differs */
+    static byte[] merge(byte[] d2jBytes, byte[] enjBytes) {
+        ClassNode d = node(d2jBytes), e = node(enjBytes);
+        Map<String, MethodNode> em = new HashMap<>();
+        for (MethodNode m : e.methods) em.put(m.name + m.desc, m);
+        int n = 0;
+        for (MethodNode m : d.methods) {
+            MethodNode o = em.get(m.name + m.desc);
+            if (o == null || o.instructions.size() == 0 || news(m).equals(news(o))) continue;
+            m.instructions = o.instructions; m.tryCatchBlocks = o.tryCatchBlocks;
+            m.maxStack = o.maxStack; m.maxLocals = o.maxLocals; m.localVariables = null;
+            m.visibleLocalVariableAnnotations = null; m.invisibleLocalVariableAnnotations = null;
+            m.visibleTypeAnnotations = null; m.invisibleTypeAnnotations = null;
+            n++;
+        }
+        if (n == 0) return null;
+        ClassWriter w = new ClassWriter(0);
+        d.accept(w);
+        return w.toByteArray();
+    }
+
+    static String js(List<String> l) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < l.size() && i < 8; i++) sb.append(i > 0 ? "," : "").append('"').append(l.get(i).replace("\"", "")).append('"');
+        return sb.append(']').toString();
+    }
+
+    public static void main(String[] a) throws Exception {
+        String out = a[0];
+        Map<String, byte[]> d2j = read(a[1]);
+        Map<String, byte[]> enj = a[2].equals("-") || !new File(a[2]).exists() ? Collections.emptyMap() : read(a[2]);
+        Set<String> runtime = new HashSet<>();
+        for (int i = 3; i < a.length; i++) runtime.addAll(names(a[i]));
+
+        List<String> replaced = new ArrayList<>(), added = new ArrayList<>(), dropped = new ArrayList<>();
+        Map<String, byte[]> res = new LinkedHashMap<>();
+        for (Map.Entry<String, byte[]> e : d2j.entrySet()) {
+            String n = e.getKey(); byte[] b = e.getValue();
+            if (n.endsWith(".class")) {
+                if (runtime.contains(n)) { dropped.add(n); continue; }
+                byte[] o = enj.get(n);
+                if (o != null) {
+                    try {
+                        byte[] m = merge(b, o);
+                        if (m != null) { b = m; replaced.add(n); }
+                    } catch (Throwable t) { /* keep dex2jar's class */ }
+                }
+            }
+            res.put(n, b);
+        }
+        for (Map.Entry<String, byte[]> e : enj.entrySet()) {
+            String n = e.getKey();
+            if (n.endsWith(".class") && !res.containsKey(n) && !runtime.contains(n)) { res.put(n, e.getValue()); added.add(n); }
+        }
+        // pass 4: fix the interface flag of invokestatic/invokespecial
+        Map<String, Boolean> itfCache = new HashMap<>();
+        List<ZipFile> rtZips = new ArrayList<>();
+        for (int i = 3; i < a.length; i++) try { rtZips.add(new ZipFile(a[i])); } catch (IOException ignored) { }
+        java.util.function.Function<String, Boolean> isItf = owner -> itfCache.computeIfAbsent(owner, o -> {
+            try {
+                byte[] cb = res.get(o + ".class");
+                if (cb == null) for (ZipFile z : rtZips) {
+                    ZipEntry ze = z.getEntry(o + ".class");
+                    if (ze != null) { try (InputStream in = z.getInputStream(ze)) { cb = in.readAllBytes(); } break; }
+                }
+                if (cb == null) try (InputStream in = ClassLoader.getSystemResourceAsStream(o + ".class")) { if (in != null) cb = in.readAllBytes(); }
+                if (cb == null) return null;
+                return (new ClassReader(cb).getAccess() & Opcodes.ACC_INTERFACE) != 0;
+            } catch (Throwable t) { return null; }
+        });
+        List<String> itfFixed = new ArrayList<>();
+        for (Map.Entry<String, byte[]> e : res.entrySet()) {
+            if (!e.getKey().endsWith(".class")) continue;
+            try {
+                ClassNode cn = node(e.getValue()); int n = 0;
+                for (MethodNode m : cn.methods)
+                    for (AbstractInsnNode i = m.instructions.getFirst(); i != null; i = i.getNext()) {
+                        int op = i.getOpcode();
+                        if (op != Opcodes.INVOKESTATIC && op != Opcodes.INVOKESPECIAL) continue;
+                        MethodInsnNode mi = (MethodInsnNode) i;
+                        if (mi.owner.startsWith("[")) continue;
+                        Boolean itf = isItf.apply(mi.owner);
+                        if (itf != null && itf != mi.itf) { mi.itf = itf; n++; }
+                    }
+                if (n > 0) {
+                    ClassWriter w = new ClassWriter(0); cn.accept(w);
+                    e.setValue(w.toByteArray()); itfFixed.add(e.getKey());
+                }
+            } catch (Throwable t) { /* keep as is */ }
+        }
+        for (ZipFile z : rtZips) z.close();
+        try (ZipOutputStream z = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(out)))) {
+            for (Map.Entry<String, byte[]> e : res.entrySet()) {
+                z.putNextEntry(new ZipEntry(e.getKey())); z.write(e.getValue()); z.closeEntry();
+            }
+        }
+        System.out.println("{\"replaced_from_enjarify\":" + replaced.size() + ",\"replaced_examples\":" + js(replaced)
+                + ",\"added_from_enjarify\":" + added.size() + ",\"added_examples\":" + js(added)
+                + ",\"dropped_runtime_duplicates\":" + dropped.size() + ",\"dropped_examples\":" + js(dropped)
+                + ",\"interface_call_fixed\":" + itfFixed.size() + ",\"interface_call_examples\":" + js(itfFixed)
+                + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
+    }
+}

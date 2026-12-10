@@ -41,6 +41,9 @@ NOT_TESTED = [
     "WebView content, accessibility service as run by the system, device admin", "Google Play Services; real network/Bluetooth/USB/Gemini calls",
 ]
 
+# framework log lines that appear in every run and say nothing about the app
+LOG_NOISE = ("WindowOnBackDispatcher", "Unknown element under <manifest>", "Unknown element under <application>")
+
 def log(*a): print(*a, file=sys.stderr, flush=True)
 
 def sh(cmd, cwd=None, timeout=900, env=None):
@@ -206,8 +209,9 @@ def prepare(apk, args):
     meta_p = os.path.join(wd, "meta.json")
     t = os.path.join(DEPS, "tools")
     notes = []
-    if os.path.exists(meta_p):
-        meta = json.load(open(meta_p))
+    meta = json.load(open(meta_p)) if os.path.exists(meta_p) else None
+    if meta and meta.get("prep_version") == PREP_VERSION:
+        pass
     else:
         t0 = time.time()
         dec = os.path.join(wd, "decoded")
@@ -229,7 +233,21 @@ def prepare(apk, args):
         if os.path.exists(errzip):
             with zipfile.ZipFile(errzip) as zf:
                 bad = [n for n in zf.namelist() if n.endswith(".class") or n.endswith(".txt")]
-            notes.append(f"dex2jar could not convert {len(bad)} entries (see app-error.zip); related scenarios may fail")
+            notes.append(f"dex2jar could not convert {len(bad)} entries (see app-error.zip); missing classes are taken from enjarify")
+        if conv == "dex2jar":
+            fix = fix_jar(apk, jar, wd, t)
+            if fix:
+                conv = "dex2jar+jarfix"
+                if fix.get("replaced_from_enjarify"):
+                    notes.append(f"{fix['replaced_from_enjarify']} class(es) had method bodies where dex2jar's `new` types differ from enjarify (R8 constructor inlining, e.g. enums); those bodies were taken from enjarify: {fix['replaced_examples'][:4]}")
+                if fix.get("added_from_enjarify"):
+                    notes.append(f"{fix['added_from_enjarify']} class(es) missing from dex2jar output added from enjarify")
+                if fix.get("dropped_runtime_duplicates"):
+                    notes.append(f"{fix['dropped_runtime_duplicates']} app class(es) also provided by the runtime were dropped (device behaviour: system classes win): {fix['dropped_examples'][:4]}")
+                if fix.get("interface_call_fixed"):
+                    notes.append(f"{fix['interface_call_fixed']} class(es): static/direct calls to interface methods marked as interface calls (dex has no such flag; the JVM requires it)")
+                if not fix.get("enjarify_used"):
+                    notes.append("enjarify cross-check did not run (" + fix.get("enjarify_error", "?") + "); dex2jar output used as is")
         # arsc patch (he -> iw) on a copy
         patched = os.path.join(wd, "res.apk")
         sys.path.insert(0, os.path.join(ROOT, "py"))
@@ -251,10 +269,47 @@ def prepare(apk, args):
         man["converter"] = conv
         man["prepare_seconds"] = round(time.time() - t0, 1)
         man["notes"] = notes
+        man["prep_version"] = PREP_VERSION
         man["apk"] = apk
         meta = man
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
+
+PREP_VERSION = 4   # bump when prepare() output changes, so cached work dirs are rebuilt
+
+def runtime_jars():
+    """classes that must win over the app's copy: the Android framework (boot class path on a device) and the
+    harness's own crypto provider (an app-bundled org.conscrypt breaks its native registration and kills the JVM).
+    App libraries that the harness also has (kotlin, guava, androidx...) are NOT listed: the app keeps its version."""
+    aa = sorted(glob.glob(os.path.join(DEPS, "android-all", "android-all-instrumented-*.jar")))
+    aa = [j for j in aa if not os.path.islink(j)][-1:]   # one framework jar is enough for the class names
+    return aa + glob.glob(os.path.join(DEPS, "libs", "conscrypt-*.jar"))
+
+def fix_jar(apk, jar, wd, t):
+    """cross-check dex2jar with enjarify and drop runtime duplicates (see harness/src/apkrun/JarFix.java)."""
+    enj = os.path.join(wd, "app-enjarify.jar"); err = ""
+    ejroot = os.path.join(t, "enjarify")
+    if not os.path.exists(enj) and os.path.isdir(ejroot):
+        ej = os.path.join(ejroot, os.listdir(ejroot)[0])
+        try:
+            rc, o = sh([sys.executable, "-m", "enjarify.main", apk, "-f", "-o", enj], cwd=ej, timeout=int(os.environ.get("APKRUN_ENJARIFY_TIMEOUT", "600")))
+            if rc: err = clean(o)[-200:]
+        except subprocess.TimeoutExpired:
+            err = "timeout"
+    build_harness()
+    fixed = jar + ".fixed"
+    cp = ":".join([os.path.join(HOME, "harness-classes")] + cp_libs())
+    try:
+        rc, o = sh(["java", "-Xmx2g", "-cp", cp, "apkrun.JarFix", fixed, jar, enj if os.path.exists(enj) else "-"] + runtime_jars(), timeout=600)
+    except subprocess.TimeoutExpired:
+        log("WARNING: JarFix timed out; using dex2jar output as is"); return None
+    line = [l for l in o.splitlines() if l.startswith("{")]
+    if rc or not line or not os.path.exists(fixed):
+        log("WARNING: JarFix failed; using dex2jar output as is:\n" + clean(o)[-600:]); return None
+    os.replace(fixed, jar)
+    r = json.loads(line[-1])
+    if err: r["enjarify_error"] = err
+    return r
 
 def make_cfg(wd, meta, api, locale, screens=False):
     cfg = os.path.join(wd, f"cfg-{api}-{locale or 'default'}" + ("-gfx" if screens else ""))
@@ -334,8 +389,15 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         if os.path.exists(p):
             results.append(json.load(open(p)))
         else:
+            c_out = clean(out)
+            if "callApplicationOnCreate" in c_out and not timed_out:
+                # Robolectric builds the Application before each scenario: an exception there leaves no result file
+                i = c_out.find("Caused by:", c_out.find("callApplicationOnCreate") - 6000)
+                results.append({"name": s["name"], "status": "FAIL", "category": "app_start",
+                                "stack": "Application.onCreate threw before the scenario could run (app code, or a dex->jar conversion problem: look at the first app frame).\n" + c_out[max(i, 0):][:2500]})
+                continue
             results.append({"name": s["name"], "status": "FAIL", "category": "harness",
-                            "stack": "No result written - the JVM died or timed out before this scenario finished.\n" + ("TIMEOUT after %ds\n" % timeout if timed_out else "") + clean(out)[-2500:]})
+                            "stack": "No result written - the JVM died or timed out before this scenario finished.\n" + ("TIMEOUT after %ds\n" % timeout if timed_out else "") + c_out[-2500:]})
     return results, dur, clean(out)
 
 def short_trace(lines):
@@ -365,9 +427,10 @@ def render(meta, results, api, locale, dur, mode):
             L.append("       ^ probably a Robolectric limitation, not an app bug (no app code in the failing frame). Verify on a device before trusting or dismissing.")
         if r.get("shell_commands"):
             L.append("       simulated shell (recorded, NOT executed): " + " | ".join(r["shell_commands"][:12]))
+        for n in r.get("notes", []): L.append("       NOTE: " + n)
         for key in ("started_activities", "started_services", "toasts"):
             if r.get(key): L.append(f"       {key}: {r[key]}")
-        for l in [x for x in r.get("logs", []) if not x.startswith(("D/", "V/")) and "WindowOnBackDispatcher" not in x][:8]:
+        for l in [x for x in r.get("logs", []) if not x.startswith(("D/", "V/")) and not any(n in x for n in LOG_NOISE)][:8]:
             L.append(f"       log {l}")
     L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn (simulator limit, check manually), {S} skipped (native code)   total {len(results)}   wall {dur:.1f}s",
           "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
@@ -487,6 +550,8 @@ def main():
     an = sp.add_parser("android", help="real Android emulator backend"); asp = an.add_subparsers(dest="acmd", required=True)
     asp.add_parser("setup"); asp.add_parser("status"); asp.add_parser("stop")
     ab = asp.add_parser("boot"); ab.add_argument("--wait", type=int, default=240, help="seconds to wait per call (tool calls die at 300s; call again until BOOTED)"); ab.add_argument("--fresh", action="store_true", help="wipe /data first")
+    ab.add_argument("--full", action="store_true", help="keep all Google apps (default: disable the ones not needed for testing, to save CPU)")
+    ab.add_argument("--no-gms", action="store_true", help="also disable Google Play services (faster; apps that need Play services will fail)")
     ar = asp.add_parser("run"); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=20)
     ar.add_argument("--tap", action="append", help="x,y tap after launch (repeatable)"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
     a = ap.parse_args()
