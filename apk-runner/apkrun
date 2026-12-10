@@ -80,6 +80,22 @@ def cp_libs():
     jars.append(os.path.join(DEPS, "tools-libs", "gson-2.15.0.jar"))
     return jars
 
+def app_cp_libs(app_jar):
+    """cp_libs() for running an app. An app that bundles kotlin-stdlib but not kotlin-reflect must not see the
+    harness's kotlin-reflect: kotlin.jvm.internal.Reflection loads ReflectionFactoryImpl if it exists, and the harness's
+    (2.5) calls stdlib methods the app's older stdlib lacks. Windroid (stdlib 2.0.21, 2026-12-10): NoSuchMethodError
+    CallableReference.getBoundContextArguments in SemanticsPropertiesKt.<clinit>, so every Compose screen failed.
+    On a device such an app has no kotlin-reflect either."""
+    libs = cp_libs()
+    try:
+        with zipfile.ZipFile(app_jar) as z:
+            names = set(z.namelist())
+    except Exception:
+        return libs
+    if "kotlin/jvm/internal/Reflection.class" in names and "kotlin/reflect/jvm/internal/ReflectionFactoryImpl.class" not in names:
+        libs = [j for j in libs if not os.path.basename(j).startswith("kotlin-reflect-")]
+    return libs
+
 def setup(apis):
     ensure_java()
     os.makedirs(DEPS, exist_ok=True)
@@ -576,13 +592,14 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     scen_p = os.path.join(run_dir, "scenarios.json")
     json.dump({"package": meta["package"], "scenarios": scenarios}, open(scen_p, "w"), ensure_ascii=False, indent=1)
     key = SDK_TO_KEY[api]
-    cp = [os.path.join(HOME, "harness-classes"), cfg, os.path.join(wd, "app.jar")] + cp_libs() + [os.path.join(DEPS, "android-platforms", "android-34.jar")]
+    cp = [os.path.join(HOME, "harness-classes"), cfg, os.path.join(wd, "app.jar")] + app_cp_libs(os.path.join(wd, "app.jar")) + [os.path.join(DEPS, "android-platforms", "android-34.jar")]
     ensure_shellsim()
     shell_log = os.path.join(run_dir, "shell.log")
     open(shell_log, "w").close()   # one log per run; scenarios read their own part (see Harness.shellSince)
     env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log)
+    abis = (meta.get("native_libs") or {}).get("abis") or []
     def jvm(scen_file):
-        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true",
+        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true",
                f"-XX:ErrorFile={os.path.join(run_dir, 'hs_err_%p.log')}",
                f"-Drobolectric.dependency.dir={os.path.join(DEPS, 'android-all')}", f"-Dapkrun.scenarios={scen_file}", f"-Dapkrun.outdir={res_dir}",
                "-cp", ":".join(cp), "org.junit.runner.JUnitCore", "apkrun.Harness"]

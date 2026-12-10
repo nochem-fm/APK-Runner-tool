@@ -108,6 +108,15 @@ assertions held in this simulation", not "works on every device".
 * An activity that calls `finish()` during launch gets a NOTE in the report: its screen is empty because the app chose to
   close (e.g. a device or protection check). Report that to the user. **Do not bypass an app's protection checks**
   (no fake device files, no patching): the tool only shows what the app does on its own.
+* **kotlin-reflect leak** (Windroid, 2026-12-10): the harness ships kotlin-reflect 2.5; an app that bundles an older
+  kotlin-stdlib (2.0.21) but no kotlin-reflect then got `NoSuchMethodError CallableReference.getBoundContextArguments`
+  in `SemanticsPropertiesKt.<clinit>`, so every Compose screen failed. When the app has kotlin-stdlib and no
+  kotlin-reflect, the harness's kotlin-reflect is left off the class path (as on a phone). Windroid: 15 -> 17 PASS.
+* **Simulated phone** (Windroid): Robolectric's `getSystemAvailableFeatures()` returns null until a feature is registered
+  (a phone always returns an array), and its CPU is `armeabi-v7a`. The harness registers touchscreen, wifi, both
+  orientations and GL ES 3.2 (no Vulkan, camera or telephony), and when the APK's native code is only arm64-v8a
+  (or only x86_64) it reports a device that could install it (`arm64-v8a,armeabi-v7a,armeabi`). Both are NOTEs in
+  the scenario events. Before: Windroid's home screen crashed (NPE), then said "device not supported: armeabi-v7a".
 * `Application.onCreate` exceptions are reported as category `app_start` with the app's own `Caused by`, instead of a
   generic "harness" failure.
 
@@ -146,6 +155,26 @@ repeated runs fast. Use a tool-call timeout of 600 s: a first install + launch t
   "isn't responding" dialog, which otherwise covers the app in the screenshot. The report lists both counts. Disable: `APKRUN_NO_GUARD=1`.
 - **Lite mode** (default): after the first boot 20 Google apps that are not needed for testing (search, messaging, Docs, YouTube,
   Chrome, ...) are disabled with `pm disable-user`, and llkd is stopped. Measured: Google apps ranked right after system_server in CPU time.
+- **Busy screens in `--explore`** (Windroid, 2026-12-10): `uiautomator dump` needs an idle UI, so a progress bar or animation
+  makes the screen unreadable. explore used to treat that as "not in the app" and pressed BACK 4 times, which left Windroid in
+  the middle of its engine install. Now it checks whether the app is the top app (`/proc/<pid>/oom_score_adj` == 0: `dumpsys`
+  answers "Service dumps disabled due to hung system process" once the guard deferred a watchdog kill) and, while it is,
+  waits and retries (screenshot `screens/busy-*.png`, a `busy screen` line in the report) until `--explore-minutes`.
+- **Screens with nothing to tap** (Windroid's "installing the engine... 0%"): explore used to press BACK when a screen had no
+  new buttons, also on a progress screen. A screen of the app with no clickable element at all is now waited on while its text
+  changes or the app keeps using CPU (`/proc/<pid>/stat`, > 1 s per poll); BACK only after 3 polls with no change and no CPU.
+  Reported as `wait screen` (PASS when buttons appear, WARN when it froze or `--explore-minutes` ran out), screenshot `screens/wait-*.png`.
+- **Process start timeout**: Android kills a process that has not attached 10 s after its fork (`am_kill ... start timeout`).
+  Under emulation a big APK misses it (Windroid, 227 MB, arm64 via ARM translation: the first start every time); the report
+  said "the app process never appeared". `run` now detects it, launches again (up to 3 times) and reports a WARN.
+- **Old log lines**: `logcat -c` does not clear the `events` buffer, so a previous run's `wm_finish_activity` (BACK presses)
+  was reported as "the app closed its own activity". `run` clears all buffers and reads only lines since its own start (`-T`).
+- **Visual change**: after a tap whose screen text stayed the same, the screenshot is compared with the previous one (Pillow, if
+  installed; status bar ignored). More than 0.2% changed pixels -> "same text, but the picture changed" (Windroid: dark theme
+  94%, wallpaper choice 0.7%), instead of "screen did not change".
+- ARM-only apps: the API 30 google_apis x86_64 image has ARM translation (`ro.product.cpu.abilist` =
+  `x86_64,x86,arm64-v8a,armeabi-v7a,armeabi`, `libndk_translation.so`), so an arm64-only APK installs and its Java/Kotlin UI runs.
+  Its ARM `.so` code runs translated on top of software CPU emulation: very slow (Windroid's zstd extraction of its engine).
 - `booted()` retries with a 30 s adb timeout: right after boot the guest load is 20+ and a 10 s check reported "not booted" wrongly.
 
 ### Honest status (measured 2026-12-10 in a 4 CPU / 15.7 GB / no-KVM sandbox, single-thread TCG)

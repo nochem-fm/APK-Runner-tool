@@ -111,6 +111,53 @@ public class Harness {
     private Activity activity;
     private final List<ServiceController<? extends Service>> services = new ArrayList<>();
 
+    /** Robolectric's getSystemAvailableFeatures() returns null while no feature was registered; a device always returns
+     *  an array (Windroid 2026-12-10: `pm.systemAvailableFeatures.firstOrNull{}` -> NPE, its home screen never opened).
+     *  Register what any phone has: touchscreen, wifi, both orientations, and the GL ES version entry (name == null).
+     *  No Vulkan/camera/telephony: an app that needs them sees a phone without them, and the report says so. */
+    private void phoneFeatures(Application app) {
+        try {
+            org.robolectric.shadows.ShadowPackageManager spm = Shadows.shadowOf(app.getPackageManager());
+            if (app.getPackageManager().getSystemAvailableFeatures() != null) return;
+            String[] names = {"android.hardware.touchscreen", "android.hardware.touchscreen.multitouch",
+                    "android.hardware.wifi", "android.hardware.screen.portrait", "android.hardware.screen.landscape",
+                    "android.software.app_widgets", "android.software.home_screen"};
+            for (String n : names) {
+                android.content.pm.FeatureInfo fi = new android.content.pm.FeatureInfo();
+                fi.name = n;
+                spm.addSystemAvailableFeature(fi);
+                spm.setSystemFeature(n, true);
+            }
+            android.content.pm.FeatureInfo gl = new android.content.pm.FeatureInfo();
+            gl.reqGlEsVersion = 0x30002;   // OpenGL ES 3.2
+            spm.addSystemAvailableFeature(gl);
+            events.add("NOTE: simulated phone features: touchscreen, wifi, GL ES 3.2; no Vulkan, camera or telephony");
+        } catch (Throwable t) {
+            events.add("NOTE: could not register phone features: " + t);
+        }
+    }
+
+    /** Robolectric reports an armeabi-v7a (32-bit) phone. An APK whose native code is only arm64-v8a (or only x86_64)
+     *  cannot even be installed there, so the simulated phone is one that can install it: Windroid 2026-12-10 showed
+     *  "device not supported: armeabi-v7a" instead of its home screen. Order follows a real device. */
+    private void deviceAbis() {
+        String p = System.getProperty("apkrun.abis", "");
+        java.util.Set<String> apk = new java.util.HashSet<>(Arrays.asList(p.split(",")));
+        String[] all, b64, b32;
+        if (apk.contains("arm64-v8a") || (!apk.contains("armeabi-v7a") && !apk.contains("armeabi") && !apk.contains("x86") && !apk.contains("x86_64"))) {
+            if (!apk.contains("arm64-v8a")) return;   // no native code: keep Robolectric's default
+            all = new String[]{"arm64-v8a", "armeabi-v7a", "armeabi"}; b64 = new String[]{"arm64-v8a"}; b32 = new String[]{"armeabi-v7a", "armeabi"};
+        } else if (apk.contains("x86_64") && !apk.contains("armeabi-v7a") && !apk.contains("armeabi") && !apk.contains("x86")) {
+            all = new String[]{"x86_64", "x86"}; b64 = new String[]{"x86_64"}; b32 = new String[]{"x86"};
+        } else {
+            return;   // 32-bit ARM or x86 code: Robolectric's armeabi-v7a default can install it
+        }
+        org.robolectric.shadows.ShadowBuild.setSupportedAbis(all);
+        org.robolectric.shadows.ShadowBuild.setSupported64BitAbis(b64);
+        org.robolectric.shadows.ShadowBuild.setSupported32BitAbis(b32);
+        events.add("NOTE: simulated device ABIs " + String.join(",", all) + " (the APK's native code is " + p + ")");
+    }
+
     @Test
     public void run() throws Throwable {
         long t0 = System.currentTimeMillis();
@@ -126,6 +173,8 @@ public class Harness {
         try {
             Application app = RuntimeEnvironment.getApplication();
             events.add("Application ready: " + app.getClass().getName());
+            phoneFeatures(app);
+            deviceAbis();
             JsonArray steps = scenario.has("steps") ? scenario.getAsJsonArray("steps") : new JsonArray();
             for (JsonElement se : steps) {
                 JsonObject st = se.getAsJsonObject();
