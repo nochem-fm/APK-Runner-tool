@@ -370,7 +370,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 15   # bump when prepare() output changes, so cached work dirs are rebuilt
+PREP_VERSION = 17   # bump when prepare() output changes, so cached work dirs are rebuilt
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -532,12 +532,26 @@ def fix_jar(apk, jar, wd, t):
     enj = os.path.join(wd, "app-enjarify-v2.jar"); err = ""   # v2: patched enjarify (signed 31i literals)
     for stale in glob.glob(os.path.join(wd, "app-enjarify.jar")): os.remove(stale)
     ej = enjarify_dir(t)
+    # a killed or timed-out enjarify left a 0-byte jar that was then reused forever ("enjarify cross-check did not run (?)",
+    # Nova Launcher 2026-12-10, after which R8 code threw InstantiationError in Application.onCreate): drop broken output,
+    # and write to a temporary name that is renamed only on success
+    if os.path.exists(enj):
+        try:
+            with zipfile.ZipFile(enj) as z: ok = bool(z.namelist())
+        except Exception: ok = False
+        if not ok: os.remove(enj); log("discarded a broken enjarify output from an interrupted run")
     if not os.path.exists(enj) and ej:
         try:
-            rc, o = sh([sys.executable, "-m", "enjarify.main", apk, "-f", "-o", enj], cwd=ej, timeout=int(os.environ.get("APKRUN_ENJARIFY_TIMEOUT", "600")))
-            if rc: err = clean(o)[-200:]
+            tmp = enj + ".part"
+            rc, o = sh([sys.executable, "-m", "enjarify.main", apk, "-f", "-o", tmp], cwd=ej, timeout=int(os.environ.get("APKRUN_ENJARIFY_TIMEOUT", "600")))
+            if rc == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0: os.replace(tmp, enj)
+            elif not rc: err = "enjarify wrote no output"
+            if rc: err = clean(o)[-200:] or f"exit code {rc}"
         except subprocess.TimeoutExpired:
-            err = "timeout"
+            err = ("timeout after " + os.environ.get("APKRUN_ENJARIFY_TIMEOUT", "600") + " s (big app or busy CPU; set "
+                   "APKRUN_ENJARIFY_TIMEOUT=1800 and run again: without enjarify, R8 enum/constructor code can throw InstantiationError)")
+    elif not ej:
+        err = "enjarify is not installed in deps/tools"
     build_harness()
     fixed = jar + ".fixed"
     cp = ":".join([os.path.join(HOME, "harness-classes")] + asm_tools() + cp_libs())

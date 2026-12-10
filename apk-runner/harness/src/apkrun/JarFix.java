@@ -177,7 +177,9 @@ public class JarFix {
         Map<String, String> moved = new HashMap<>();
         for (Map.Entry<String, byte[]> e : res.entrySet()) {
             String n = e.getKey();
-            if (!n.startsWith("kotlin/") || !n.endsWith(".class")) continue;
+            // only R8 synthetics ($$ExternalSynthetic..., $$Lambda...): real stdlib classes (kotlin/Pair) can contain the
+            // text "android/" after R8 merging, and moving them broke Nova Launcher (2026-12-10)
+            if (!n.startsWith("kotlin/") || !n.endsWith(".class") || !n.contains("$$")) continue;
             if (new String(e.getValue(), java.nio.charset.StandardCharsets.ISO_8859_1).contains("android/")) {
                 String in = n.substring(0, n.length() - 6);
                 moved.put(in, "apkrun_relocated/" + in);

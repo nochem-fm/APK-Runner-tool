@@ -201,7 +201,11 @@ def test(pkg, apk, shots, wait, add, logcat_args):
         alive = bool(E.adb("shell", "pidof", pkg)[1].strip())
         d = E.visual_change(c["shot"], s["shot"]) if c["shot"] and s["shot"] else None
         diff_top = c["top"] != s["top"]
-        if d is not None and (d > 0.02 or diff_top):
+        weak = "APP_SWITCH" in name and not diff_top
+        if d is not None and (d > 0.02 or diff_top) and weak:
+            what = (f"{d:.1%} of the screen differs, but the recent-apps screen shows thumbnails that change between runs: weak "
+                    "signal, not counted as an effect of the service")
+        elif d is not None and (d > 0.02 or diff_top):
             effects += 1
             what = f"DIFFERENT from the control: {d:.1%} of the screen differs" + (f", on top: {s['top']} (control: {c['top']})" if diff_top else "")
         elif d is None: what = "could not compare (screenshot failed)"

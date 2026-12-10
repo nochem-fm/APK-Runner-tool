@@ -684,6 +684,10 @@ def finish(a, apk, pkg, res, out, t0):
         L.append(f"[{r['status']}] {r['name']}")
         if r["status"] != "PASS" and r["detail"]:
             L += ["       " + l for l in r["detail"].splitlines()[:25]]
+        elif r["detail"] and r["name"].startswith(("tap ", "a11y gesture", "system dialog", "accessibility", "keyboard", "typing",
+                                                   "open bundle", "wait screen", "busy screen", "explore", "default home")):
+            # what a tap or gesture DID is the result itself: show it for PASS too (it was only in report.json)
+            L.append("       " + r["detail"].splitlines()[0][:300])
     gl = guard_log(); deferred = gl.count("WATCHDOG_DEFERRED")
     anr_other = sorted({l.split(" ", 2)[2] for l in gl.splitlines() if l.startswith("ANR_DEFERRED ") and len(l.split(" ", 2)) == 3})
     anr_target = gl.count("ANR_TARGET")
