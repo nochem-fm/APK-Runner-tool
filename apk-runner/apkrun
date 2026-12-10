@@ -42,6 +42,23 @@ NOT_TESTED = [
 ]
 
 # framework log lines that appear in every run and say nothing about the app
+BUNDLE_NOTES = []   # filled when the input is a .xapk/.apkm/.apks/.zip (see py/bundle.py)
+
+def open_bundle(a):
+    """.xapk/.apkm/.apks/.zip -> run the base APK on Robolectric; tell what that leaves out."""
+    if not a.apk.lower().endswith((".xapk", ".apkm", ".apks", ".zip")): return
+    sys.path.insert(0, os.path.join(ROOT, "py")); import bundle
+    try: b = bundle.unpack(os.path.abspath(a.apk), WORK)
+    except ValueError as e: sys.exit("apkrun: " + str(e))
+    if not a.out: a.out = os.path.join("apkrun-report", os.path.splitext(os.path.basename(a.apk))[0])
+    BUNDLE_NOTES.extend(b["notes"])
+    if b["splits"]:
+        BUNDLE_NOTES.append("Robolectric loads the BASE APK only: resources that live in the config splits (screen-density images, "
+                            "extra languages) and native code are missing here, so a Resources$NotFoundException can be a tool limit, "
+                            "not an app bug. The emulator (apkrun android run <bundle>) installs base + splits together.")
+    log(f"bundle: using {b['base']}" + (f" (+{len(b['splits'])} splits not loaded by Robolectric)" if b["splits"] else ""))
+    a.apk = b["base"]
+
 LOG_NOISE = ("WindowOnBackDispatcher", "Unknown element under <manifest>", "Unknown element under <application>")
 
 def log(*a): print(*a, file=sys.stderr, flush=True)
@@ -80,6 +97,10 @@ def cp_libs():
     jars.append(os.path.join(DEPS, "tools-libs", "gson-2.15.0.jar"))
     return jars
 
+def asm_tools():
+    """one consistent ASM set (core, tree, analysis, commons) for JarFix; libs/ has no asm-analysis"""
+    return sorted(glob.glob(os.path.join(DEPS, "tools-libs", "asm-*.jar")))
+
 def app_cp_libs(app_jar):
     """cp_libs() for running an app. An app that bundles kotlin-stdlib but not kotlin-reflect must not see the
     harness's kotlin-reflect: kotlin.jvm.internal.Reflection loads ReflectionFactoryImpl if it exists, and the harness's
@@ -95,6 +116,18 @@ def app_cp_libs(app_jar):
     if "kotlin/jvm/internal/Reflection.class" in names and "kotlin/reflect/jvm/internal/ReflectionFactoryImpl.class" not in names:
         libs = [j for j in libs if not os.path.basename(j).startswith("kotlin-reflect-")]
     return libs
+
+def harness_first(app_jar):
+    """libraries the test runner itself needs that must come BEFORE the app on the class path. Robolectric's runner
+    runs outside the sandbox and uses guava (ImmutableList.sortedCopyOf, guava 21+); an app that bundles an older guava
+    put its copy first and the run died before any scenario (NY player 5.6, 2026-12-10: 0/52, NoSuchMethodError).
+    The app then runs with the harness's newer guava, which keeps the old API; the report notes it."""
+    try:
+        with zipfile.ZipFile(app_jar) as z:
+            if "com/google/common/collect/ImmutableList.class" not in set(z.namelist()): return []
+    except Exception:
+        return []
+    return [j for j in cp_libs() if re.match(r"guava-\d", os.path.basename(j))]
 
 def setup(apis):
     ensure_java()
@@ -158,7 +191,7 @@ def build_harness():
     if os.path.exists(stamp) and os.path.getmtime(stamp) >= newest:
         return
     os.makedirs(out, exist_ok=True)
-    cp = ":".join(cp_libs() + [os.path.join(DEPS, "android-platforms", "android-34.jar")])
+    cp = ":".join(cp_libs() + asm_tools() + [os.path.join(DEPS, "android-platforms", "android-34.jar")])
     rc, o = sh(["javac", "-nowarn", "-source", "17", "-target", "17", "-cp", cp, "-d", out] + java)
     if rc != 0:
         sys.exit("harness compile failed:\n" + clean(o))
@@ -205,7 +238,7 @@ def parse_manifest(path):
                             "categories": [c.get(ANS + "name") for c in f.findall("category")]})
         exp = e.get(ANS + "exported")
         exported = (exp == "true") if exp is not None else bool(filters)
-        c = {"name": full(e.get(ANS + "name")), "exported": exported, "filters": filters}
+        c = {"name": full(e.get(ANS + "name")), "exported": exported, "filters": filters, "permission": e.get(ANS + "permission")}
         if kind == "providers":
             c["authorities"] = (e.get(ANS + "authorities") or "").split(";")
         return c
@@ -288,6 +321,10 @@ def prepare(apk, args):
                     notes.append(f"{fix['version_bumped']} class(es) raised to class version 52: they have static/private interface methods or call interface methods statically, which older versions forbid")
                 if fix.get("interface_call_fixed"):
                     notes.append(f"{fix['interface_call_fixed']} class(es): static/direct calls to interface methods marked as interface calls (dex has no such flag; the JVM requires it)")
+                if fix.get("max_stack_fixed"):
+                    notes.append(f"{fix['max_stack_fixed']} class(es) declared a max stack/locals smaller than their code uses (dex->jar conversion); recomputed, otherwise the JVM aborts. Examples: {fix['max_stack_examples'][:3]}")
+                if fix.get("relocated_from_kotlin"):
+                    notes.append(f"{fix['relocated_from_kotlin']} app class(es) R8 had put in the kotlin.* package (they call android.*) were moved to apkrun_relocated.kotlin.*: Robolectric loads kotlin.* outside its sandbox, which broke them (LinkageError). Examples: {fix['relocated_examples'][:3]}")
                 if not fix.get("enjarify_used"):
                     notes.append("enjarify cross-check did not run (" + fix.get("enjarify_error", "?") + "); dex2jar output used as is")
         # which classes of the APK did NOT make it into the jar (neither converter managed them)?
@@ -333,7 +370,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 11   # bump when prepare() output changes, so cached work dirs are rebuilt
+PREP_VERSION = 15   # bump when prepare() output changes, so cached work dirs are rebuilt
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -485,7 +522,10 @@ def runtime_jars():
     App libraries that the harness also has (kotlin, guava, androidx...) are NOT listed: the app keeps its version."""
     aa = sorted(glob.glob(os.path.join(DEPS, "android-all", "android-all-instrumented-*.jar")))
     aa = [j for j in aa if not os.path.islink(j)][-1:]   # one framework jar is enough for the class names
-    return aa + glob.glob(os.path.join(DEPS, "libs", "conscrypt-*.jar"))
+    # bouncycastle too: Robolectric registers its own BouncyCastleProvider at start; an app-bundled (often R8-shrunk)
+    # org.bouncycastle copy came first on the class path and CryptoServicesRegistrar failed to initialise, so every
+    # scenario died (VLC 3.7.1, 2026-12-10: 0/101). On a device the platform's copy is a separate (renamed) package.
+    return aa + glob.glob(os.path.join(DEPS, "libs", "conscrypt-*.jar")) + glob.glob(os.path.join(DEPS, "libs", "bcprov-*.jar"))
 
 def fix_jar(apk, jar, wd, t):
     """cross-check dex2jar with enjarify and drop runtime duplicates (see harness/src/apkrun/JarFix.java)."""
@@ -500,7 +540,7 @@ def fix_jar(apk, jar, wd, t):
             err = "timeout"
     build_harness()
     fixed = jar + ".fixed"
-    cp = ":".join([os.path.join(HOME, "harness-classes")] + cp_libs())
+    cp = ":".join([os.path.join(HOME, "harness-classes")] + asm_tools() + cp_libs())
     try:
         rc, o = sh(["java", "-Xmx2g", "-cp", cp, "apkrun.JarFix", fixed, jar, enj if os.path.exists(enj) else "-"] + runtime_jars(), timeout=600)
     except subprocess.TimeoutExpired:
@@ -556,11 +596,17 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
     for a in meta["activities"]:
         steps = [{"op": "launch", "activity": a["name"], "dump": True}] + ([{"op": "screenshot", "name": short(a["name"], pkg).strip(".")}] if screens else []) + [{"op": "rotate"}, {"op": "lifecycle_full"}]
         flag = "exported" if a["exported"] else "internal"
-        sc.append({"name": f"activity {short(a['name'], pkg)} ({flag}{', LAUNCHER' if a['name'] == meta['launcher'] else ''})", "steps": steps})
+        sc.append({"name": f"activity {short(a['name'], pkg)} ({flag}{', LAUNCHER' if a['name'] == meta['launcher'] else ''})", "steps": steps, "_internal": not a["exported"]})
     if explore:
         for a in meta["activities"]:
-            sc.append({"name": f"explore {short(a['name'], pkg)} (tap every clickable view once)", "steps": [{"op": "explore", "activity": a["name"]}]})
+            sc.append({"name": f"explore {short(a['name'], pkg)} (tap every clickable view once)", "steps": [{"op": "explore", "activity": a["name"]}], "_internal": not a["exported"]})
     for s in meta["services"]:
+        kind = {"android.permission.BIND_ACCESSIBILITY_SERVICE": "accessibility", "android.permission.BIND_INPUT_METHOD": "ime"}.get(s.get("permission"))
+        if kind:   # bound by the system (Settings > Accessibility / keyboard), never started by the app
+            label = "accessibility service" if kind == "accessibility" else "keyboard (input method)"
+            sc.append({"name": f"{label} {short(s['name'], pkg)} (bound as the system does)",
+                       "steps": [{"op": "bind_system_service", "service": s["name"], "kind": kind}, {"op": "stop_services"}]})
+            continue
         sc.append({"name": f"service {short(s['name'], pkg)}", "steps": [{"op": "start_service", "service": s["name"]}, {"op": "stop_services"}]})
     for r in meta["receivers"]:
         acts = []
@@ -578,6 +624,7 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
         sc.append({"name": f"provider {short(p['name'], pkg)}", "steps": [{"op": "provider", "class": p["name"], "authority": auth}]})
     if only:
         sc = [s for s in sc if re.search(only, s["name"])]
+    for s in sc: s["_pkg"] = pkg
     return sc
 
 # ------------------------------------------------------------------ execution
@@ -592,7 +639,11 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     scen_p = os.path.join(run_dir, "scenarios.json")
     json.dump({"package": meta["package"], "scenarios": scenarios}, open(scen_p, "w"), ensure_ascii=False, indent=1)
     key = SDK_TO_KEY[api]
-    cp = [os.path.join(HOME, "harness-classes"), cfg, os.path.join(wd, "app.jar")] + app_cp_libs(os.path.join(wd, "app.jar")) + [os.path.join(DEPS, "android-platforms", "android-34.jar")]
+    first = harness_first(os.path.join(wd, "app.jar"))
+    if first and not any("guava" in n for n in BUNDLE_NOTES):
+        BUNDLE_NOTES.append("the app bundles its own guava; the harness's newer guava (" + os.path.basename(first[0]) + ") is used instead, "
+                            "because Robolectric's runner needs it (guava keeps old APIs, so the app's calls still resolve)")
+    cp = [os.path.join(HOME, "harness-classes"), cfg] + first + [os.path.join(wd, "app.jar")] + app_cp_libs(os.path.join(wd, "app.jar")) + [os.path.join(DEPS, "android-platforms", "android-34.jar")]
     ensure_shellsim()
     shell_log = os.path.join(run_dir, "shell.log")
     open(shell_log, "w").close()   # one log per run; scenarios read their own part (see Harness.shellSince)
@@ -658,7 +709,47 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                 continue
             results.append({"name": s["name"], "status": "FAIL", "category": "harness",
                             "stack": "No result written - the JVM died or timed out before this scenario finished.\n" + ("TIMEOUT after %ds\n" % timeout if timed_out else "") + c_out[-2500:]})
+    out_of_context(scenarios, results)
     return results, dur, clean(out)
+
+def out_of_context(scenarios, results):
+    """A smoke run opens EVERY activity directly, with an empty Intent. An internal (not exported) activity normally
+    gets extras from the app's own screens (a chat id, a message), and a library's activity (com.facebook.FacebookActivity)
+    needs that library's setup. Their crash on an empty Intent is not what a user meets: report WARN, not FAIL, and say why
+    (measured 2026-12-10: btchat ChatActivity NPE on a null chat id, MailPush ViewerActivity, Facebook app id)."""
+    rn = next((r for r in results if "com.facebook.soloader" in (r.get("stack") or "") and "BaseDexClassLoader" in (r.get("stack") or "")), None)
+    if rn:
+        # React Native: SoLoader needs Android's dex class loader and the app's native JS engine (Hermes/JSC);
+        # neither exists on the JVM. Nothing of the app can start here: say so instead of N failures.
+        for r in results:
+            if r.get("status") == "FAIL" and r.get("category") in ("app_start", "exception", None):
+                r["status"] = "WARN"; r["category"] = "react-native"
+                r["stack"] = ("React Native app: its start-up loads native code through Facebook SoLoader (needs Android's "
+                              "dex class loader and the Hermes/JSC engine), which the JVM cannot run. Robolectric cannot test it: "
+                              "use the emulator (apkrun android run ... --explore 25).\n") + (r.get("stack") or "")
+    for s, r in zip(scenarios, results):
+        m = re.search(r"(NoSuchMethodError|IncompatibleClassChangeError|NoSuchFieldError): [^\n]*?'?(?:[\w$.\[\]]+ )?(android\.[\w$.]+)", r.get("stack") or "")
+        if r.get("status") == "FAIL" and m and "vendor-api" not in (r.get("stack") or "")[:200]:
+            r["category"] = "vendor-api"
+            r["stack"] = (f"The app calls {m.group(2)}, which stock Android (this run's API level) does not have in that form. Usually the "
+                          "APK was taken from one phone maker's firmware (e.g. com.sprd = Spreadtrum/Unisoc ROM) or uses a hidden API: "
+                          "on other phones it fails the same way. Not a tool problem.\n") + (r.get("stack") or "")
+        if r.get("status") != "FAIL" or r.get("category") not in ("exception", None): continue
+        act = next((st.get("activity") for st in s.get("steps", []) if st.get("op") in ("launch", "explore")), None)
+        if not act: continue
+        stack = r.get("stack") or ""
+        pkg = s.get("_pkg") or ""
+        root = ".".join(pkg.split(".")[:2])
+        library = bool(root) and not act.startswith(root + ".") and not act.startswith(pkg)
+        if not s.get("_internal") and not library:
+            continue   # an exported/launcher activity must survive an empty Intent: keep FAIL
+        r["status"] = "WARN"
+        r["category"] = "library-out-of-context" if library else "launched-out-of-context"
+        r["stack"] = (("This activity belongs to a library, not to the app, and was opened directly without that library's setup. "
+                       if library else
+                       "Internal activity opened directly with an empty Intent; in the app it is reached from another screen that passes "
+                       "data. The crash below is real app code, but a user can only hit it if some path opens this screen without that data. "
+                       "Check the real flow (emulator --explore).\n") + stack)
 
 def short_trace(lines):
     """keep app/android frames, drop robolectric/junit/jdk plumbing (full trace stays in report.json)."""
@@ -695,7 +786,7 @@ def render(meta, results, api, locale, dur, mode):
             if r.get(key): L.append(f"       {key}: {r[key]}")
         for l in [x for x in r.get("logs", []) if not x.startswith(("D/", "V/")) and not any(n in x for n in LOG_NOISE)][:8]:
             L.append(f"       log {l}")
-    L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn (simulator limit, check manually), {S} skipped (native code)   total {len(results)}   wall {dur:.1f}s",
+    L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn (simulator limit or out of context, check manually), {S} skipped (native code)   total {len(results)}   wall {dur:.1f}s",
           "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
     allsh = meta.get("_shell_all") or []
     if allsh:
@@ -707,7 +798,7 @@ def render(meta, results, api, locale, dur, mode):
     nl = meta.get("native_libs", {})
     if nl.get("count"):
         L.append(f"NOTE: app ships {nl['count']} native .so file(s) for ABIs {nl['abis']}; native code does not run here.")
-    for n in meta.get("notes", []): L.append("NOTE: " + n)
+    for n in meta.get("notes", []) + BUNDLE_NOTES: L.append("NOTE: " + n)
     return "\n".join(L), (P, F, S)
 
 def finish(args, meta, results, dur, mode, api, locale, jvm_out):
@@ -742,7 +833,7 @@ def cmd_inspect(a):
             print(f"   {'E' if c['exported'] else ' '} {c['name']}")
     nl = meta["native_libs"]
     print(f"native libs  {nl['count']} files, ABIs {nl['abis']}")
-    for n in meta["notes"]: print("NOTE:", n)
+    for n in meta["notes"] + BUNDLE_NOTES: print("NOTE:", n)
     return 0
 
 def banner():
@@ -751,10 +842,20 @@ def banner():
         t, he, en, h = E.choose(); log("TOOL CHOICE for this sandbox:", t, "-", en)
     except Exception: pass
 
+def service_permissions(wd, meta):
+    """meta.json written before 2026-12-10 has no service permission; read it from the decoded manifest"""
+    if all("permission" in s for s in meta["services"]): return
+    try:
+        perms = {c["name"]: c.get("permission") for c in parse_manifest(os.path.join(wd, "decoded", "AndroidManifest.xml"))["services"]}
+        for s in meta["services"]: s["permission"] = perms.get(s["name"])
+    except Exception as e:
+        log("could not read service permissions:", e)
+
 def cmd_smoke(a):
     banner()
     need_setup(a.api)
     wd, meta = prepare(a.apk, a)
+    service_permissions(wd, meta)
     sc = smoke_scenarios(meta, a.only, a.screens, a.explore)
     res, dur, out = execute(wd, meta, sc, a.api, a.locale, a.timeout, a.xmx, a.out, a.screens)
     return finish(a, meta, res, dur, "smoke", a.api, a.locale, out)
@@ -812,7 +913,7 @@ def main():
         p.add_argument("--api", type=int, default=34); p.add_argument("--locale", default=None, help="e.g. he (Hebrew, RTL)")
         p.add_argument("--screens", action="store_true", help="real rendering: save PNG screenshots (slower)"); p.add_argument("--timeout", type=int, default=900); p.add_argument("--xmx", default="2g"); p.add_argument("--out", default=None)
     s = sp.add_parser("setup"); s.add_argument("--api", type=int, nargs="*", default=[34])
-    i = sp.add_parser("inspect"); i.add_argument("apk"); i.add_argument("--api", type=int, default=34); i.add_argument("--json", action="store_true")
+    i = sp.add_parser("inspect"); i.add_argument("apk"); i.add_argument("--api", type=int, default=34); i.add_argument("--json", action="store_true"); i.add_argument("--out", default=None)
     m = sp.add_parser("smoke"); common(m); m.add_argument("--only", default=None, help="regex filter on scenario names")
     m.add_argument("--explore", action="store_true", help="also tap every clickable view of every activity once (fresh launch per tap)")
     r = sp.add_parser("run"); common(r, True)
@@ -827,6 +928,7 @@ def main():
     ar.add_argument("--tap", action="append", help="after launch, in order (repeatable): 'x,y' or 'text:<visible text>'; screenshot after each")
     ar.add_argument("--explore", type=int, default=0, metavar="N", help="tap up to N clickable elements, screen by screen (Compose too), screenshot after each")
     ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow)")
+    ar.add_argument("--a11y", action="store_true", help="enable the app's accessibility service(s) as Settings does and run a gesture battery, compared with a control run with the service off");
     ar.add_argument("--explore-minutes", type=int, default=20, help="time limit for --explore"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "env":
@@ -836,6 +938,7 @@ def main():
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
         return {"setup": E.setup, "boot": E.boot, "status": E.status, "run": E.run, "stop": E.stop}[a.acmd](a)
     if a.cmd == "setup": setup(a.api); return 0
+    if a.cmd in ("inspect", "smoke", "run"): open_bundle(a)
     return {"inspect": cmd_inspect, "smoke": cmd_smoke, "run": cmd_run, "selftest": cmd_selftest}[a.cmd](a)
 
 if __name__ == "__main__":

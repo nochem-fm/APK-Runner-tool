@@ -246,9 +246,18 @@ def pkgs():
 
 def run(a):
     if not booted(): print("emulator is not booted. Run `apkrun android boot --wait 240` until BOOTED."); return 2
-    apk = os.path.abspath(a.apk); out = os.path.abspath(a.out or os.path.join("apkrun-report", os.path.basename(apk)[:-4] + "-android"))
+    apk = os.path.abspath(a.apk); out = os.path.abspath(a.out or os.path.join("apkrun-report", os.path.splitext(os.path.basename(apk))[0] + "-android"))
     os.makedirs(out, exist_ok=True); res = []; t0 = time.time()
     def add(name, status, detail="", **kw): res.append({"name": name, "status": status, "detail": detail, **kw}); log(f"[{status}] {name}")
+    home_before = adb("shell", "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1", timeout=60)[1].strip()
+    splits = []
+    import bundle
+    if bundle.is_bundle(apk):
+        # .xapk/.apkm/.apks/.zip (what sharing sites hand out): install base + every split in one session, as a phone's installer does
+        try: b = bundle.unpack(apk, os.path.join(os.path.dirname(STATE), ".apkrun-android-work"))
+        except ValueError as e: add("open bundle", "FAIL", str(e)); return finish(a, apk, None, res, out, t0)
+        add("open bundle", "PASS", "\n".join(b["notes"]))
+        apk, splits = b["base"], b["splits"]
     g = ensure_guard()
     add("watchdog guard", "PASS" if g in ("running", "started", "off") else "WARN",
         {"running": "running", "started": "started now", "off": "disabled (APKRUN_NO_GUARD)"}.get(g, g))
@@ -264,7 +273,15 @@ def run(a):
         # right after boot the system may still be finishing (PackageManagerInternal null -> NPE): retry while that is the error.
         # Under TCG, install + dex2oat of a small APK took > 200 s (measured): allow 600 s, then check what really happened.
         for attempt in range(1, 9):
-            rc, o = adb("install", "-r", "-t", "-g", apk, timeout=int(os.environ.get("APKRUN_INSTALL_TIMEOUT", "600")))
+            if splits:
+                rc, o = adb("install-multiple", "-r", "-t", "-g", apk, *splits, timeout=int(os.environ.get("APKRUN_INSTALL_TIMEOUT", "900")))
+                if rc != 0 and "NO_MATCHING_ABIS" in o:
+                    # keep only ABI splits this image can run (x86_64 natively, ARM through Android's translation)
+                    ok_abi = ("x86_64", "x86", "arm64_v8a", "armeabi_v7a", "armeabi")
+                    splits = [s for s in splits if bundle.abi_of(s) in (None,) + ok_abi]
+                    rc, o = adb("install-multiple", "-r", "-t", "-g", apk, *splits, timeout=int(os.environ.get("APKRUN_INSTALL_TIMEOUT", "900")))
+            else:
+                rc, o = adb("install", "-r", "-t", "-g", apk, timeout=int(os.environ.get("APKRUN_INSTALL_TIMEOUT", "600")))
             ok = rc == 0 and "Success" in o
             m = re.search(r"INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package (\S+) signatures do not match", o)
             if m and attempt == 1:
@@ -281,7 +298,7 @@ def run(a):
             cand = a.package or (sorted(new)[0] if len(new) == 1 else None)
             if cand and installed_size(cand) == os.path.getsize(apk):
                 ok = True; o = "adb timed out, but the package is installed (pm path + size match)"
-        add("adb install" + (f" (attempt {attempt})" if attempt > 1 else ""), "PASS" if ok else "FAIL", "\n".join(o.strip().splitlines()[:6]))
+        add(("adb install-multiple" if splits else "adb install") + (f" (attempt {attempt})" if attempt > 1 else ""), "PASS" if ok else "FAIL", "\n".join(o.strip().splitlines()[:6]))
         if not ok: return finish(a, apk, None, res, out, t0)
         pkg = a.package or (sorted(new)[0] if len(new) == 1 else None)
     if not pkg: add("detect package", "FAIL", f"could not detect (new packages: {sorted(new)}); pass --package"); return finish(a, apk, None, res, out, t0)
@@ -355,6 +372,8 @@ def run(a):
         for f in os.listdir(shots): os.remove(os.path.join(shots, f))
     for i, step in enumerate(a.tap or [], 1):
         taps.append(tap_step(pkg, step, i, shots, a.tap_wait, add))
+    global APP_LABEL
+    APP_LABEL = app_label(apk)
     if a.explore: taps += explore(pkg, a.explore, len(taps) + 1, shots, a.tap_wait, add, a.explore_minutes)
     if taps:
         rc, log2 = adb(*logcat_args, timeout=120)
@@ -363,6 +382,18 @@ def run(a):
         if f2 and not fatal:
             i = log2.find("FATAL EXCEPTION"); add("no crash / ANR during taps", "FAIL", log2[i:i + 1800] if i >= 0 else "\n".join(f2[:10]))
         elif not fatal: add("no crash / ANR during taps", "PASS", f"{len(taps)} tap(s)")
+    if getattr(a, "a11y", False):
+        import a11y
+        a11y.test(pkg, apk, shots, a.tap_wait, add, logcat_args)
+    # a dialog answered during --explore may have made the app the default home/dialer/SMS/browser app: undo it, or
+    # every later test (HOME key, screenshots) would land in this app. No-op when it holds no role.
+    for role in ("DIALER", "SMS", "BROWSER", "ASSISTANT"):
+        adb("shell", "cmd", "role", "remove-role-holder", f"android.app.role.{role}", pkg, timeout=60)
+    # on Android 11 removing the HOME role holder leaves the preferred home activity in place: set the old one back
+    home_now = adb("shell", "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1", timeout=60)[1].strip()
+    if home_now.startswith(pkg + "/") and "/" in home_before and not home_before.startswith(("android/", pkg + "/")):
+        adb("shell", "cmd", "package", "set-home-activity", home_before, timeout=60)
+        add("default home app restored", "PASS", f"the app had become the default home app during the test; {home_before} set back so later tests start clean")
     rc, o = adb("shell", "su", "0", "id", timeout=15)
     add("root shell (su 0 id)", "PASS" if "uid=0" in o else "WARN", o.strip()[:120] + ("" if "uid=0" in o else "   (userdebug image should allow `adb root`; not available -> root-only features untestable)"))
     if a.uninstall: adb("uninstall", pkg)
@@ -385,6 +416,12 @@ def ui_nodes():
     if rc != 0 or i < 0: return None
     try: root = ET.fromstring(o[i:o.rfind(">") + 1])
     except ET.ParseError: return None
+    # bidi marks (U+200E/F, U+202A-E, U+2066-9) wrap Hebrew app names inside English system dialogs:
+    # "Set \u200e\u202bמסך הבית מתקדם\u202c\u200e as your default home app?" never matched the app label (2026-12-10)
+    bidi = dict.fromkeys(map(ord, "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"))
+    for x in root.iter("node"):
+        for k in ("text", "content-desc"):
+            if x.get(k): x.set(k, x.get(k).translate(bidi))
     def texts(n): return [t for t in (x.get("text") or x.get("content-desc") for x in n.iter("node")) if t]
     res = []
     for n in root.iter("node"):
@@ -392,7 +429,7 @@ def ui_nodes():
         if not m: continue
         x1, y1, x2, y2 = map(int, m.groups())
         if x2 <= x1 or y2 <= y1: continue
-        res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true", "text": n.get("text") or "",
+        res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true", "enabled": n.get("enabled") != "false", "text": n.get("text") or "",
                     "desc": n.get("content-desc") or "", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
                     "bounds": n.get("bounds")})
     return res
@@ -535,12 +572,56 @@ def wait_progress(pkg, nodes, shots, tag, add, until, wait, still_polls=3):
         + (f"   screenshot: {shot}" if shot else ""), screenshot=shot or None)
     return nodes, time.time() >= until
 
+SYSTEM_DIALOG_PKGS = {"com.google.android.permissioncontroller", "com.android.permissioncontroller", "com.android.packageinstaller",
+                      "com.google.android.packageinstaller", "android", "com.android.settings"}
+POSITIVE = re.compile(r"(?i)^(allow|allow all the time|while using the app|only this time|ok|set as default|continue|accept|turn on|"
+                      r"אישור|אפשר|הרשה|בזמן השימוש באפליקציה|רק הפעם|הגדרה כברירת מחדל|הגדר כברירת מחדל|המשך|הפעל)$")
+APP_LABEL = None   # set by run() from the APK (aapt2), used to pick the app in "choose an app" dialogs
+
+def app_label(apk):
+    try:
+        import a11y
+        a = a11y.aapt2()
+        if not a: return None
+        o = subprocess.run([a, "dump", "badging", apk], capture_output=True, text=True, timeout=120, errors="replace").stdout
+        m = re.search(r"application-label(?:-he)?:'([^']+)'", o) or re.search(r"application-label:'([^']+)'", o)
+        return m.group(1) if m else None
+    except Exception:
+        return None
+
+def system_dialog(nodes, pkg, i, shots, wait, add):
+    """The app opened a system dialog (runtime permission, "set as default home/dialer/SMS app", Settings page).
+    Before: explore saw "left the app", pressed BACK 3x and stopped with 0 taps (onelauncher, 2026-12-10).
+    Now: report it with a screenshot and answer it as a user who wants to use the app would (pick the app, confirm)."""
+    fg = {n["pkg"] for n in nodes if n["pkg"]}
+    if not nodes or pkg in fg or not fg <= SYSTEM_DIALOG_PKGS or anr_dialog(nodes): return False
+    texts = screen_texts(nodes)
+    shot = os.path.join(shots, f"dialog-{i:02d}.png"); shot = shot if screencap(shot) else ""
+    picked = ""
+    if APP_LABEL:
+        # the option rows of a role/chooser dialog are often not marked clickable; tapping the label selects the row
+        row = [n for n in nodes if n["clickable"] and APP_LABEL in n["label"]] or \
+              [n for n in nodes if (n["text"] or "").strip() == APP_LABEL]
+        if row:
+            adb("shell", "input", "tap", str(row[0]["x"]), str(row[0]["y"])); time.sleep(max(6, wait)); picked = f"picked '{APP_LABEL}', "
+            nodes = ui_nodes() or nodes
+    pos = [n for n in nodes if n["clickable"] and n.get("enabled", True) and POSITIVE.match((n["text"] or n["label"] or "").strip())]
+    if pos:
+        adb("shell", "input", "tap", str(pos[0]["x"]), str(pos[0]["y"])); act = picked + f"tapped '{(pos[0]['text'] or pos[0]['label']).strip()}'"
+    else:
+        adb("shell", "input", "keyevent", "KEYCODE_BACK"); act = picked + "no confirm button found: pressed BACK"
+    add(f"system dialog before tap {i}", "PASS", f"the app opened a system screen ({', '.join(sorted(fg))}): " + " | ".join(texts)[:220]
+        + f". Answered as a user would: {act}." + (f"   screenshot: {shot}" if shot else ""), screenshot=shot or None)
+    time.sleep(wait)
+    return True
+
 def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
     """Tap every clickable element of the app once, screen by screen (like a person trying each button).
     Screens are told apart by their clickable elements; BACK is pressed when nothing new is left or the app was left.
     Stops after max_taps, after `minutes`, or when the app is gone. An ANR dialog is reported and answered with Wait."""
     done, out, i, nodes, backs, t_end, anrs = set(), [], start_i, ui_nodes() or [], 0, time.time() + minutes * 60, 0
     exhausted = False   # the last screen inside the app had nothing new to tap
+    dialogs = 0
     while len(out) < max_taps and time.time() < t_end:
         if anr_dialog(nodes):
             anrs += 1; dismiss_anr(nodes, pkg, add, i, f"after tap {i - 1}"); time.sleep(wait); nodes = ui_nodes() or []
@@ -551,6 +632,8 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
             if busy is not None: nodes = busy; continue
             if app_on_top(pkg) is None: add("explore stopped", "WARN", "the app process is gone"); break
             if app_on_top(pkg) and time.time() >= t_end: break
+        if dialogs < 6 and system_dialog(nodes, pkg, i, shots, wait, add):
+            dialogs += 1; nodes = ui_nodes() or []; continue
         if nodes and pkg not in {n["pkg"] for n in nodes} or not nodes:
             backs += 1
             if backs > 3:
