@@ -330,7 +330,7 @@ def run(a):
         for f in os.listdir(shots): os.remove(os.path.join(shots, f))
     for i, step in enumerate(a.tap or [], 1):
         taps.append(tap_step(pkg, step, i, shots, a.tap_wait, add))
-    if a.explore: taps += explore(pkg, a.explore, len(taps) + 1, shots, a.tap_wait, add)
+    if a.explore: taps += explore(pkg, a.explore, len(taps) + 1, shots, a.tap_wait, add, a.explore_minutes)
     if taps:
         rc, log2 = adb("logcat", "-d", "-b", "main,system,crash,events", "-v", "threadtime", timeout=120)
         open(os.path.join(out, "logcat.txt"), "w").write(log2)
@@ -381,6 +381,7 @@ def after_tap(pkg, i, label, shots, wait, add, before):
     nodes = ui_nodes() or []
     now = screen_texts(nodes); fg = {n["pkg"] for n in nodes}
     if not alive: what = "APP PROCESS GONE (crash or exit)"
+    elif anr_dialog(nodes): what = "ANR dialog: " + anr_dialog(nodes)
     elif nodes and pkg not in fg: what = "left the app (now on " + ", ".join(sorted(p for p in fg if p)) + ")"
     elif before is not None and now == before: what = "screen did not change"
     else: what = "screen changed: " + " | ".join(t for t in now if t not in (before or []))[:200]
@@ -402,12 +403,39 @@ def tap_step(pkg, step, i, shots, wait, add):
     adb("shell", "input", "tap", str(x), str(y))
     return after_tap(pkg, i, label, shots, wait, add, before)[0]
 
-def explore(pkg, max_taps, start_i, shots, wait, add):
+def anr_dialog(nodes):
+    """the system "<app> isn't responding" dialog (Android 11: package android, buttons Close app / Wait)"""
+    for n in nodes:
+        if n["pkg"] == "android" and re.search(r"isn.t responding|לא מגיב", n["text"]): return n["text"]
+    return None
+
+def dismiss_anr(nodes, pkg, add, i, tag):
+    """report an ANR dialog of the app under test and press Wait (keeps the session going)"""
+    txt = anr_dialog(nodes)
+    if not txt: return False
+    rc, ev = adb("logcat", "-d", "-b", "events", timeout=60)
+    reason = ([l for l in ev.splitlines() if "am_anr" in l and pkg in l] or [""])[-1]
+    add(f"ANR {tag}", "WARN", f"{txt}. {reason.split(',', 3)[-1].strip(' ]') if reason else ''} Under software emulation (10-50x slower "
+        "than a phone, debug build) a 5 s input timeout is easy to hit: check this screen on a real phone before calling it an app bug.")
+    w = [n for n in nodes if n["pkg"] == "android" and re.fullmatch(r"(?i)wait|המתן", n["text"] or "")]
+    if w: adb("shell", "input", "tap", str(w[0]["x"]), str(w[0]["y"]))
+    else: adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    return True
+
+def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
     """Tap every clickable element of the app once, screen by screen (like a person trying each button).
-    Screens are told apart by their visible text; BACK is pressed when nothing new is left or the app was left."""
-    done, out, i, nodes, backs = set(), [], start_i, ui_nodes() or [], 0
-    while len(out) < max_taps:
-        if nodes and pkg not in {n["pkg"] for n in nodes}:
+    Screens are told apart by their clickable elements; BACK is pressed when nothing new is left or the app was left.
+    Stops after max_taps, after `minutes`, or when the app is gone. An ANR dialog is reported and answered with Wait."""
+    done, out, i, nodes, backs, t_end, anrs = set(), [], start_i, ui_nodes() or [], 0, time.time() + minutes * 60, 0
+    while len(out) < max_taps and time.time() < t_end:
+        if anr_dialog(nodes):
+            anrs += 1; dismiss_anr(nodes, pkg, add, i, f"after tap {i - 1}"); time.sleep(wait); nodes = ui_nodes() or []
+            if anrs > 3: add("explore stopped", "WARN", "the app kept showing ANR dialogs"); break
+            continue
+        if nodes and pkg not in {n["pkg"] for n in nodes} or not nodes:
+            backs += 1
+            if backs > 3:
+                add("explore stopped", "WARN", "could not get back into the app (or the screen could not be read: uiautomator needs an idle UI)"); break
             adb("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(wait); nodes = ui_nodes() or []; continue
         # a screen is identified by its clickable elements, not all its text: a status/error line appearing after a tap
         # (e.g. "cannot open the privacy policy") must not make the same buttons look new (K-tune: re-tapped in a loop)
@@ -422,14 +450,16 @@ def explore(pkg, max_taps, start_i, shots, wait, add):
             if backs > 3: break
             adb("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(wait)
             nodes = ui_nodes() or []
-            if not bool(adb("shell", "pidof", pkg)[1].strip()) or (nodes and pkg not in {n["pkg"] for n in nodes}): break
+            if not bool(adb("shell", "pidof", pkg)[1].strip()): break
             continue
         backs = 0
         n = cand[0]; done.add((sig, n["label"] or n["bounds"]))
+        before = screen_texts(nodes)
         adb("shell", "input", "tap", str(n["x"]), str(n["y"]))
-        r, nodes = after_tap(pkg, i, f"explore '{n['label'] or n['bounds']}'", shots, wait, add, screen_texts(nodes))
+        r, nodes = after_tap(pkg, i, f"explore '{n['label'] or n['bounds']}'", shots, wait, add, before)
         out.append(r); i += 1
         if not r["alive"]: break
+    if time.time() >= t_end: add("explore time limit", "WARN", f"stopped after {minutes} min ({len(out)} taps); pass --explore-minutes to allow more")
     return out
 
 def finish(a, apk, pkg, res, out, t0):
