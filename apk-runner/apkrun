@@ -929,6 +929,7 @@ def main():
     ar.add_argument("--explore", type=int, default=0, metavar="N", help="tap up to N clickable elements, screen by screen (Compose too), screenshot after each")
     ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow)")
     ar.add_argument("--a11y", action="store_true", help="enable the app's accessibility service(s) as Settings does and run a gesture battery, compared with a control run with the service off");
+    ar.add_argument("--ime", action="store_true", help="keyboard apps: enable and select the app's keyboard, open a text field, tap its keys, check the text, restore the old keyboard")
     ar.add_argument("--explore-minutes", type=int, default=20, help="time limit for --explore"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "env":

@@ -385,6 +385,9 @@ def run(a):
     if getattr(a, "a11y", False):
         import a11y
         a11y.test(pkg, apk, shots, a.tap_wait, add, logcat_args)
+    if getattr(a, "ime", False):
+        import a11y
+        a11y.ime_test(pkg, shots, a.tap_wait, add)
     # a dialog answered during --explore may have made the app the default home/dialer/SMS/browser app: undo it, or
     # every later test (HOME key, screenshots) would land in this app. No-op when it holds no role.
     for role in ("DIALER", "SMS", "BROWSER", "ASSISTANT"):

@@ -30,6 +30,16 @@ before downloads, builds or tests. One or two sentences, include the real number
   Robolectric: `smoke --explore` (View buttons only; Compose buttons are invisible there) or a scenario (`apkrun run app.apk scen.json`).
   Emulator: `apkrun android run app.apk --package <pkg> --explore 25` (sees Compose too, screenshot per tap in `screens/tap-NN.png`);
   `--tap "text:<button text>"` for a specific flow (e.g. onboarding). Each tap costs ~30 s under emulation: run it in the background.
+- `.xapk` / `.apkm` / `.apks` (split bundles from APKPure/APKMirror/SAI) and a `.zip` that holds one APK are accepted as is:
+  pass the file. Robolectric runs the base APK only (the report says what that leaves out); the emulator installs base + splits.
+  A zip with no APK (an .exe, a guide) is refused with the list of what it holds: tell the user it is not an Android app.
+- Accessibility apps (gesture launchers, back-button / auto-click / app-hiding tools: `apkrun inspect` lists the service) do
+  their work in an AccessibilityService that only runs after the user enables it: in the emulator add `--a11y`
+  (enables it as Settings does, runs edge swipes / swipes / double tap / long press / BACK / RECENTS with and without the
+  service and reports what changed). Keyboard apps: add `--ime` (selects the keyboard, taps its keys in a real text field).
+  Robolectric binds both kinds as the system does and renders a keyboard to `screens/N-keyboard.png`.
+- `--explore` answers system dialogs the app opens (permission, "set as default home app") the way a user who wants the app
+  would, and reports each with a screenshot. Tell the user which dialogs appeared and what was answered.
 - If the report has `SIMULATED ROOT/SHELL`, anything the app shows about root ("root: active") is the simulator's answer.
 
 ## Final message to the user (Hebrew)

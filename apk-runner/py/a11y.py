@@ -222,3 +222,52 @@ def test(pkg, apk, shots, wait, add, logcat_args):
     E.adb("shell", "settings", "put", "secure", "enabled_accessibility_services", prev if prev and prev != "null" else "''")
     E.adb("shell", "settings", "put", "secure", "accessibility_enabled", prev_on if prev_on in ("0", "1") else "0")
     E.adb("shell", "settings", "put", "secure", "touch_exploration_enabled", "0")
+
+
+# ------------------------------------------------------------------ keyboards (apkrun android run ... --ime)
+def ime_test(pkg, shots, wait, add):
+    """A keyboard app (InputMethodService) does nothing until the user enables it and picks it. Do that, open a real
+    text field (Contacts: new contact, focused name field), screenshot the keyboard, TAP ITS KEYS (not `input text`,
+    which bypasses the keyboard) and check that text arrived in the field. Then restore the previous keyboard."""
+    rc, o = E.adb("shell", "ime", "list", "-a", "-s", timeout=60)
+    ids = [l.strip() for l in o.splitlines() if l.strip().startswith(pkg + "/")]
+    if not ids:
+        add("keyboard", "PASS", f"{pkg} declares no input method; --ime has nothing to enable"); return
+    prev = E.adb("shell", "settings", "get", "secure", "default_input_method")[1].strip()
+    os.makedirs(shots, exist_ok=True)
+    E.adb("shell", "ime", "enable", ids[0]); rc, o = E.adb("shell", "ime", "set", ids[0])
+    cur = E.adb("shell", "settings", "get", "secure", "default_input_method")[1].strip()
+    add("keyboard enabled", "PASS" if cur == ids[0] else "FAIL",
+        f"enabled and selected {ids[0]} as Settings > Languages & input does" if cur == ids[0] else f"ime set answered: {o.strip()[:200]}; current: {cur}")
+    if cur != ids[0]: return
+    E.adb("shell", "am", "start", "-a", "android.intent.action.INSERT", "-t", "vnd.android.cursor.dir/contact", timeout=60)
+    time.sleep(max(15, wait * 2))
+    nodes = E.ui_nodes() or []
+    field = [n for n in nodes if n["pkg"] == "com.android.contacts" and re.search(r"(?i)first name|name|שם", n["text"] or n["desc"] or "")]
+    if field:
+        E.adb("shell", "input", "tap", str(field[0]["x"]), str(field[0]["y"])); time.sleep(wait)
+    shot = os.path.join(shots, "keyboard.png"); ok = E.screencap(shot)
+    w, h = screen_size()
+    alive = bool(E.adb("shell", "pidof", pkg)[1].strip())
+    if not alive:
+        add("keyboard shown", "FAIL", "the keyboard's process is not running after a text field was focused (crash in onCreateInputView?)"
+            + (f"   screenshot: {shot}" if ok else ""), screenshot=shot if ok else None)
+    else:
+        add("keyboard shown", "PASS", f"keyboard process runs with a text field focused   screenshot: {shot}" if ok else "keyboard process runs (no screenshot)",
+            screenshot=shot if ok else None)
+    # tap the keyboard area (bottom third): 3 points on the top letter row, then 2 on the middle row
+    before = " ".join(E.screen_texts(E.ui_nodes() or []))
+    for fx, fy in ((.15, .73), (.45, .73), (.75, .73), (.3, .8), (.6, .8)):
+        E.adb("shell", "input", "tap", str(int(w * fx)), str(int(h * fy))); time.sleep(2)
+    time.sleep(wait)
+    after_nodes = E.ui_nodes() or []
+    typed = [n["text"] for n in after_nodes if n["pkg"] == "com.android.contacts" and n["text"] and n["text"] not in before]
+    shot2 = os.path.join(shots, "keyboard-typed.png"); ok2 = E.screencap(shot2)
+    add("typing with the keyboard", "PASS" if typed else "WARN",
+        (f"5 taps on the keyboard's keys put text into the field: {typed[0][:40]!r}" if typed else
+         "5 taps on the lower part of the screen put no new text into the field (keys elsewhere, a different layout, or the "
+         "keyboard did not commit text): look at the screenshots") + (f"   screenshot: {shot2}" if ok2 else ""), screenshot=shot2 if ok2 else None)
+    E.adb("shell", "input", "keyevent", "KEYCODE_BACK"); E.adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    E.adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    if prev and prev != "null": E.adb("shell", "ime", "set", prev)
+    E.adb("shell", "ime", "disable", ids[0])
