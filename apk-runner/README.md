@@ -117,6 +117,22 @@ assertions held in this simulation", not "works on every device".
   orientations and GL ES 3.2 (no Vulkan, camera or telephony), and when the APK's native code is only arm64-v8a
   (or only x86_64) it reports a device that could install it (`arm64-v8a,armeabi-v7a,armeabi`). Both are NOTEs in
   the scenario events. Before: Windroid's home screen crashed (NPE), then said "device not supported: armeabi-v7a".
+* **Compose buttons in `--explore`** (Windroid, 2026-12-10): Compose draws everything in one AndroidComposeView, so explore
+  found "no clickable Views". It now also reads the Compose semantics tree (`AndroidComposeView.getSemanticsOwner()`, merged
+  tree for labels) and taps every node that has an `OnClick` action, is not `Disabled` and has non-empty bounds, by running that
+  action (what compose-ui-test's `performSemanticsAction` does). Not a touch: `pointerInput`-only gestures are not reached.
+  Two traps: the accessibility node provider of the view returned a root without children under Robolectric (not used), and the
+  window must be measured + laid out first (as `screenshot()` does), otherwise inner nodes have 0x0 bounds. A tap whose effect is
+  only new text is reported as `screen changed: <new texts>`. Windroid: `compose "התחלה" -> screen changed: מתקין את רכיבי המנוע… 0%`.
+* **`--explore` goes screen by screen** (like `android run --explore`): one activity instance is used, a screen is identified
+  by the labels of its clickable elements, untapped elements first and back-like ones last, BACK (`onBackPressed`) when a
+  screen has nothing new; an activity of the app that a tap starts is opened on top (Robolectric does not do that by itself)
+  and left with BACK; after a crash or `finish()` the activity is relaunched and continues with what is left. Up to 25 taps
+  per launched activity (`"max"`). Before: each tap on a fresh launch, so only the first screen was ever tested.
+  Measured: samples/good.apk `Go -> opened SecondActivity`; Windroid's old Winlator screen 1 -> 8 taps on 4 screens.
+* Flaky JVM abort seen once in 4 Windroid runs: `Illegal class file ... in method currentRecord` while initializing
+  `DefaultLazyKey` (same family as K-tune's `observeReads`): the JVM rejects a converted method only when the GC builds its
+  oop map. The scenario is marked `jvm_crash` and the rest re-run in a new JVM; re-running the smoke usually passes.
 * `Application.onCreate` exceptions are reported as category `app_start` with the app's own `Caused by`, instead of a
   generic "harness" failure.
 

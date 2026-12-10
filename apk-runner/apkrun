@@ -814,7 +814,7 @@ def main():
     s = sp.add_parser("setup"); s.add_argument("--api", type=int, nargs="*", default=[34])
     i = sp.add_parser("inspect"); i.add_argument("apk"); i.add_argument("--api", type=int, default=34); i.add_argument("--json", action="store_true")
     m = sp.add_parser("smoke"); common(m); m.add_argument("--only", default=None, help="regex filter on scenario names")
-    m.add_argument("--explore", action="store_true", help="also tap every clickable view of every activity once (fresh launch per tap)")
+    m.add_argument("--explore", action="store_true", help="also use every activity like a person: tap each clickable element (Views and Compose), screen by screen, follow the app's own activities, BACK when nothing is left")
     r = sp.add_parser("run"); common(r, True)
     t = sp.add_parser("selftest"); t.add_argument("--api", type=int, default=34)
     ev = sp.add_parser("env", help="check sandbox strength and choose the tool"); ev.add_argument("--json", action="store_true")
