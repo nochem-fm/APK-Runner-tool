@@ -409,8 +409,14 @@ def explore(pkg, max_taps, start_i, shots, wait, add):
     while len(out) < max_taps:
         if nodes and pkg not in {n["pkg"] for n in nodes}:
             adb("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(wait); nodes = ui_nodes() or []; continue
-        sig = tuple(sorted(screen_texts(nodes)))[:40]
+        # a screen is identified by its clickable elements, not all its text: a status/error line appearing after a tap
+        # (e.g. "cannot open the privacy policy") must not make the same buttons look new (K-tune: re-tapped in a loop)
+        sig = tuple(sorted(n["label"] or n["bounds"] for n in nodes if n["clickable"] and n["pkg"] == pkg))
         cand = [n for n in nodes if n["clickable"] and n["pkg"] == pkg and (sig, n["label"] or n["bounds"]) not in done]
+        # try what was never tapped anywhere first, "back"-like buttons last (they only undo progress)
+        backish = lambda n: bool(re.search(r"(?i)\bback\b|navigate up|חזרה|חזור|סגור|close", n["label"]))
+        tapped = {k[1] for k in done}
+        cand.sort(key=lambda n: (backish(n), (n["label"] or n["bounds"]) in tapped))
         if not cand:
             backs += 1
             if backs > 3: break
@@ -421,7 +427,7 @@ def explore(pkg, max_taps, start_i, shots, wait, add):
         backs = 0
         n = cand[0]; done.add((sig, n["label"] or n["bounds"]))
         adb("shell", "input", "tap", str(n["x"]), str(n["y"]))
-        r, nodes = after_tap(pkg, i, f"explore '{n['label'] or n['bounds']}'", shots, wait, add, list(sig))
+        r, nodes = after_tap(pkg, i, f"explore '{n['label'] or n['bounds']}'", shots, wait, add, screen_texts(nodes))
         out.append(r); i += 1
         if not r["alive"]: break
     return out
