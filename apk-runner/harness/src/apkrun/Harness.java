@@ -90,6 +90,18 @@ public class Harness {
     private final List<String> toasts = new ArrayList<>();
     private final List<String> screenshots = new ArrayList<>();
     private final List<String> notes = new ArrayList<>();
+    private long shellStart = 0;
+
+    /** simulated shell commands recorded since this scenario started */
+    private String shellSince() {
+        String lp = System.getProperty("apkrun.shelllog");
+        if (lp == null) return "";
+        try {
+            byte[] b = Files.readAllBytes(new File(lp).toPath());
+            int from = (int) Math.min(shellStart, b.length);
+            return new String(b, from, b.length - from, StandardCharsets.UTF_8);
+        } catch (Throwable t) { return ""; }
+    }
     private final Map<String, Object> extra = new LinkedHashMap<>();
     private ActivityController<? extends Activity> ctl;
     private Activity activity;
@@ -99,7 +111,9 @@ public class Harness {
     public void run() throws Throwable {
         long t0 = System.currentTimeMillis();
         String shellLogPath = System.getProperty("apkrun.shelllog");
-        if (shellLogPath != null) { try { Files.write(new File(shellLogPath).toPath(), new byte[0]); } catch (Throwable ignore) { } }
+        // the shell log is NOT truncated per scenario: apps often run `su` on a background thread that finishes after
+        // the scenario's last step; truncating made those calls vanish from the report. Each scenario reads from its own offset.
+        if (shellLogPath != null) shellStart = new File(shellLogPath).length();
         String status = "PASS";
         String category = null;
         String stack = null;
@@ -151,7 +165,10 @@ public class Harness {
         res.add("logs", GSON.toJsonTree(logs));
         if (shellLogPath != null) {
             try {
-                List<String> cmds = Files.readAllLines(new File(shellLogPath).toPath(), StandardCharsets.UTF_8);
+                String sh = shellSince();
+                if (sh.isEmpty()) { Thread.sleep(1500); idle(); sh = shellSince(); }   // give background `su` threads a moment
+                List<String> cmds = new ArrayList<>();
+                for (String l : sh.split("\n")) if (!l.isEmpty()) cmds.add(l);
                 if (!cmds.isEmpty()) res.add("shell_commands", GSON.toJsonTree(cmds));
             } catch (Throwable ignore) { }
         }
@@ -244,12 +261,13 @@ public class Harness {
                 RuntimeEnvironment.getApplication().sendBroadcast(bi); idle(); events.add("BOOT_COMPLETED broadcast"); break;
             }
             case "assert_shell": {
-                String c = str(st, "contains"); String lp = System.getProperty("apkrun.shelllog");
-                String all = lp == null ? "" : new String(Files.readAllBytes(new File(lp).toPath()), StandardCharsets.UTF_8);
+                String c = str(st, "contains");
+                String all = shellSince();
                 if (!all.contains(c)) throw new AssertionError("no simulated shell command containing '" + c + "'; recorded=\n" + all);
                 break;
             }
             case "screenshot": screenshot(st); break;
+            case "explore": explore(st); break;
             case "fail": throw new AssertionError(st.has("message") ? str(st, "message") : "explicit fail step");
             default: throw new IllegalArgumentException("unknown op: " + op);
         }
@@ -385,6 +403,83 @@ public class Harness {
         try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, o); }
         screenshots.add(f.getName());
         events.add("screenshot saved " + f.getName());
+    }
+
+    /** clickable, visible, enabled views in traversal order */
+    private void clickables(View v, List<View> out) {
+        if (v.getVisibility() != View.VISIBLE) return;
+        if (v.isClickable() && v.isEnabled() && v.hasOnClickListeners()) out.add(v);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) clickables(g.getChildAt(i), out);
+        }
+    }
+
+    /**
+     * Taps every clickable view of an activity once, each on a FRESH launch of the activity, and records what happened
+     * (started activity, toast, dialog, nothing, crash). A crash in a click handler fails the scenario (it is app code).
+     * Compose UIs have no clickable Views (one AndroidComposeView): reported, not failed.
+     */
+    private void explore(JsonObject st) throws Throwable {
+        int max = st.has("max") ? st.get("max").getAsInt() : 12;
+        boolean shots = "true".equals(System.getProperty("apkrun.screens"));
+        launch(st, false);
+        List<View> first = new ArrayList<>();
+        clickables(root(), first);
+        int n = Math.min(first.size(), max);
+        List<String> labels = new ArrayList<>();
+        for (View v : first) labels.add(describe(v));
+        if (first.isEmpty()) {
+            String cls = allClasses(root());
+            notes.add("explore: no clickable Views found" + (cls.contains("ComposeView") ? " (Jetpack Compose UI: its buttons are not Views; use a scenario with `call`)" : ""));
+            return;
+        }
+        if (first.size() > max) notes.add("explore: " + first.size() + " clickable views, only the first " + max + " tapped (\"max\" raises it)");
+        List<String> results = new ArrayList<>();
+        Throwable firstFail = null; String failedOn = null;
+        for (int i = 0; i < n; i++) {
+            if (i > 0) { try { ctl.pause().stop().destroy(); } catch (Throwable ignore) { } launch(st, false); }
+            List<View> now = new ArrayList<>();
+            clickables(root(), now);
+            if (i >= now.size()) { results.add("#" + i + " " + labels.get(i) + " -> not present after relaunch"); continue; }
+            View v = now.get(i);
+            String label = describe(v);
+            int acts = startedActivities.size(), toastsBefore = toasts.size();
+            try {
+                v.performClick();
+                idle();
+                collect();
+                StringBuilder r = new StringBuilder("#" + i + " " + label + " -> ");
+                if (startedActivities.size() > acts) r.append("started ").append(startedActivities.get(startedActivities.size() - 1)).append(' ');
+                if (toasts.size() > toastsBefore) r.append("toast \"").append(toasts.get(toasts.size() - 1)).append("\" ");
+                android.app.Dialog d = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+                if (d != null && d.isShowing()) { r.append("dialog shown "); try { d.dismiss(); } catch (Throwable ignore) { } }
+                if (activity.isFinishing()) r.append("activity finished ");
+                if (r.toString().endsWith("-> ")) r.append("no visible effect");
+                results.add(r.toString().trim());
+                if (shots && activity != null && !activity.isFinishing()) {
+                    JsonObject sc = new JsonObject(); sc.addProperty("name", "explore-" + short_(st) + "-" + i);
+                    try { screenshot(sc); } catch (Throwable ignore) { }
+                }
+            } catch (Throwable t) {
+                results.add("#" + i + " " + label + " -> CRASH " + rootCause(t));
+                if (firstFail == null) { firstFail = t; failedOn = label; }
+            }
+        }
+        extra.put("explore_" + short_(st), results);
+        for (String r : results) events.add("explore " + r);
+        if (firstFail != null) throw new AssertionError("explore: tapping " + failedOn + " crashed the app", firstFail);
+    }
+
+    private String short_(JsonObject st) {
+        String a = str(st, "activity", "main");
+        return a.substring(a.lastIndexOf('.') + 1).replaceAll("[^A-Za-z0-9_]", "_");
+    }
+
+    private String allClasses(View v) {
+        StringBuilder sb = new StringBuilder(v.getClass().getName()).append(' ');
+        if (v instanceof ViewGroup) { ViewGroup g = (ViewGroup) v; for (int i = 0; i < g.getChildCount(); i++) sb.append(allClasses(g.getChildAt(i))); }
+        return sb.toString();
     }
 
     private void provider(JsonObject st) {

@@ -69,9 +69,11 @@ def ensure_java():
         return
     log("javac not found; trying apt-get install openjdk-21-jdk-headless")
     sh(["apt-get", "update"], timeout=300)
-    sh(["apt-get", "install", "-y", "openjdk-21-jdk-headless"], timeout=900)
+    rc, out = sh(["apt-get", "install", "-y", "openjdk-21-jdk-headless"], timeout=900)
     if not shutil.which("javac"):
-        sys.exit("ERROR: JDK 17+ is required (javac/java not found)")
+        sys.exit("ERROR: JDK 17+ is required (javac/java not found); apt-get said:\n" + out[-800:])
+    rc, v = sh(["javac", "-version"])
+    log("JDK installed by apt-get:", clean(v).strip())
 
 def cp_libs():
     jars = sorted(glob.glob(os.path.join(DEPS, "libs", "*.jar"))) + sorted(glob.glob(os.path.join(DEPS, "aar", "*.jar")))
@@ -311,6 +313,24 @@ def fix_jar(apk, jar, wd, t):
     if err: r["enjarify_error"] = err
     return r
 
+SHELLSIM_CMDS = ("su", "sh", "pm", "am", "settings", "dumpsys", "getprop", "iptables")
+
+def ensure_shellsim():
+    """The fake su/pm/am/... must be executable and must be what the app finds first in PATH. If they are not
+    executable (lost by a zip/copy), Java's ProcessBuilder silently skips them and runs the HOST's real /usr/bin/su:
+    the app's root commands would really execute on this machine (seen 2026-12-10). Fix the mode, then verify."""
+    d = os.path.join(ROOT, "shellsim")
+    for n in os.listdir(d):
+        p = os.path.join(d, n)
+        if os.path.isfile(p) and not os.access(p, os.X_OK):
+            os.chmod(p, 0o755)
+    path = d + ":" + os.environ.get("PATH", "")
+    for c in SHELLSIM_CMDS:
+        if not os.path.exists(os.path.join(d, c)): continue
+        w = shutil.which(c, path=path)
+        if not w or os.path.dirname(os.path.realpath(w)) != os.path.realpath(d):
+            sys.exit(f"REFUSING TO RUN: `{c}` resolves to {w}, not to the simulated {d}/{c}. The app's shell commands would execute for real.")
+
 def make_cfg(wd, meta, api, locale, screens=False):
     cfg = os.path.join(wd, f"cfg-{api}-{locale or 'default'}" + ("-gfx" if screens else ""))
     pkgdir = os.path.join(cfg, "com", "android", "tools")
@@ -331,12 +351,15 @@ def make_cfg(wd, meta, api, locale, screens=False):
 def short(n, pkg):
     return n[len(pkg):] if n and n.startswith(pkg + ".") else n
 
-def smoke_scenarios(meta, only=None, screens=False):
+def smoke_scenarios(meta, only=None, screens=False, explore=False):
     pkg = meta["package"]; sc = [{"name": "app_start (Application.onCreate)", "steps": []}]
     for a in meta["activities"]:
         steps = [{"op": "launch", "activity": a["name"], "dump": True}] + ([{"op": "screenshot", "name": short(a["name"], pkg).strip(".")}] if screens else []) + [{"op": "rotate"}, {"op": "lifecycle_full"}]
         flag = "exported" if a["exported"] else "internal"
         sc.append({"name": f"activity {short(a['name'], pkg)} ({flag}{', LAUNCHER' if a['name'] == meta['launcher'] else ''})", "steps": steps})
+    if explore:
+        for a in meta["activities"]:
+            sc.append({"name": f"explore {short(a['name'], pkg)} (tap every clickable view once)", "steps": [{"op": "explore", "activity": a["name"]}]})
     for s in meta["services"]:
         sc.append({"name": f"service {short(s['name'], pkg)}", "steps": [{"op": "start_service", "service": s["name"]}, {"op": "stop_services"}]})
     for r in meta["receivers"]:
@@ -370,7 +393,9 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     json.dump({"package": meta["package"], "scenarios": scenarios}, open(scen_p, "w"), ensure_ascii=False, indent=1)
     key = SDK_TO_KEY[api]
     cp = [os.path.join(HOME, "harness-classes"), cfg, os.path.join(wd, "app.jar")] + cp_libs() + [os.path.join(DEPS, "android-platforms", "android-34.jar")]
+    ensure_shellsim()
     shell_log = os.path.join(run_dir, "shell.log")
+    open(shell_log, "w").close()   # one log per run; scenarios read their own part (see Harness.shellSince)
     env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log)
     cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true",
            f"-Drobolectric.dependency.dir={os.path.join(DEPS, 'android-all')}", f"-Dapkrun.scenarios={scen_p}", f"-Dapkrun.outdir={res_dir}",
@@ -382,6 +407,8 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     except subprocess.TimeoutExpired as e:
         rc, out, timed_out = -9, (e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")), True
     dur = time.time() - t0
+    try: meta["_shell_all"] = [l.rstrip("\n") for l in open(shell_log, encoding="utf-8", errors="replace") if l.strip()]
+    except OSError: meta["_shell_all"] = []
     open(os.path.join(run_dir, "jvm-output.txt"), "w").write(clean(out))
     results = []
     for i, s in enumerate(scenarios):
@@ -428,12 +455,22 @@ def render(meta, results, api, locale, dur, mode):
         if r.get("shell_commands"):
             L.append("       simulated shell (recorded, NOT executed): " + " | ".join(r["shell_commands"][:12]))
         for n in r.get("notes", []): L.append("       NOTE: " + n)
+        for k, v in (r.get("extra") or {}).items():
+            if k.startswith("explore_"):
+                for line in v[:20]: L.append("       tap " + line)
         for key in ("started_activities", "started_services", "toasts"):
             if r.get(key): L.append(f"       {key}: {r[key]}")
         for l in [x for x in r.get("logs", []) if not x.startswith(("D/", "V/")) and not any(n in x for n in LOG_NOISE)][:8]:
             L.append(f"       log {l}")
     L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn (simulator limit, check manually), {S} skipped (native code)   total {len(results)}   wall {dur:.1f}s",
           "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
+    allsh = meta.get("_shell_all") or []
+    if allsh:
+        L.append(f"SIMULATED ROOT/SHELL: the app ran {len(allsh)} shell command(s) through the fake su/shell (recorded, NOT executed): "
+                 + " | ".join(allsh[:10]) + (" ..." if len(allsh) > 10 else ""))
+        if any(c.startswith(("su", "su<")) for c in allsh):
+            L.append("NOTE: `su` answered as root (uid=0) because it is simulated. Anything the screens show about root (e.g. 'root: active') "
+                     "is the simulator's answer, NOT real root on a device.")
     nl = meta.get("native_libs", {})
     if nl.get("count"):
         L.append(f"NOTE: app ships {nl['count']} native .so file(s) for ABIs {nl['abis']}; native code does not run here.")
@@ -485,7 +522,7 @@ def cmd_smoke(a):
     banner()
     need_setup(a.api)
     wd, meta = prepare(a.apk, a)
-    sc = smoke_scenarios(meta, a.only, a.screens)
+    sc = smoke_scenarios(meta, a.only, a.screens, a.explore)
     res, dur, out = execute(wd, meta, sc, a.api, a.locale, a.timeout, a.xmx, a.out, a.screens)
     return finish(a, meta, res, dur, "smoke", a.api, a.locale, out)
 
@@ -544,6 +581,7 @@ def main():
     s = sp.add_parser("setup"); s.add_argument("--api", type=int, nargs="*", default=[34])
     i = sp.add_parser("inspect"); i.add_argument("apk"); i.add_argument("--api", type=int, default=34); i.add_argument("--json", action="store_true")
     m = sp.add_parser("smoke"); common(m); m.add_argument("--only", default=None, help="regex filter on scenario names")
+    m.add_argument("--explore", action="store_true", help="also tap every clickable view of every activity once (fresh launch per tap)")
     r = sp.add_parser("run"); common(r, True)
     t = sp.add_parser("selftest"); t.add_argument("--api", type=int, default=34)
     ev = sp.add_parser("env", help="check sandbox strength and choose the tool"); ev.add_argument("--json", action="store_true")

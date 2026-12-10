@@ -44,6 +44,7 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 | grant | `permission` |
 | dump | prints the view tree; any step may also have `"dump": true` |
 | fail | `message` (forces a failure) |
+| explore | `activity`, optional `max` (12): taps every clickable view once, each on a fresh launch; records started activity / toast / dialog / finish / crash per tap (`smoke --explore` adds one per activity) |
 
 Smoke mode generates: Application start; per Activity launch + view tree + rotate + full lifecycle; per Service start/stop;
 per Receiver deliver each declared action; per Provider create. Internal (non-exported) activities may legitimately need
@@ -62,7 +63,7 @@ extras - read the failure before assuming a bug.
 ## Simulated device features (the app sees them; nothing real happens)
 | feature | how | what you can verify |
 |---|---|---|
-| root / `su` | fake `su`, `pm`, `am`, `settings`, `dumpsys`, `iptables`, `input`, `svc`, `getprop`... first in PATH (`shellsim/`) | `su -c id` returns uid=0; **every command is recorded and never executed** (shown as "simulated shell" in the report; `assert_shell` op). Canned output only for `id`, `whoami`, `getprop`, `settings get`, `pm list packages`, `dumpsys battery`; everything else returns empty + exit 0 |
+| root / `su` | (`apkrun` makes `shellsim/*` executable and REFUSES to run if `su` would resolve to the host's real `su`: before 2026-12-10 the files had no exec bit in git, so Java ran the host's `/usr/bin/su` and the app's root commands really executed. Calls made on background threads are now kept too; the report adds `SIMULATED ROOT/SHELL` + a note that "root: active" on screen is simulated.) Commands without `su` (plain `sh -c ...`) still run on the host, as the app's own user would on a phone. fake `su`, `pm`, `am`, `settings`, `dumpsys`, `iptables`, `input`, `svc`, `getprop`... first in PATH (`shellsim/`) | `su -c id` returns uid=0; **every command is recorded and never executed** (shown as "simulated shell" in the report; `assert_shell` op). Canned output only for `id`, `whoami`, `getprop`, `settings get`, `pm list packages`, `dumpsys battery`; everything else returns empty + exit 0 |
 | telephony | `sim_telephony` (`operator`, `number`, `sim_state`, `call_state` 0/1/2 + `incoming_number`) | app reads operator/number; incoming-call state also sends the `PHONE_STATE` broadcast to its receivers |
 | network | `sim_network` (`connected`, `wifi`) | the app's ConnectivityManager checks; no real traffic |
 | boot | `sim_boot` | BOOT_COMPLETED reaches the app's receivers |
