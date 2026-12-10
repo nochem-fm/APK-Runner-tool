@@ -121,13 +121,19 @@ def harness_first(app_jar):
     """libraries the test runner itself needs that must come BEFORE the app on the class path. Robolectric's runner
     runs outside the sandbox and uses guava (ImmutableList.sortedCopyOf, guava 21+); an app that bundles an older guava
     put its copy first and the run died before any scenario (NY player 5.6, 2026-12-10: 0/52, NoSuchMethodError).
-    The app then runs with the harness's newer guava, which keeps the old API; the report notes it."""
+    The app then runs with the harness's newer guava, which keeps the old API; the report notes it.
+    The same for gson: the harness reads its scenarios with gson 2.15 before the sandbox exists; Nova Launcher bundles an
+    older gson and the run died with NoSuchMethodError JsonReader.getStrictness (0/200)."""
     try:
-        with zipfile.ZipFile(app_jar) as z:
-            if "com/google/common/collect/ImmutableList.class" not in set(z.namelist()): return []
+        with zipfile.ZipFile(app_jar) as z: names = set(z.namelist())
     except Exception:
         return []
-    return [j for j in cp_libs() if re.match(r"guava-\d", os.path.basename(j))]
+    out = []
+    if "com/google/common/collect/ImmutableList.class" in names:
+        out += [j for j in cp_libs() if re.match(r"guava-\d", os.path.basename(j))]
+    if "com/google/gson/stream/JsonReader.class" in names:
+        out += [j for j in cp_libs() if re.match(r"gson-\d", os.path.basename(j))]
+    return out
 
 def setup(apis):
     ensure_java()
@@ -654,9 +660,10 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     json.dump({"package": meta["package"], "scenarios": scenarios}, open(scen_p, "w"), ensure_ascii=False, indent=1)
     key = SDK_TO_KEY[api]
     first = harness_first(os.path.join(wd, "app.jar"))
-    if first and not any("guava" in n for n in BUNDLE_NOTES):
-        BUNDLE_NOTES.append("the app bundles its own guava; the harness's newer guava (" + os.path.basename(first[0]) + ") is used instead, "
-                            "because Robolectric's runner needs it (guava keeps old APIs, so the app's calls still resolve)")
+    if first and not any("bundles its own" in n for n in BUNDLE_NOTES):
+        BUNDLE_NOTES.append("the app bundles its own " + " and ".join(os.path.basename(j).split("-")[0] for j in first) + "; the harness's newer copy ("
+                            + ", ".join(os.path.basename(j) for j in first) + ") is used instead, because the test runner needs it "
+                            "before the app is loaded (both libraries keep their old APIs, so the app's calls still resolve)")
     cp = [os.path.join(HOME, "harness-classes"), cfg] + first + [os.path.join(wd, "app.jar")] + app_cp_libs(os.path.join(wd, "app.jar")) + [os.path.join(DEPS, "android-platforms", "android-34.jar")]
     ensure_shellsim()
     shell_log = os.path.join(run_dir, "shell.log")
