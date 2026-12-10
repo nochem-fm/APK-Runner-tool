@@ -65,7 +65,9 @@ public class Harness {
         int i = 0;
         for (JsonElement e : root.getAsJsonArray("scenarios")) {
             JsonObject sc = e.getAsJsonObject();
-            out.add(new Object[]{sc.get("name").getAsString(), i++, root.get("package").getAsString(), sc.toString()});
+            int idx = sc.has("_index") ? sc.get("_index").getAsInt() : i;   // apkrun re-runs a subset after a JVM crash
+            i++;
+            out.add(new Object[]{sc.get("name").getAsString(), idx, root.get("package").getAsString(), sc.toString()});
         }
         return out;
     }
