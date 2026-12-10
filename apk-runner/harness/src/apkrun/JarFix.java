@@ -131,7 +131,7 @@ public class JarFix {
                 return (new ClassReader(cb).getAccess() & Opcodes.ACC_INTERFACE) != 0;
             } catch (Throwable t) { return null; }
         });
-        List<String> itfFixed = new ArrayList<>();
+        List<String> itfFixed = new ArrayList<>(), versionBumped = new ArrayList<>();
         for (Map.Entry<String, byte[]> e : res.entrySet()) {
             if (!e.getKey().endsWith(".class")) continue;
             try {
@@ -145,9 +145,25 @@ public class JarFix {
                         Boolean itf = isItf.apply(mi.owner);
                         if (itf != null && itf != mi.itf) { mi.itf = itf; n++; }
                     }
-                if (n > 0) {
+                // 5. static/private methods in an interface, and invokestatic/invokespecial of an interface method,
+                //    are only legal from class version 52 (Java 8). dex2jar writes older versions: the JVM threw
+                //    "VerifyError: Illegal static method resolve$default in interface ..." (format check, also with
+                //    verification off). K-tune's App caught it in its own crash recovery and showed an empty screen.
+                boolean needs8 = n > 0;
+                if ((cn.access & Opcodes.ACC_INTERFACE) != 0)
+                    for (MethodNode m : cn.methods)
+                        if (!m.name.equals("<clinit>") && (m.access & (Opcodes.ACC_STATIC | Opcodes.ACC_PRIVATE)) != 0) needs8 = true;
+                if (!needs8)
+                    outer:
+                    for (MethodNode m : cn.methods)
+                        for (AbstractInsnNode i = m.instructions.getFirst(); i != null; i = i.getNext())
+                            if ((i.getOpcode() == Opcodes.INVOKESTATIC || i.getOpcode() == Opcodes.INVOKESPECIAL) && ((MethodInsnNode) i).itf) { needs8 = true; break outer; }
+                boolean bump = needs8 && (cn.version & 0xFFFF) < Opcodes.V1_8;
+                if (bump) { cn.version = Opcodes.V1_8; versionBumped.add(e.getKey()); }
+                if (n > 0 || bump) {
                     ClassWriter w = new ClassWriter(0); cn.accept(w);
-                    e.setValue(w.toByteArray()); itfFixed.add(e.getKey());
+                    e.setValue(w.toByteArray());
+                    if (n > 0) itfFixed.add(e.getKey());
                 }
             } catch (Throwable t) { /* keep as is */ }
         }
@@ -161,6 +177,7 @@ public class JarFix {
                 + ",\"added_from_enjarify\":" + added.size() + ",\"added_examples\":" + js(added)
                 + ",\"dropped_runtime_duplicates\":" + dropped.size() + ",\"dropped_examples\":" + js(dropped)
                 + ",\"interface_call_fixed\":" + itfFixed.size() + ",\"interface_call_examples\":" + js(itfFixed)
+                + ",\"version_bumped\":" + versionBumped.size() + ",\"version_examples\":" + js(versionBumped)
                 + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
     }
 }

@@ -263,6 +263,8 @@ def prepare(apk, args):
                     notes.append(f"{fix['added_from_enjarify']} class(es) missing from dex2jar output added from enjarify")
                 if fix.get("dropped_runtime_duplicates"):
                     notes.append(f"{fix['dropped_runtime_duplicates']} app class(es) also provided by the runtime were dropped (device behaviour: system classes win): {fix['dropped_examples'][:4]}")
+                if fix.get("version_bumped"):
+                    notes.append(f"{fix['version_bumped']} class(es) raised to class version 52: they have static/private interface methods or call interface methods statically, which older versions forbid")
                 if fix.get("interface_call_fixed"):
                     notes.append(f"{fix['interface_call_fixed']} class(es): static/direct calls to interface methods marked as interface calls (dex has no such flag; the JVM requires it)")
                 if not fix.get("enjarify_used"):
@@ -294,7 +296,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 8   # bump when prepare() output changes, so cached work dirs are rebuilt
+PREP_VERSION = 9   # bump when prepare() output changes, so cached work dirs are rebuilt
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -699,7 +701,8 @@ def main():
     ar = asp.add_parser("run"); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=20)
     ar.add_argument("--tap", action="append", help="after launch, in order (repeatable): 'x,y' or 'text:<visible text>'; screenshot after each")
     ar.add_argument("--explore", type=int, default=0, metavar="N", help="tap up to N clickable elements, screen by screen (Compose too), screenshot after each")
-    ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow)"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
+    ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow)")
+    ar.add_argument("--explore-minutes", type=int, default=20, help="time limit for --explore"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "env":
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E

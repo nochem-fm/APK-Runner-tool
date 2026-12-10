@@ -1,5 +1,7 @@
 package apkrun;
 
+import java.util.Arrays;
+
 import android.app.Activity;
 import android.app.Application;
 import android.app.Service;
@@ -208,6 +210,26 @@ public class Harness {
             }
             case "back": activity().onBackPressed(); idle(); break;
             case "idle": idle(); break;
+            case "dump_files": {   // print the app's own files (e.g. crash reports it saved and swallowed), path relative to the data dir
+                File base = RuntimeEnvironment.getApplication().getFilesDir().getParentFile();
+                File d = new File(base, str(st, "path", "files"));
+                java.util.Deque<File> q = new java.util.ArrayDeque<>(); q.add(d); int shown = 0;
+                while (!q.isEmpty() && shown < 20) {
+                    File f = q.poll();
+                    if (f.isDirectory()) { File[] l = f.listFiles(); if (l != null) q.addAll(Arrays.asList(l)); continue; }
+                    byte[] b = Files.readAllBytes(f.toPath());
+                    events.add("file " + base.toPath().relativize(f.toPath()) + " (" + b.length + " bytes):\n"
+                        + new String(b, 0, Math.min(b.length, 6000), StandardCharsets.UTF_8));
+                    shown++;
+                }
+                if (shown == 0) events.add("no files under " + d);
+                break;
+            }
+            case "wait": {   // real time passes (background threads, coroutines on Dispatchers.IO) while the main looper keeps running frames
+                long until = System.currentTimeMillis() + (st.has("ms") ? st.get("ms").getAsLong() : 2000);
+                while (System.currentTimeMillis() < until) { frames(5); Thread.sleep(50); }
+                break;
+            }
             case "click": {
                 View v = find(st);
                 if (!v.performClick()) events.add("click: view has no click handler: " + describe(v));
@@ -283,7 +305,9 @@ public class Harness {
             Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg);
             List<ResolveInfo> r = RuntimeEnvironment.getApplication().getPackageManager().queryIntentActivities(q, 0);
             if (r.isEmpty()) throw new IllegalStateException("no launcher activity declared for " + pkg);
-            cls = load(r.get(0).activityInfo.name);
+            android.content.pm.ActivityInfo ai = r.get(0).activityInfo;
+            // the launcher entry may be an <activity-alias> (K-tune: MainActivityOriginal -> MainActivity): load its target
+            cls = load(ai.targetActivity != null ? ai.targetActivity : ai.name);
             in = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         } else {
             cls = load(component(str(st, "activity")));
@@ -388,8 +412,17 @@ public class Harness {
     }
 
     /** Real rendering via Robolectric native graphics (needs --screens). Draws the activity decor view into a PNG. */
+    /** let frame callbacks run: Jetpack Compose composes and draws on Choreographer frames, which are scheduled
+     *  ~16 ms ahead; idle() alone runs only what is due now, so Compose screens were rendered blank (K-tune). */
+    private void frames(int n) {
+        for (int i = 0; i < n; i++) {
+            try { Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16)); } catch (Throwable ignore) { }
+        }
+    }
+
     private void screenshot(JsonObject st) throws Throwable {
         if (!"true".equals(System.getProperty("apkrun.screens"))) { events.add("screenshot skipped (run with --screens)"); return; }
+        frames(st.has("frames") ? st.get("frames").getAsInt() : 40);
         View v = activity().getWindow().getDecorView();
         int w = st.has("width") ? st.get("width").getAsInt() : 720, h = st.has("height") ? st.get("height").getAsInt() : 1280;
         v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
