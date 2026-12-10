@@ -11,8 +11,9 @@ import android.os.Parcel;
  * thread"). On a TCG-emulated CPU that happens during normal boot, so the framework restarts in a loop and apps
  * cannot be installed. Before killing, Watchdog asks the registered IActivityController (the hook `monkey` uses);
  * answering >= 0 to systemNotResponding() means "keep waiting". This controller does exactly that and answers
- * every other callback with the default behaviour (activities may start, crashes and ANRs are handled normally),
- * so apps see a normal system.
+ * every other callback with the default behaviour (activities may start, crashes are handled normally). ANRs of the
+ * app under test (package written to /data/local/tmp/wdguard.target) are handled normally; ANRs of other processes
+ * are waited out without a dialog (logged as ANR_DEFERRED), because the dialog would cover the app.
  *
  * Runs inside the emulator:  CLASSPATH=/data/local/tmp/wdguard.jar app_process /system/bin apkrun.WatchdogGuard
  * It re-registers when system_server restarts and prints one line per event (read by apkrun).
@@ -35,8 +36,22 @@ public class WatchdogGuard extends Binder {
             case 1:                         // activityStarting -> allow
             case 2:                         // activityResuming -> allow
             case 3: answer = 1; break;      // appCrashed -> true = normal crash handling
-            case 4:                         // appEarlyNotResponding -> 0 = normal
-            case 5: answer = 0; break;      // appNotResponding -> 0 = normal ANR handling
+            case 4:                         // appEarlyNotResponding
+            case 5: {                       // appNotResponding
+                // The app under test (package in TARGET_FILE): 0 = normal ANR handling, so a real ANR is reported.
+                // Any other process (SystemUI, launcher, Google apps...): 1 = keep waiting without the "isn't
+                // responding" dialog. Under TCG they are slow all the time and the dialog would cover the app.
+                String proc = "";
+                try { proc = data.readString(); } catch (Exception ignored) { }
+                String target = target();
+                boolean isTarget = target.length() > 0 && proc != null && proc.startsWith(target);
+                answer = isTarget ? 0 : 1;
+                if (code == 5) {
+                    System.out.println((isTarget ? "ANR_TARGET " : "ANR_DEFERRED ") + System.currentTimeMillis() + " " + proc);
+                    System.out.flush();
+                }
+                break;
+            }
             default:                        // 6: systemNotResponding -> keep waiting instead of killing system_server
                 String msg = "";
                 try { msg = data.readString(); } catch (Exception ignored) { }
@@ -46,6 +61,15 @@ public class WatchdogGuard extends Binder {
         }
         if (reply != null) { reply.writeNoException(); reply.writeInt(answer); }
         return true;
+    }
+
+    static final String TARGET_FILE = "/data/local/tmp/wdguard.target";
+
+    static String target() {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(TARGET_FILE))) {
+            String l = r.readLine();
+            return l == null ? "" : l.trim();
+        } catch (Exception e) { return ""; }
     }
 
     static IBinder activityService() throws Exception {

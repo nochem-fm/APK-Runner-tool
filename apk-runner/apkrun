@@ -550,6 +550,8 @@ def main():
     an = sp.add_parser("android", help="real Android emulator backend"); asp = an.add_subparsers(dest="acmd", required=True)
     asp.add_parser("setup"); asp.add_parser("status"); asp.add_parser("stop")
     ab = asp.add_parser("boot"); ab.add_argument("--wait", type=int, default=240, help="seconds to wait per call (tool calls die at 300s; call again until BOOTED)"); ab.add_argument("--fresh", action="store_true", help="wipe /data first")
+    ab.add_argument("--full", action="store_true", help="keep all Google apps (default: disable the ones not needed for testing, to save CPU)")
+    ab.add_argument("--no-gms", action="store_true", help="also disable Google Play services (faster; apps that need Play services will fail)")
     ar = asp.add_parser("run"); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=20)
     ar.add_argument("--tap", action="append", help="x,y tap after launch (repeatable)"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
     a = ap.parse_args()
