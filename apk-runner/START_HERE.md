@@ -21,5 +21,9 @@ before downloads, builds or tests. One or two sentences, include the real number
 - If the emulator was chosen but misbehaves (framework restarts, `Can't find service: package`, activity manager unreachable),
   say so and fall back to Robolectric. Never report "tested" for something that did not run.
 
+## Never
+Never bypass an app's own protection or environment checks (fake device files, patched APKs, faked root markers) to
+make it open. If an app closes itself (report NOTE "activity called finish() during launch"), tell the user that and why.
+
 ## Always
 State exactly what executed. Robolectric and the emulator are simulations/limited: read README.md "NOT TESTED" lists and repeat them.

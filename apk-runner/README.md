@@ -92,6 +92,23 @@ assertions held in this simulation", not "works on every device".
 * dex2jar output has no stackmap frames: the JVM runs with bytecode verification off (otherwise `VerifyError` on every class).
 * If only a JRE is installed, `setup` runs `apt-get update` then installs `openjdk-21-jdk-headless`.
 * `ShadeX` and `Phone Doctor 7.1` (real apps) smoke-tested: 6/6 and 15/16 PASS + 1 WARN.
+* **JarFix** (`harness/src/apkrun/JarFix.java`, runs once per APK after dex2jar, result cached) fixes three conversion
+  problems found on real apps (2026-12-10). Each fix is listed as a NOTE in the report:
+  1. R8 writes `new-instance Sub; invoke-direct Super.<init>` (legal on ART, typical for enums). dex2jar turns it into
+     `new Super` -> `InstantiationError: java.lang.Enum` in Application.onCreate. The app is also converted with enjarify,
+     and for every method whose `new` types differ, the enjarify body is used. Only the body: enjarify drops annotations,
+     and androidx.navigation reads them (`No @Navigator.Name annotation found`).
+  2. Static/direct calls to interface methods get the interface flag (dex has none; the JVM wants an InterfaceMethodref:
+     `IncompatibleClassChangeError ... must be InterfaceMethodref constant`, seen in Jetpack Compose drawing code).
+  3. App classes that the runtime also provides are dropped (device behaviour: the boot class path wins). An app that
+     bundles `org.conscrypt` otherwise kills the JVM: `RegisterNatives failed for 'org/conscrypt/NativeCrypto'`.
+     App libraries such as kotlin, androidx, guava are NOT touched: the app keeps its own version.
+  Measured: HTransfer (Compose, R8) 0/5 -> 4/5 PASS + 1 WARN with a real screenshot; APKTranslatorAi 0/7 -> 7/7 PASS.
+* An activity that calls `finish()` during launch gets a NOTE in the report: its screen is empty because the app chose to
+  close (e.g. a device or protection check). Report that to the user. **Do not bypass an app's protection checks**
+  (no fake device files, no patching): the tool only shows what the app does on its own.
+* `Application.onCreate` exceptions are reported as category `app_start` with the app's own `Caused by`, instead of a
+  generic "harness" failure.
 
 ## Samples
 `samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`.

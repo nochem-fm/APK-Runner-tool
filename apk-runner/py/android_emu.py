@@ -16,6 +16,8 @@ AVD_DIR = os.path.expanduser(f"~/.android/avd/{AVD_NAME}.avd")
 STATE = os.path.expanduser("~/.apkrun-android.json")
 ADB = os.path.join(SDK, "platform-tools", "adb")
 EMU = os.path.join(SDK, "emulator", "emulator")
+GUARD_JAR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "android", "wdguard.jar")
+GUARD_LOG = "/data/local/tmp/wdguard.log"
 SHIM_DIR = os.path.expanduser("~/.apkrun-shim")
 SHIM_SO = os.path.join(SHIM_DIR, "libncpu.so")
 IMG = "system-images/android-30/google_apis/x86_64"
@@ -137,9 +139,37 @@ def emu_pid():
     m = re.match(r"\s*(\d+)", out)
     return int(m.group(1)) if m else None
 
-def booted():
-    rc, out = adb("shell", "getprop", "sys.boot_completed", timeout=10)
-    return rc == 0 and out.strip() == "1"
+def booted(tries=3):
+    # under software emulation the guest is very busy right after boot (load avg 20+): a single 10 s adb call often
+    # times out although the system is up (seen on 4 CPU / no KVM). Retry with a longer timeout.
+    for i in range(tries):
+        rc, out = adb("shell", "getprop", "sys.boot_completed", timeout=30)
+        if rc == 0 and out.strip() == "1": return True
+        if rc == 0 and out.strip() in ("", "0"): return False   # answered: really not booted yet
+        time.sleep(3)
+    return False
+
+# ------------------------------------------------------------------ watchdog guard (see android/WatchdogGuard.java)
+def guard_running():
+    rc, out = adb("shell", "ps -A -o PID,ARGS | grep [W]atchdogGuard", timeout=30)
+    return rc == 0 and "WatchdogGuard" in out
+
+def ensure_guard():
+    """Start the IActivityController that tells Android's Watchdog to keep waiting instead of killing system_server
+    (on a TCG CPU the main thread is regularly blocked > 60 s during boot -> framework restart loop). Idempotent."""
+    if os.environ.get("APKRUN_NO_GUARD") or not os.path.exists(GUARD_JAR): return "off"
+    rc, st = adb("get-state", timeout=10)
+    if rc != 0 or "device" not in st: return "adb-not-ready"
+    if guard_running(): return "running"
+    rc, o = adb("push", GUARD_JAR, "/data/local/tmp/wdguard.jar", timeout=60)
+    if rc != 0: return "push-failed"
+    adb("shell", f"CLASSPATH=/data/local/tmp/wdguard.jar setsid nohup app_process /system/bin apkrun.WatchdogGuard > {GUARD_LOG} 2>&1 < /dev/null &", timeout=30)
+    log("watchdog guard started in the emulator")
+    return "started"
+
+def guard_log():
+    rc, out = adb("shell", "cat", GUARD_LOG, timeout=20)
+    return out if rc == 0 else ""
 
 def boot(a):
     st = load_state()
@@ -160,6 +190,7 @@ def boot(a):
     while time.time() < deadline:
         if emu_pid() is None:
             print("emulator process died. log tail:\n" + "".join(open(os.path.expanduser("~/apkrun-emulator.log")).readlines()[-10:])); return 2
+        ensure_guard()
         if booted():
             el = time.time() - st.get("started", time.time()); st["boot_seconds"] = round(el); save_state(st)
             print(f"BOOTED after {el/60:.1f} min since start"); return 0
@@ -187,6 +218,9 @@ def run(a):
     apk = os.path.abspath(a.apk); out = os.path.abspath(a.out or os.path.join("apkrun-report", os.path.basename(apk)[:-4] + "-android"))
     os.makedirs(out, exist_ok=True); res = []; t0 = time.time()
     def add(name, status, detail="", **kw): res.append({"name": name, "status": status, "detail": detail, **kw}); log(f"[{status}] {name}")
+    g = ensure_guard()
+    add("watchdog guard", "PASS" if g in ("running", "started", "off") else "WARN",
+        {"running": "running", "started": "started now", "off": "disabled (APKRUN_NO_GUARD)"}.get(g, g))
     before = pkgs()
     # right after boot the system may still be finishing (PackageManagerInternal null -> NPE): retry while that is the error
     for attempt in range(1, 9):
@@ -214,7 +248,6 @@ def run(a):
     for step in (a.tap or []):
         x, y = step.split(","); adb("shell", "input", "tap", x, y); time.sleep(2)
         rc, o = adb("shell", "pidof", pkg); add(f"tap {x},{y} then process alive", "PASS" if o.strip() else "FAIL", o.strip())
-    rc, o = adb("exec-out", "screencap", "-p", timeout=60)
     shot = os.path.join(out, "screen.png")
     r = subprocess.run([ADB, "exec-out", "screencap", "-p"], capture_output=True, timeout=60)
     if r.returncode == 0 and r.stdout[:4] == b"\x89PNG":
@@ -234,6 +267,10 @@ def finish(a, apk, pkg, res, out, t0):
         L.append(f"[{r['status']}] {r['name']}")
         if r["status"] != "PASS" and r["detail"]:
             L += ["       " + l for l in r["detail"].splitlines()[:25]]
+    gl = guard_log(); deferred = gl.count("WATCHDOG_DEFERRED")
+    _, ssc = adb("shell", "getprop", "sys.system_server.start_count", timeout=20)
+    L += ["", f"system_server start count: {ssc.strip() or '?'} (1 = never restarted)   watchdog kills deferred by the guard: {deferred}"
+          + ("   <- the system was hung > 60 s at least once; on a real phone this would have rebooted the framework" if deferred else "")]
     L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn   wall {time.time()-t0:.1f}s", "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
     text = "\n".join(L); open(os.path.join(out, "report.txt"), "w").write(text + "\n")
     json.dump({"apk": apk, "package": pkg, "mode": "android-emulator", "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
@@ -241,7 +278,13 @@ def finish(a, apk, pkg, res, out, t0):
     return 1 if F else 0
 
 def status(a=None):
-    print(json.dumps({"host": host_report(), "sdk_present": os.path.exists(EMU), "emulator_running": emu_pid() is not None, "booted": booted() if os.path.exists(ADB) else False, "state": load_state()}, indent=1))
+    up = emu_pid() is not None
+    info = {"host": host_report(), "sdk_present": os.path.exists(EMU), "emulator_running": up, "booted": booted() if up else False, "state": load_state()}
+    if up:
+        info["guard_running"] = guard_running()
+        info["watchdog_deferred"] = guard_log().count("WATCHDOG_DEFERRED")
+        info["system_server_start_count"] = adb("shell", "getprop", "sys.system_server.start_count", timeout=20)[1].strip()
+    print(json.dumps(info, indent=1))
     return 0
 
 # ------------------------------------------------------------------ environment check / tool choice
