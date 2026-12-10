@@ -269,6 +269,22 @@ def prepare(apk, args):
                     notes.append(f"{fix['interface_call_fixed']} class(es): static/direct calls to interface methods marked as interface calls (dex has no such flag; the JVM requires it)")
                 if not fix.get("enjarify_used"):
                     notes.append("enjarify cross-check did not run (" + fix.get("enjarify_error", "?") + "); dex2jar output used as is")
+        # which classes of the APK did NOT make it into the jar (neither converter managed them)?
+        try:
+            with zipfile.ZipFile(apk) as z:
+                want = set()
+                for n in z.namelist():
+                    if re.match(r"classes\d*\.dex$", n): want.update(dex_class_names(z.read(n)))
+            with zipfile.ZipFile(jar) as z: have = {n[:-6] for n in z.namelist() if n.endswith(".class")}
+            rt = set()
+            for rj in runtime_jars():
+                with zipfile.ZipFile(rj) as z: rt.update(n[:-6] for n in z.namelist() if n.endswith(".class"))
+            lost = sorted(c for c in want - have if c not in rt)
+            if lost:
+                notes.append(f"NOT CONVERTED: {len(lost)} class(es) of the app could not be translated to JVM bytecode by dex2jar or enjarify "
+                             f"and are missing (code using them fails with NoClassDefFoundError, which is a tool limit, not an app bug): {lost[:6]}")
+        except Exception as e:
+            notes.append(f"could not check for unconverted classes: {e}")
         # arsc patch (he -> iw) on a copy
         patched = os.path.join(wd, "res.apk")
         sys.path.insert(0, os.path.join(ROOT, "py"))
@@ -296,11 +312,28 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 9   # bump when prepare() output changes, so cached work dirs are rebuilt
+PREP_VERSION = 10   # bump when prepare() output changes, so cached work dirs are rebuilt
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
     return int(m.group(1) or 1) if m else 10**6
+
+def dex_class_names(data):
+    """class names defined in a dex file (header -> class_defs -> type_ids -> string_ids), stdlib only"""
+    import struct
+    def u32(o): return struct.unpack_from("<I", data, o)[0]
+    sid_off, tid_off, cdef_n, cdef_off = u32(0x3C), u32(0x44), u32(0x60), u32(0x64)
+    def string(i):
+        o = u32(sid_off + 4 * i)
+        while data[o] & 0x80: o += 1   # skip uleb128 length
+        o += 1; e = data.index(b"\0", o)
+        return data[o:e].decode("utf-8", "replace")
+    out = []
+    for k in range(cdef_n):
+        t = u32(cdef_off + 32 * k)
+        d = string(u32(tid_off + 4 * t))
+        if d.startswith("L") and d.endswith(";"): out.append(d[1:-1])
+    return out
 
 def dex2jar_all(apk, jar, wd, t):
     """Convert EVERY classes*.dex. Given a whole multidex APK, dex2jar 2.4.39 converted only part of it (k-tune debug,
