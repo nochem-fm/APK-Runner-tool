@@ -244,7 +244,8 @@ def parse_manifest(path):
                             "categories": [c.get(ANS + "name") for c in f.findall("category")]})
         exp = e.get(ANS + "exported")
         exported = (exp == "true") if exp is not None else bool(filters)
-        c = {"name": full(e.get(ANS + "name")), "exported": exported, "filters": filters, "permission": e.get(ANS + "permission")}
+        c = {"name": full(e.get(ANS + "name")), "exported": exported, "filters": filters, "permission": e.get(ANS + "permission"),
+             "meta_data": [m.get(ANS + "name") for m in e.findall("meta-data")]}
         if kind == "providers":
             c["authorities"] = (e.get(ANS + "authorities") or "").split(";")
         return c
@@ -625,7 +626,8 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
         if kind:   # bound by the system (Settings > Accessibility / keyboard), never started by the app
             label = "accessibility service" if kind == "accessibility" else "keyboard (input method)"
             sc.append({"name": f"{label} {short(s['name'], pkg)} (bound as the system does)",
-                       "steps": [{"op": "bind_system_service", "service": s["name"], "kind": kind}, {"op": "stop_services"}]})
+                       "steps": [{"op": "bind_system_service", "service": s["name"], "kind": kind}, {"op": "stop_services"}],
+                       "_ime_no_meta": kind == "ime" and "meta_data" in s and "android.view.im" not in s["meta_data"]})
             continue
         sc.append({"name": f"service {short(s['name'], pkg)}", "steps": [{"op": "start_service", "service": s["name"]}, {"op": "stop_services"}]})
     for r in meta["receivers"]:
@@ -749,6 +751,13 @@ def out_of_context(scenarios, results):
                               "dex class loader and the Hermes/JSC engine), which the JVM cannot run. Robolectric cannot test it: "
                               "use the emulator (apkrun android run ... --explore 25).\n") + (r.get("stack") or "")
     for s, r in zip(scenarios, results):
+        if s.get("_ime_no_meta") and r.get("status") in ("PASS", "WARN"):
+            # measured 2026-12-10 (com.ogen.hebkbd): draws fine here, but the emulator's InputMethodManagerService logs
+            # "No android.view.im meta-data" and never lists it: no user can enable this keyboard
+            r["status"] = "FAIL"; r["category"] = "manifest"
+            r["stack"] = ("The keyboard draws, but its service has no <meta-data android:name=\"android.view.im\" "
+                          "android:resource=\"@xml/method\"/>. Android refuses to load such a keyboard (\"No android.view.im "
+                          "meta-data\"): it never appears in Settings > Languages & input, so no user can turn it on.\n") + (r.get("stack") or "")
         m = re.search(r"(NoSuchMethodError|IncompatibleClassChangeError|NoSuchFieldError): [^\n]*?'?(?:[\w$.\[\]]+ )?(android\.[\w$.]+)", r.get("stack") or "")
         if r.get("status") == "FAIL" and m and "vendor-api" not in (r.get("stack") or "")[:200]:
             r["category"] = "vendor-api"
@@ -865,10 +874,12 @@ def banner():
 
 def service_permissions(wd, meta):
     """meta.json written before 2026-12-10 has no service permission; read it from the decoded manifest"""
-    if all("permission" in s for s in meta["services"]): return
+    if all("permission" in s and "meta_data" in s for s in meta["services"]): return
     try:
-        perms = {c["name"]: c.get("permission") for c in parse_manifest(os.path.join(wd, "decoded", "AndroidManifest.xml"))["services"]}
-        for s in meta["services"]: s["permission"] = perms.get(s["name"])
+        svc = {c["name"]: c for c in parse_manifest(os.path.join(wd, "decoded", "AndroidManifest.xml"))["services"]}
+        for s in meta["services"]:
+            c = svc.get(s["name"]) or {}
+            s["permission"] = c.get("permission"); s["meta_data"] = c.get("meta_data") or []
     except Exception as e:
         log("could not read service permissions:", e)
 

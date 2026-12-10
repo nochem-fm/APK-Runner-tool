@@ -236,7 +236,23 @@ def ime_test(pkg, shots, wait, add):
     rc, o = E.adb("shell", "ime", "list", "-a", "-s", timeout=60)
     ids = [l.strip() for l in o.splitlines() if l.strip().startswith(pkg + "/")]
     if not ids:
-        add("keyboard", "PASS", f"{pkg} declares no input method; --ime has nothing to enable"); return
+        # the app may declare an InputMethodService that Android refuses to load (then no user can ever enable it)
+        rc, q = E.adb("shell", "cmd", "package", "query-services", "-a", "android.view.InputMethod", "--brief", timeout=60)
+        declared = [l.strip() for l in q.splitlines() if l.strip().startswith(pkg + "/")]
+        if not declared:
+            add("keyboard", "PASS", f"{pkg} declares no input method; --ime has nothing to enable"); return
+        rc, log = E.adb("logcat", "-d", "-s", "InputMethodManagerService:E", timeout=60)
+        why = ""
+        lines = log.splitlines()
+        for i, l in enumerate(lines):
+            if "Unable to load input method " + declared[0] in l or ("Unable to load input method" in l and pkg in l):
+                why = next((x.split(": ", 1)[-1] for x in lines[i + 1:i + 3] if "Exception" in x), "")
+        add("keyboard", "FAIL", f"{declared[0]} is declared as a keyboard (BIND_INPUT_METHOD service) but Android refuses to load it, "
+            "so it never appears in Settings > Languages & input and cannot be enabled on a phone"
+            + (f": {why.strip()[:200]}" if why else "")
+            + (" (a keyboard service needs <meta-data android:name=\"android.view.im\" android:resource=\"@xml/method\"/>)"
+               if "android.view.im" in why else ""))
+        return
     prev = E.adb("shell", "settings", "get", "secure", "default_input_method")[1].strip()
     os.makedirs(shots, exist_ok=True)
     E.adb("shell", "ime", "enable", ids[0]); rc, o = E.adb("shell", "ime", "set", ids[0])

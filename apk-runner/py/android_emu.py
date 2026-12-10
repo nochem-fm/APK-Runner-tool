@@ -300,7 +300,8 @@ def run(a):
                 ok = True; o = "adb timed out, but the package is installed (pm path + size match)"
         add(("adb install-multiple" if splits else "adb install") + (f" (attempt {attempt})" if attempt > 1 else ""), "PASS" if ok else "FAIL", "\n".join(o.strip().splitlines()[:6]))
         if not ok: return finish(a, apk, None, res, out, t0)
-        pkg = a.package or (sorted(new)[0] if len(new) == 1 else None)
+        # a reinstall (-r) of an app that is already there adds no new package: read the name from the APK itself
+        pkg = a.package or (sorted(new)[0] if len(new) == 1 else None) or apk_package(apk)
     if not pkg: add("detect package", "FAIL", f"could not detect (new packages: {sorted(new)}); pass --package"); return finish(a, apk, None, res, out, t0)
     adb("shell", f"echo {pkg} > /data/local/tmp/wdguard.target")   # ANRs of this package are reported, others waited out
     # `logcat -c` alone clears main/system/crash but NOT events: a previous run's wm_finish_activity (BACK presses)
@@ -580,6 +581,18 @@ SYSTEM_DIALOG_PKGS = {"com.google.android.permissioncontroller", "com.android.pe
 POSITIVE = re.compile(r"(?i)^(allow|allow all the time|while using the app|only this time|ok|set as default|continue|accept|turn on|"
                       r"אישור|אפשר|הרשה|בזמן השימוש באפליקציה|רק הפעם|הגדרה כברירת מחדל|הגדר כברירת מחדל|המשך|הפעל)$")
 APP_LABEL = None   # set by run() from the APK (aapt2), used to pick the app in "choose an app" dialogs
+
+def apk_package(apk):
+    """package name from the APK's manifest (aapt2 badging), or None"""
+    try:
+        import a11y
+        a = a11y.aapt2()
+        if not a: return None
+        o = subprocess.run([a, "dump", "badging", apk], capture_output=True, text=True, timeout=120, errors="replace").stdout
+        m = re.search(r"^package: name='([^']+)'", o, re.M)
+        return m.group(1) if m else None
+    except Exception:
+        return None
 
 def app_label(apk):
     try:
