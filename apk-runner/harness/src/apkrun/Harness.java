@@ -499,39 +499,137 @@ public class Harness {
         }
     }
 
+    /** Something explore can tap: a plain View, or a Jetpack Compose semantics node. Compose draws everything in
+     *  one AndroidComposeView; its buttons exist only in the semantics tree (what TalkBack and uiautomator read on a
+     *  device). In Robolectric the accessibility node provider of that view returned a root without children, so the
+     *  tree is read directly (SemanticsOwner) and a tap runs the node's OnClick action, like compose-ui-test's
+     *  performSemanticsAction. Not a touch event: gesture-only handlers (pointerInput) are not reached. */
+    private static final class Target {
+        View view; Object action; String label;
+        Target(View v, String l) { view = v; label = l; }
+        Target(View host, Object a, String l) { view = host; action = a; label = l; }
+        boolean virtual() { return action != null; }
+    }
+
+    private List<Target> targets() {
+        layoutRoot();
+        List<View> vs = new ArrayList<>(); clickables(root(), vs);
+        List<Target> out = new ArrayList<>();
+        for (View v : vs) out.add(new Target(v, describe(v)));
+        composeWalk(root(), out, null);
+        return out;
+    }
+
+    /** measure + lay out the window at phone size (as screenshot() does): Robolectric's pass left Compose's inner
+     *  nodes at 0x0 bounds (Windroid: the \"start\" button had OnClick but empty bounds) */
+    private void layoutRoot() {
+        View v = root();
+        v.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY));
+        v.layout(0, 0, 720, 1280);
+        frames(5);
+    }
+
+    /** texts of TextViews and Compose nodes: used to tell whether a tap changed the screen */
+    private List<String> screenTexts() {
+        layoutRoot();
+        List<String> t = new ArrayList<>();
+        for (String l : allText(root()).split("\n")) if (!l.isEmpty()) t.add(l);
+        composeWalk(root(), null, t);
+        return t;
+    }
+
+    private void composeWalk(View v, List<Target> out, List<String> texts) {
+        if (v.getVisibility() != View.VISIBLE) return;
+        if (v.getClass().getName().equals("androidx.compose.ui.platform.AndroidComposeView")) {
+            try {
+                Object owner = v.getClass().getMethod("getSemanticsOwner").invoke(v);
+                // merged tree: a Button's node carries the text of its children (label); unmerged for screen texts
+                Object root = owner.getClass().getMethod(out != null ? "getRootSemanticsNode" : "getUnmergedRootSemanticsNode").invoke(owner);
+                semNode(v, root, out, texts, 0);
+            } catch (Throwable t) { notes.add("explore: could not read the Compose semantics tree: " + rootCause(t)); }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) composeWalk(g.getChildAt(i), out, texts);
+        }
+    }
+
+    private void semNode(View host, Object node, List<Target> out, List<String> texts, int depth) throws Exception {
+        if (depth > 80) return;
+        Object cfg = node.getClass().getMethod("getConfig").invoke(node);
+        Object onClick = null; boolean disabled = false; List<String> own = new ArrayList<>();
+        for (Object e : (Iterable<?>) cfg) {
+            java.util.Map.Entry<?, ?> en = (java.util.Map.Entry<?, ?>) e;
+            String key = String.valueOf(en.getKey().getClass().getMethod("getName").invoke(en.getKey()));
+            Object val = en.getValue();
+            if (key.equals("OnClick")) onClick = val;
+            else if (key.equals("Disabled")) disabled = true;
+            else if (key.equals("Text") || key.equals("ContentDescription") || key.equals("EditableText")) {
+                if (val instanceof Iterable) { for (Object x : (Iterable<?>) val) if (x != null && !x.toString().trim().isEmpty()) own.add(x.toString().trim()); }
+                else if (val != null && !val.toString().trim().isEmpty()) own.add(val.toString().trim());
+            }
+        }
+        if (texts != null) texts.addAll(own);
+        if (out != null && onClick != null && !disabled) {
+            Object b = node.getClass().getMethod("getBoundsInRoot").invoke(node);
+            boolean empty = (Boolean) b.getClass().getMethod("isEmpty").invoke(b);
+            if (!empty) {
+                String l = String.join(" / ", own);
+                if (l.length() > 80) l = l.substring(0, 80);
+                out.add(new Target(host, onClick, "compose " + (l.isEmpty() ? "(no text) " + b : "\"" + l + "\"")));
+            }
+        }
+        for (Object c : (List<?>) node.getClass().getMethod("getChildren").invoke(node)) semNode(host, c, out, texts, depth + 1);
+    }
+
+    private void click(Target t) throws Exception {
+        if (!t.virtual()) { t.view.performClick(); return; }
+        Object fn = t.action.getClass().getMethod("getAction").invoke(t.action);   // AccessibilityAction.action: () -> Boolean
+        if (fn == null) throw new IllegalStateException("no OnClick action on " + t.label);
+        java.lang.reflect.Method inv = null;
+        for (java.lang.reflect.Method m : fn.getClass().getMethods()) if (m.getName().equals("invoke") && m.getParameterCount() == 0) { inv = m; break; }
+        if (inv == null) throw new IllegalStateException("OnClick action is not a function: " + fn.getClass());
+        inv.setAccessible(true);
+        try { inv.invoke(fn); } catch (java.lang.reflect.InvocationTargetException e) { throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e; }
+    }
+
     /**
-     * Taps every clickable view of an activity once, each on a FRESH launch of the activity, and records what happened
-     * (started activity, toast, dialog, nothing, crash). A crash in a click handler fails the scenario (it is app code).
-     * Compose UIs have no clickable Views (one AndroidComposeView): reported, not failed.
+     * Taps every clickable element of an activity once, each on a FRESH launch of the activity, and records what
+     * happened (started activity, toast, dialog, screen text change, nothing, crash). Plain Views get performClick();
+     * Jetpack Compose buttons are found and clicked through the accessibility node provider (ACTION_CLICK), as
+     * TalkBack or uiautomator would. A crash in a click handler fails the scenario (it is app code).
      */
     private void explore(JsonObject st) throws Throwable {
         int max = st.has("max") ? st.get("max").getAsInt() : 12;
         boolean shots = "true".equals(System.getProperty("apkrun.screens"));
         launch(st, false);
-        List<View> first = new ArrayList<>();
-        clickables(root(), first);
+        frames(20);
+        List<Target> first = targets();
         int n = Math.min(first.size(), max);
         List<String> labels = new ArrayList<>();
-        for (View v : first) labels.add(describe(v));
+        for (Target t : first) labels.add(t.label);
+        int virt = 0; for (Target t : first) if (t.virtual()) virt++;
+        if (virt > 0) notes.add("explore: " + virt + " Jetpack Compose element(s) found in the semantics tree; tapped by running their OnClick action (not a touch gesture)");
         if (first.isEmpty()) {
             String cls = allClasses(root());
-            notes.add("explore: no clickable Views found" + (cls.contains("ComposeView") ? " (Jetpack Compose UI: its buttons are not Views; use a scenario with `call`)" : ""));
+            notes.add("explore: nothing clickable found" + (cls.contains("ComposeView") ? " (Jetpack Compose UI without clickable semantics on this screen)" : ""));
             return;
         }
-        if (first.size() > max) notes.add("explore: " + first.size() + " clickable views, only the first " + max + " tapped (\"max\" raises it)");
+        if (first.size() > max) notes.add("explore: " + first.size() + " clickable elements, only the first " + max + " tapped (\"max\" raises it)");
         List<String> results = new ArrayList<>();
         Throwable firstFail = null; String failedOn = null;
         for (int i = 0; i < n; i++) {
-            if (i > 0) { try { ctl.pause().stop().destroy(); } catch (Throwable ignore) { } launch(st, false); }
-            List<View> now = new ArrayList<>();
-            clickables(root(), now);
+            if (i > 0) { try { ctl.pause().stop().destroy(); } catch (Throwable ignore) { } launch(st, false); frames(20); }
+            List<Target> now = targets();
             if (i >= now.size()) { results.add("#" + i + " " + labels.get(i) + " -> not present after relaunch"); continue; }
-            View v = now.get(i);
-            String label = describe(v);
+            Target tg = now.get(i);
+            String label = tg.label;
             int acts = startedActivities.size(), toastsBefore = toasts.size();
+            List<String> before = screenTexts();
             try {
-                v.performClick();
+                click(tg);
                 idle();
+                frames(20);
                 collect();
                 StringBuilder r = new StringBuilder("#" + i + " " + label + " -> ");
                 if (startedActivities.size() > acts) r.append("started ").append(startedActivities.get(startedActivities.size() - 1)).append(' ');
@@ -539,6 +637,14 @@ public class Harness {
                 android.app.Dialog d = org.robolectric.shadows.ShadowDialog.getLatestDialog();
                 if (d != null && d.isShowing()) { r.append("dialog shown "); try { d.dismiss(); } catch (Throwable ignore) { } }
                 if (activity.isFinishing()) r.append("activity finished ");
+                else {
+                    List<String> after = screenTexts();
+                    if (!after.equals(before)) {
+                        List<String> added = new ArrayList<>(after); added.removeAll(before);
+                        String a = String.join(" | ", added);
+                        r.append("screen changed").append(a.isEmpty() ? " " : ": " + (a.length() > 160 ? a.substring(0, 160) : a) + " ");
+                    }
+                }
                 if (r.toString().endsWith("-> ")) r.append("no visible effect");
                 results.add(r.toString().trim());
                 if (shots && activity != null && !activity.isFinishing()) {
