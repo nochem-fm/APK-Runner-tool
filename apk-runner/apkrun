@@ -238,8 +238,13 @@ def prepare(apk, args):
         # dex -> jar
         jar = os.path.join(wd, "app.jar")
         rc, o = dex2jar_all(apk, jar, wd, t)
+        m = re.search(r"DEX2JAR_RECOVERED (\d+)", o)
+        if m: notes.append(f"{m.group(1)} class(es) dex2jar dropped were converted again one by one (via smali)")
+        m = re.search(r"DEX2JAR_STUBBED (.+)", o)
+        if m: notes.append("STUBBED (too large for the JVM, 64 KB per method; calling them throws UnsupportedOperationException, "
+                           "a tool limit, not an app bug): " + m.group(1)[:400])
         if "DEX2JAR_OOM" in o:
-            notes.append("dex2jar ran out of memory on " + o.split("DEX2JAR_OOM ", 1)[1].strip() + ": classes it could not finish come from enjarify (less exact)")
+            notes.append("dex2jar ran out of memory on " + o.split("DEX2JAR_OOM ", 1)[1].strip() + ": the classes it dropped were converted again one by one (see the other notes)")
         errzip = os.path.join(wd, "app-error.zip")
         conv = "dex2jar"
         if not os.path.exists(jar) or os.path.getsize(jar) < 100:
@@ -312,7 +317,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 10   # bump when prepare() output changes, so cached work dirs are rebuilt
+PREP_VERSION = 11   # bump when prepare() output changes, so cached work dirs are rebuilt
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -334,6 +339,60 @@ def dex_class_names(data):
         d = string(u32(tid_off + 4 * t))
         if d.startswith("L") and d.endswith(";"): out.append(d[1:-1])
     return out
+
+def stub_big_methods(src, limit):
+    """smali text -> same class, but every method longer than `limit` smali lines throws UnsupportedOperationException.
+    A JVM method may hold at most 64 KB of bytecode; Kotlin can emit far bigger dex methods (K-tune debug:
+    PlaybackBenchmarkRunner.runCase, 202k smali lines) that no converter can translate, and dex2jar dies with OOM on them."""
+    out, stubbed, i, L = [], [], 0, src.split("\n")
+    while i < len(L):
+        line = L[i]
+        if line.startswith(".method"):
+            j = i
+            while not L[j].startswith(".end method"): j += 1
+            body = L[i:j+1]
+            if len(body) > limit and not re.search(r"\b(abstract|native)\b", line):
+                regs = next((int(m.group(1)) for b in body if (m := re.match(r"\s*\.registers (\d+)", b))), None)
+                if regs is not None:
+                    name = line.split()[-1]
+                    out += [line, f"    .registers {regs + 2}",
+                            "    new-instance v0, Ljava/lang/UnsupportedOperationException;",
+                            f'    const-string v1, "apkrun: method {name.split("(")[0]} ({len(body)} smali lines) is too large for the JVM (64 KB limit); not converted"',
+                            "    invoke-direct {v0, v1}, Ljava/lang/UnsupportedOperationException;-><init>(Ljava/lang/String;)V",
+                            "    throw v0", ".end method"]
+                    stubbed.append(name.split("(")[0] + f" ({len(body)} lines)")
+                    i = j + 1; continue
+            out += body; i = j + 1; continue
+        out.append(line); i += 1
+    return "\n".join(out), stubbed
+
+def recover_classes(dex_path, missing, dd, t, tag):
+    """convert the classes dex2jar dropped from one dex: baksmali the dex, stub oversized methods, smali the missing
+    classes into a small dex, dex2jar that. Returns (jar path or None, [stubbed methods], error)."""
+    tools = os.path.join(t, "dex-tools-2.4.39")
+    sm = os.path.join(dd, tag + "-smali"); fx = os.path.join(dd, tag + "-fix")
+    try:
+        rc, o = sh(["sh", os.path.join(tools, "d2j-baksmali.sh"), "-f", "-o", sm, dex_path], timeout=900)
+    except subprocess.TimeoutExpired: return None, [], "baksmali timeout"
+    want, stubbed = set(missing), []
+    os.makedirs(fx, exist_ok=True); k = 0
+    for root, _, fs in os.walk(sm):
+        for f in fs:
+            fp = os.path.join(root, f)
+            with open(fp, encoding="utf-8", errors="replace") as fh: first = fh.readline()
+            m = re.match(r"\.class .*?L([^;]+);", first)
+            if not m or m.group(1) not in want: continue
+            txt, st = stub_big_methods(open(fp, encoding="utf-8", errors="replace").read(), 20000)
+            stubbed += [m.group(1).rsplit("/", 1)[-1] + "." + x for x in st]
+            k += 1; open(os.path.join(fx, f"c{k}.smali"), "w", encoding="utf-8").write(txt)
+    if not k: return None, [], "classes not found in baksmali output"
+    fdex, fjar = os.path.join(dd, tag + "-fix.dex"), os.path.join(dd, tag + "-fix.jar")
+    try:
+        rc, o = sh(["sh", os.path.join(tools, "d2j-smali.sh"), "-o", fdex, fx], timeout=900)
+        if not os.path.exists(fdex): return None, stubbed, "smali failed: " + clean(o)[-300:]
+        rc, o = sh(["java", "-Xmx3g", "-cp", os.path.join(tools, "lib", "*"), "com.googlecode.dex2jar.tools.Dex2jarCmd", "-dsn", "-f", "-o", fjar, fdex], timeout=900)
+    except subprocess.TimeoutExpired: return None, stubbed, "timeout"
+    return (fjar if os.path.exists(fjar) else None), stubbed, ("" if os.path.exists(fjar) else clean(o)[-300:])
 
 def dex2jar_all(apk, jar, wd, t):
     """Convert EVERY classes*.dex. Given a whole multidex APK, dex2jar 2.4.39 converted only part of it (k-tune debug,
@@ -378,6 +437,22 @@ def dex2jar_all(apk, jar, wd, t):
                 for e in zi.infolist():
                     if e.filename in seen or e.is_dir(): continue
                     seen.add(e.filename); zo.writestr(e, zi.read(e.filename))
+    # classes dex2jar dropped (OOM on an oversized method kills the rest of that dex): recover them via smali
+    recovered, stubbed_all = 0, []
+    for n in dexes:
+        names = dex_class_names(open(os.path.join(dd, n), "rb").read())
+        miss = [c for c in names if c + ".class" not in seen]
+        if not miss: continue
+        fj, st, err = recover_classes(os.path.join(dd, n), miss, dd, t, n[:-4])
+        stubbed_all += st
+        if not fj:
+            log(f"WARNING: could not recover {len(miss)} class(es) of {n}: {err}"); continue
+        with zipfile.ZipFile(fj) as zi, zipfile.ZipFile(jar, "a", zipfile.ZIP_DEFLATED) as zo:
+            for e in zi.infolist():
+                if e.filename in seen or e.is_dir(): continue
+                seen.add(e.filename); zo.writestr(e, zi.read(e.filename)); recovered += 1
+    if recovered: log_out.append(f"DEX2JAR_RECOVERED {recovered}")
+    if stubbed_all: log_out.append("DEX2JAR_STUBBED " + " | ".join(stubbed_all))
     errs = sorted(glob.glob(os.path.join(dd, "*-error.zip")))
     if errs:   # one error zip, as dex2jar writes for a single input, so prepare() reports it the same way
         with zipfile.ZipFile(os.path.join(wd, "app-error.zip"), "w") as ze:
