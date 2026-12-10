@@ -371,6 +371,25 @@ public class Harness {
         activity = ctl.get();
         events.add("launching " + cls.getName());
         ctl.create();
+        if (activity.isFinishing() && redirect < 3) {
+            // Android skips onStart/onResume of an activity that called finish() in onCreate. Robolectric's controller
+            // went on to onResume, where the app touched views it never created: File Manager Pro's MainActivity opens
+            // its first-launch onboarding and finishes, then NPE in onResume (2026-12-10). Do what the device does, and
+            // follow the screen it opened when that screen is the app's own: that is what the user sees.
+            Intent next = Shadows.shadowOf(activity).peekNextStartedActivity();
+            ctl.destroy(); idle();
+            events.add(cls.getName() + " called finish() in onCreate: onStart/onResume skipped, as on a device");
+            if (next != null && next.getComponent() != null && pkg.equals(next.getComponent().getPackageName())) {
+                events.add("it opened " + next.getComponent().getClassName() + ": following it (that is the screen the user sees)");
+                notes.add("launch redirected: " + cls.getSimpleName() + " -> " + next.getComponent().getShortClassName()
+                        + " (first-launch / onboarding / login screen); the steps below ran on that screen");
+                redirect++;
+                JsonObject st2 = st.deepCopy();
+                st2.addProperty("activity", next.getComponent().getClassName());
+                launchIntent(st2, next);
+                return;
+            }
+        }
         ctl.start();
         ctl.postCreate(null);
         ctl.resume();
@@ -381,6 +400,20 @@ public class Harness {
             notes.add("activity called finish() during launch: it closed itself, so its screen is empty. This is the app's own "
                     + "decision (e.g. a device/protection check, missing permission, login or extra), not a simulator crash. "
                     + "Report it as such; do not bypass an app's protection checks.");
+    }
+
+    private int redirect = 0;
+
+    private void launchIntent(JsonObject st, Intent in) throws Throwable {
+        @SuppressWarnings("unchecked")
+        Class<? extends Activity> cls = this.<Activity>load(in.getComponent().getClassName());
+        ctl = Robolectric.buildActivity(cls, new Intent(in));
+        activity = ctl.get();
+        events.add("launching " + cls.getName());
+        ctl.create();
+        if (activity.isFinishing()) { ctl.destroy(); idle(); events.add(cls.getName() + " also finished in onCreate"); return; }
+        ctl.start(); ctl.postCreate(null); ctl.resume(); ctl.visible(); idle();
+        events.add("resumed " + cls.getName());
     }
 
     private void lifecycleFull() {
