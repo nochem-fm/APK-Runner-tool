@@ -108,6 +108,7 @@ public class Harness {
     }
     private final Map<String, Object> extra = new LinkedHashMap<>();
     private ActivityController<? extends Activity> ctl;
+    private final List<Intent> startedIntents = new ArrayList<>();
     private Activity activity;
     private final List<ServiceController<? extends Service>> services = new ArrayList<>();
 
@@ -593,50 +594,110 @@ public class Harness {
         try { inv.invoke(fn); } catch (java.lang.reflect.InvocationTargetException e) { throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e; }
     }
 
+    /** an Intent that opens one of this app's own activities (followed by explore), else null */
+    private Class<? extends Activity> appActivity(Intent in) {
+        try {
+            String c = in.getComponent() != null ? in.getComponent().getClassName() : null;
+            if (c == null) {
+                Intent q = new Intent(in).setPackage(pkg);   // a copy: the report shows the app's own Intent
+                List<ResolveInfo> r = RuntimeEnvironment.getApplication().getPackageManager().queryIntentActivities(q, 0);
+                if (r.isEmpty()) return null;
+                c = r.get(0).activityInfo.targetActivity != null ? r.get(0).activityInfo.targetActivity : r.get(0).activityInfo.name;
+            } else if (in.getComponent().getPackageName() != null && !in.getComponent().getPackageName().equals(pkg)) return null;
+            return load(c);
+        } catch (Throwable t) { return null; }
+    }
+
+    /** Robolectric does not start activities by itself: open the one the app asked for, on top of the current one */
+    private void openChild(Class<? extends Activity> cls, Intent in) {
+        ctl.pause();
+        ctl = Robolectric.buildActivity(cls, in);
+        activity = ctl.get();
+        ctl.create(); ctl.start(); ctl.postCreate(null); ctl.resume(); ctl.visible();
+        idle(); frames(20);
+    }
+
+    private static final java.util.regex.Pattern BACKISH = java.util.regex.Pattern.compile("(?i)\\bback\\b|navigate up|חזרה|חזור|סגור|close|ביטול|cancel");
+
     /**
-     * Taps every clickable element of an activity once, each on a FRESH launch of the activity, and records what
-     * happened (started activity, toast, dialog, screen text change, nothing, crash). Plain Views get performClick();
-     * Jetpack Compose buttons are found and clicked through the accessibility node provider (ACTION_CLICK), as
-     * TalkBack or uiautomator would. A crash in a click handler fails the scenario (it is app code).
+     * Uses the app like a person, screen by screen (like `android run --explore`): taps a not-yet-tapped clickable element of
+     * the current screen; follows what happens (a new Compose/View screen, an activity of the app that it opened, a dialog,
+     * the activity finishing); presses BACK when a screen has nothing new left; relaunches the activity after a crash or
+     * when it finished. A screen is identified by the labels of its clickable elements. Plain Views get performClick();
+     * Jetpack Compose buttons run their semantics OnClick action. A crash in a click handler fails the scenario.
      */
     private void explore(JsonObject st) throws Throwable {
-        int max = st.has("max") ? st.get("max").getAsInt() : 12;
+        int max = st.has("max") ? st.get("max").getAsInt() : 25;
         boolean shots = "true".equals(System.getProperty("apkrun.screens"));
         launch(st, false);
         frames(20);
-        List<Target> first = targets();
-        int n = Math.min(first.size(), max);
-        List<String> labels = new ArrayList<>();
-        for (Target t : first) labels.add(t.label);
-        int virt = 0; for (Target t : first) if (t.virtual()) virt++;
-        if (virt > 0) notes.add("explore: " + virt + " Jetpack Compose element(s) found in the semantics tree; tapped by running their OnClick action (not a touch gesture)");
-        if (first.isEmpty()) {
-            String cls = allClasses(root());
-            notes.add("explore: nothing clickable found" + (cls.contains("ComposeView") ? " (Jetpack Compose UI without clickable semantics on this screen)" : ""));
-            return;
-        }
-        if (first.size() > max) notes.add("explore: " + first.size() + " clickable elements, only the first " + max + " tapped (\"max\" raises it)");
+        java.util.Deque<ActivityController<? extends Activity>> stack = new java.util.ArrayDeque<>();
+        java.util.Set<String> done = new java.util.HashSet<>(), tappedLabels = new java.util.HashSet<>(), screens = new java.util.LinkedHashSet<>();
         List<String> results = new ArrayList<>();
         Throwable firstFail = null; String failedOn = null;
-        for (int i = 0; i < n; i++) {
-            if (i > 0) { try { ctl.pause().stop().destroy(); } catch (Throwable ignore) { } launch(st, false); frames(20); }
-            List<Target> now = targets();
-            if (i >= now.size()) { results.add("#" + i + " " + labels.get(i) + " -> not present after relaunch"); continue; }
-            Target tg = now.get(i);
-            String label = tg.label;
-            int acts = startedActivities.size(), toastsBefore = toasts.size();
+        int taps = 0, backs = 0, relaunches = 0, compose = 0, opened = 0;
+        boolean everFound = false;
+        while (taps < max) {
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+                if (!stack.isEmpty()) {   // back to the activity that opened it
+                    try { ctl.pause().stop().destroy(); } catch (Throwable ignore) { }
+                    ctl = stack.pop(); activity = ctl.get();
+                    try { ctl.resume(); } catch (Throwable ignore) { }
+                    idle(); frames(20); continue;
+                }
+                if (++relaunches > 3) break;
+                try { if (ctl != null) ctl.pause().stop().destroy(); } catch (Throwable ignore) { }
+                launch(st, false); frames(20); continue;
+            }
+            List<Target> ts;
+            try { ts = targets(); } catch (Throwable t) { results.add("could not read the screen: " + rootCause(t)); break; }
+            if (!ts.isEmpty()) everFound = true;
+            List<String> ls = new ArrayList<>(); for (Target t : ts) ls.add(t.label);
+            java.util.Collections.sort(ls);
+            String sig = activity.getClass().getSimpleName() + ls;
+            screens.add(sig);
+            List<Target> cand = new ArrayList<>();
+            for (Target t : ts) if (!done.contains(sig + "\u0000" + t.label)) cand.add(t);
+            cand.sort((a, b) -> {   // never tapped anywhere first, back-like buttons last (they only undo progress)
+                int x = Boolean.compare(BACKISH.matcher(a.label).find(), BACKISH.matcher(b.label).find());
+                return x != 0 ? x : Boolean.compare(tappedLabels.contains(a.label), tappedLabels.contains(b.label));
+            });
+            if (cand.isEmpty()) {
+                if (++backs > 6) break;
+                try { activity.onBackPressed(); } catch (Throwable t) { results.add("BACK -> CRASH " + rootCause(t)); if (firstFail == null) { firstFail = t; failedOn = "BACK"; } }
+                idle(); frames(20); collect();
+                if (stack.isEmpty() && (activity.isFinishing() || activity.isDestroyed())) break;   // BACK left the app
+                continue;
+            }
+            backs = 0;
+            Target tg = cand.get(0);
+            done.add(sig + "\u0000" + tg.label); tappedLabels.add(tg.label);
+            if (tg.virtual()) compose++;
+            int acts = startedIntents.size(), toastsBefore = toasts.size();
             List<String> before = screenTexts();
+            StringBuilder r = new StringBuilder("#" + taps + " " + tg.label + " -> ");
+            taps++;
             try {
                 click(tg);
-                idle();
-                frames(20);
-                collect();
-                StringBuilder r = new StringBuilder("#" + i + " " + label + " -> ");
-                if (startedActivities.size() > acts) r.append("started ").append(startedActivities.get(startedActivities.size() - 1)).append(' ');
+                idle(); frames(20); collect();
                 if (toasts.size() > toastsBefore) r.append("toast \"").append(toasts.get(toasts.size() - 1)).append("\" ");
                 android.app.Dialog d = org.robolectric.shadows.ShadowDialog.getLatestDialog();
-                if (d != null && d.isShowing()) { r.append("dialog shown "); try { d.dismiss(); } catch (Throwable ignore) { } }
-                if (activity.isFinishing()) r.append("activity finished ");
+                if (d != null && d.isShowing()) { r.append("dialog shown (closed) "); try { d.dismiss(); } catch (Throwable ignore) { } }
+                if (startedIntents.size() > acts) {
+                    Intent in = startedIntents.get(startedIntents.size() - 1);
+                    Class<? extends Activity> cls = appActivity(in);
+                    if (cls != null && !activity.isFinishing()) {
+                        stack.push(ctl);
+                        try { openChild(cls, in); opened++; r.append("opened ").append(cls.getSimpleName()).append(' '); }
+                        catch (Throwable t) { r.append("opening ").append(cls.getSimpleName()).append(" CRASHED ").append(rootCause(t)).append(' ');
+                            if (firstFail == null) { firstFail = t; failedOn = tg.label + " -> " + cls.getSimpleName(); }
+                            ctl = stack.pop(); activity = ctl.get(); }
+                    } else if (cls != null) {
+                        try { openChild(cls, in); opened++; r.append("replaced by ").append(cls.getSimpleName()).append(' '); }
+                        catch (Throwable t) { r.append("opening ").append(cls.getSimpleName()).append(" CRASHED ").append(rootCause(t)).append(' ');
+                            if (firstFail == null) { firstFail = t; failedOn = tg.label + " -> " + cls.getSimpleName(); } }
+                    } else r.append("started (outside the app, not followed) ").append(in).append(' ');
+                } else if (activity.isFinishing()) r.append("activity finished ");
                 else {
                     List<String> after = screenTexts();
                     if (!after.equals(before)) {
@@ -648,13 +709,23 @@ public class Harness {
                 if (r.toString().endsWith("-> ")) r.append("no visible effect");
                 results.add(r.toString().trim());
                 if (shots && activity != null && !activity.isFinishing()) {
-                    JsonObject sc = new JsonObject(); sc.addProperty("name", "explore-" + short_(st) + "-" + i);
+                    JsonObject sc = new JsonObject(); sc.addProperty("name", "explore-" + short_(st) + "-" + (taps - 1));
                     try { screenshot(sc); } catch (Throwable ignore) { }
                 }
             } catch (Throwable t) {
-                results.add("#" + i + " " + label + " -> CRASH " + rootCause(t));
-                if (firstFail == null) { firstFail = t; failedOn = label; }
+                results.add(r + "CRASH " + rootCause(t));
+                if (firstFail == null) { firstFail = t; failedOn = tg.label; }
+                try { ctl.pause().stop().destroy(); } catch (Throwable ignore) { }
+                activity = null; stack.clear();   // relaunch from the start (the done set keeps what was tapped)
             }
+        }
+        if (!everFound) {
+            String cls = activity != null ? allClasses(root()) : "";
+            notes.add("explore: nothing clickable found" + (cls.contains("ComposeView") ? " (Jetpack Compose UI without clickable semantics on this screen)" : ""));
+        } else {
+            notes.add("explore: " + taps + " tap(s) on " + screens.size() + " screen(s)" + (opened > 0 ? ", opened " + opened + " activit" + (opened == 1 ? "y" : "ies") + " of the app" : "")
+                    + (compose > 0 ? "; " + compose + " Jetpack Compose element(s) tapped by running their semantics OnClick action (not a touch gesture)" : "")
+                    + (taps >= max ? "; stopped at the limit of " + max + " taps (\"max\")" : "; every clickable element found was tapped"));
         }
         extra.put("explore_" + short_(st), results);
         for (String r : results) events.add("explore " + r);
@@ -831,7 +902,7 @@ public class Harness {
         Application app = RuntimeEnvironment.getApplication();
         org.robolectric.shadows.ShadowApplication sa = Shadows.shadowOf(app);
         Intent i;
-        while ((i = sa.getNextStartedActivity()) != null) startedActivities.add(String.valueOf(i));
+        while ((i = sa.getNextStartedActivity()) != null) { startedActivities.add(String.valueOf(i)); startedIntents.add(i); }
         while ((i = sa.getNextStartedService()) != null) startedServices.add(String.valueOf(i));
         for (Intent b : sa.getBroadcastIntents()) {
             String s = String.valueOf(b);

@@ -124,6 +124,12 @@ assertions held in this simulation", not "works on every device".
   Two traps: the accessibility node provider of the view returned a root without children under Robolectric (not used), and the
   window must be measured + laid out first (as `screenshot()` does), otherwise inner nodes have 0x0 bounds. A tap whose effect is
   only new text is reported as `screen changed: <new texts>`. Windroid: `compose "התחלה" -> screen changed: מתקין את רכיבי המנוע… 0%`.
+* **`--explore` goes screen by screen** (like `android run --explore`): one activity instance is used, a screen is identified
+  by the labels of its clickable elements, untapped elements first and back-like ones last, BACK (`onBackPressed`) when a
+  screen has nothing new; an activity of the app that a tap starts is opened on top (Robolectric does not do that by itself)
+  and left with BACK; after a crash or `finish()` the activity is relaunched and continues with what is left. Up to 25 taps
+  per launched activity (`"max"`). Before: each tap on a fresh launch, so only the first screen was ever tested.
+  Measured: samples/good.apk `Go -> opened SecondActivity`; Windroid's old Winlator screen 1 -> 8 taps on 4 screens.
 * Flaky JVM abort seen once in 4 Windroid runs: `Illegal class file ... in method currentRecord` while initializing
   `DefaultLazyKey` (same family as K-tune's `observeReads`): the JVM rejects a converted method only when the GC builds its
   oop map. The scenario is marked `jvm_crash` and the rest re-run in a new JVM; re-running the smoke usually passes.
