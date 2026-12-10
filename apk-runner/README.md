@@ -130,6 +130,17 @@ assertions held in this simulation", not "works on every device".
   and left with BACK; after a crash or `finish()` the activity is relaunched and continues with what is left. Up to 25 taps
   per launched activity (`"max"`). Before: each tap on a fresh launch, so only the first screen was ever tested.
   Measured: samples/good.apk `Go -> opened SecondActivity`; Windroid's old Winlator screen 1 -> 8 taps on 4 screens.
+* **Gestures in `--explore`** (both tools): after the taps of a screen come long press and drag (elements that are
+  long-clickable: View `isLongClickable`, Compose `OnLongClick`, uiautomator `long-clickable`), a swipe on every scrollable
+  container (View `canScrollVertically/Horizontally`, Compose `Vertical/HorizontalScrollAxisRange`, uiautomator `scrollable`:
+  up and left, as the direction is not exposed there) and a left and right swipe across the middle of the screen (pagers,
+  drawers, swipe-only areas). Robolectric: real MotionEvent DOWN/MOVE/UP sent to the activity, with the looper clock advanced
+  (long press = timeout + 300 ms, drag = hold then 300 px down, swipe = 120 ms). Emulator: `input swipe` (long press = a
+  1.5 s swipe in place) and `input motionevent` for drag. `samples/gestures.apk` (in `selftest`) proves each one:
+  `long pressed`, `dragged`, `scrolled`, `swipe-left across the screen -> opened SwipedActivity`.
+  The emulator part was written but NOT yet run on a booted emulator (the session ended first).
+* A scenario during which the JVM aborts is retried once in a new JVM (the abort is timing-dependent); a result from the
+  retry carries a NOTE. Windroid: 17/24 in 3 of 3 runs after this.
 * Flaky JVM abort seen once in 4 Windroid runs: `Illegal class file ... in method currentRecord` while initializing
   `DefaultLazyKey` (same family as K-tune's `observeReads`): the JVM rejects a converted method only when the GC builds its
   oop map. The scenario is marked `jvm_crash` and the rest re-run in a new JVM; re-running the smoke usually passes.

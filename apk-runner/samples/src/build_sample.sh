@@ -1,7 +1,7 @@
 #!/bin/sh
 # usage: build_sample.sh <name>   (expects ./<name>/{AndroidManifest.xml,res,src})
 set -e
-T=/home/claude/apkrun/deps/tools; P=/home/claude/apkrun/deps/android-platforms/android-34.jar
+D=${APKRUN_DEPS:-$(cd "$(dirname "$0")/../.." && pwd)/.apkrun/deps}; T=$D/tools; P=$D/android-platforms/android-34.jar
 n=$1
 mkdir -p $n/build/compiled $n/build/gen $n/build/classes
 $T/aapt2dir/aapt2 compile --dir $n/res -o $n/build/compiled
