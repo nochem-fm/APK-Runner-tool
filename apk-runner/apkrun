@@ -559,7 +559,7 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
         sc.append({"name": f"activity {short(a['name'], pkg)} ({flag}{', LAUNCHER' if a['name'] == meta['launcher'] else ''})", "steps": steps})
     if explore:
         for a in meta["activities"]:
-            sc.append({"name": f"explore {short(a['name'], pkg)} (tap every clickable view once)", "steps": [{"op": "explore", "activity": a["name"]}]})
+            sc.append({"name": f"explore {short(a['name'], pkg)} (use every screen: taps and gestures)", "steps": [{"op": "explore", "activity": a["name"]}]})
     for s in meta["services"]:
         sc.append({"name": f"service {short(s['name'], pkg)}", "steps": [{"op": "start_service", "service": s["name"]}, {"op": "stop_services"}]})
     for r in meta["receivers"]:
@@ -614,8 +614,8 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     # One broken converted method can make the JVM itself abort (e.g. "Illegal class file ... in method observeReads"
     # while the GC maps a Compose frame, K-tune 2026-12-10): every later scenario was lost. The scenario that was running
     # is marked as a JVM crash and the remaining ones run again in a new JVM.
-    crashed = {}
-    for attempt in range(8):
+    crashed, first_crash = {}, {}
+    for attempt in range(12):
         if timed_out or "Tests run:" in out or "OK (" in out: break
         missing = [i for i in range(len(scenarios)) if not os.path.exists(os.path.join(res_dir, f"result-{i}.json")) and i not in crashed]
         if not missing or "callApplicationOnCreate" in out: break
@@ -627,10 +627,16 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
             fr = [l for l in txt.splitlines() if l.startswith("j  ")][:6]
             if fr: info += "\nJava frames at the crash:\n" + "\n".join(fr)
             for f in errs: os.rename(f, f + ".seen")
-        crashed[missing[0]] = (info or clean(out)[-1500:])
-        rest = missing[1:]
+        # The abort is often timing-dependent (the JVM rejects a converted method only when the GC builds its oop map:
+        # Windroid hit it in 2 of 6 identical runs, in different scenarios). Retry the scenario once in a new JVM.
+        i0 = missing[0]
+        if i0 not in first_crash:
+            first_crash[i0] = (info or clean(out)[-1500:]); rest = missing
+        else:
+            crashed[i0] = first_crash[i0]; rest = missing[1:]
         if not rest: break
-        log(f"JVM died during scenario {missing[0]} ({scenarios[missing[0]]['name']}); re-running {len(rest)} remaining scenario(s) in a new JVM")
+        log(f"JVM died during scenario {i0} ({scenarios[i0]['name']}); re-running {len(rest)} scenario(s) in a new JVM"
+            + (" (this one once more)" if rest[0] == i0 else ""))
         sub = os.path.join(run_dir, f"scenarios-rerun{attempt}.json")
         json.dump({"package": meta["package"], "scenarios": [dict(scenarios[i], _index=i) for i in rest]}, open(sub, "w"), ensure_ascii=False, indent=1)
         rc, o2, timed_out = jvm(sub)
@@ -643,7 +649,11 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     for i, s in enumerate(scenarios):
         p = os.path.join(res_dir, f"result-{i}.json")
         if os.path.exists(p):
-            results.append(json.load(open(p)))
+            r = json.load(open(p))
+            if i in first_crash:
+                r.setdefault("notes", []).append("the JVM aborted the first time this scenario ran (a timing-dependent rejection of a "
+                    "converted method, not app behaviour); this result is from the retry in a new JVM")
+            results.append(r)
         elif i in crashed:
             results.append({"name": s["name"], "status": "FAIL", "category": "jvm_crash",
                             "stack": "The JVM itself aborted during this scenario (not a Java exception). Usually a method the dex->jar "
@@ -790,6 +800,12 @@ def cmd_selftest(a):
     need_setup(a.api)
     one("good.apk", "smoke", False, None, "good-smoke")
     one("broken.apk", "smoke", True, None, "broken-smoke")
+    # touch gestures in explore: long press, drag, swipe in a ScrollView, a fling-only area that opens a 2nd screen
+    g = one("gestures.apk", "smoke", False, [{"name": "explore gestures", "steps": [{"op": "explore", "activity": "com.example.gestures.MainActivity"}]}], "gestures")
+    ev = " ".join(" ".join(r.get("events", [])) for r in g)
+    for want in ("long pressed", "dragged", "scrolled", "opened SwipedActivity"):
+        if want not in ev:
+            print(f"     gestures: expected '{want}' in the explore results"); bad += 1
     # scenario that must pass, and a deliberately wrong assertion that must fail
     good_flow = [{"name": "flow: type name, click, expect Hebrew-aware result", "steps": [
         {"op": "launch_main"}, {"op": "assert_text", "id": "title", "equals": "שלום"},

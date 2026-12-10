@@ -394,7 +394,8 @@ def ui_nodes():
         if x2 <= x1 or y2 <= y1: continue
         res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true", "text": n.get("text") or "",
                     "desc": n.get("content-desc") or "", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
-                    "bounds": n.get("bounds")})
+                    "bounds": n.get("bounds"), "long": n.get("long-clickable") == "true", "scroll": n.get("scrollable") == "true",
+                    "rect": (x1, y1, x2, y2)})
     return res
 
 def screen_texts(nodes): return [n["text"] or n["desc"] for n in nodes if n["text"] or n["desc"]]
@@ -535,12 +536,44 @@ def wait_progress(pkg, nodes, shots, tag, add, until, wait, still_polls=3):
         + (f"   screenshot: {shot}" if shot else ""), screenshot=shot or None)
     return nodes, time.time() >= until
 
+GESTURE_ORDER = ("tap", "long-press", "swipe-up", "swipe-left", "swipe-right", "drag")
+
+def actions(nodes, pkg):
+    """what can be tried on this screen: taps on clickable elements, then gestures (uiautomator marks long-clickable
+    and scrollable nodes, Compose too): long press and drag on long-clickable ones, swipes on scrollable ones (the
+    direction is not exposed, so up and left are tried), and a horizontal swipe across the screen (pagers, drawers,
+    swipe-only areas). Each is (kind, node-or-None, label)."""
+    mine = [n for n in nodes if n["pkg"] == pkg]
+    acts = [("tap", n, n["label"] or n["bounds"]) for n in mine if n["clickable"]]
+    for n in mine:
+        lab = n["label"] or n["bounds"]
+        if n["long"]: acts += [("long-press", n, lab), ("drag", n, lab)]
+        if n["scroll"]: acts += [("swipe-up", n, lab), ("swipe-left", n, lab)]
+    acts += [("swipe-left", None, "across the screen"), ("swipe-right", None, "across the screen")]
+    return acts
+
+def do_action(kind, n, nodes):
+    """run one action with `input` (taps, swipes) or `input motionevent` (drag: hold, then move)"""
+    W = max([x["rect"][2] for x in nodes] or [720]); H = max([x["rect"][3] for x in nodes] or [1280])
+    x1, y1, x2, y2 = n["rect"] if n else (0, int(H * 0.35), W, int(H * 0.65))
+    cx, cy, w, h = (x1 + x2) // 2, (y1 + y2) // 2, x2 - x1, y2 - y1
+    if kind == "tap": adb("shell", "input", "tap", str(cx), str(cy))
+    elif kind == "long-press": adb("shell", "input", "swipe", str(cx), str(cy), str(cx), str(cy), "1500")
+    elif kind == "swipe-up": adb("shell", "input", "swipe", str(cx), str(y1 + int(h * 0.8)), str(cx), str(y1 + int(h * 0.2)), "300")
+    elif kind == "swipe-left": adb("shell", "input", "swipe", str(x1 + int(w * 0.85)), str(cy), str(x1 + int(w * 0.15)), str(cy), "300")
+    elif kind == "swipe-right": adb("shell", "input", "swipe", str(x1 + int(w * 0.15)), str(cy), str(x1 + int(w * 0.85)), str(cy), "300")
+    elif kind == "drag":
+        ty = min(H - 2, cy + 300)
+        adb("shell", f"input motionevent DOWN {cx} {cy}; sleep 1.5; input motionevent MOVE {cx} {(cy + ty) // 2}; "
+                     f"input motionevent MOVE {cx} {ty}; input motionevent UP {cx} {ty}", timeout=90)
+
 def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
     """Tap every clickable element of the app once, screen by screen (like a person trying each button).
     Screens are told apart by their clickable elements; BACK is pressed when nothing new is left or the app was left.
     Stops after max_taps, after `minutes`, or when the app is gone. An ANR dialog is reported and answered with Wait."""
     done, out, i, nodes, backs, t_end, anrs = set(), [], start_i, ui_nodes() or [], 0, time.time() + minutes * 60, 0
     exhausted = False   # the last screen inside the app had nothing new to tap
+    waited_sigs = set()  # screens without anything to touch that were already waited on (progress screens)
     while len(out) < max_taps and time.time() < t_end:
         if anr_dialog(nodes):
             anrs += 1; dismiss_anr(nodes, pkg, add, i, f"after tap {i - 1}"); time.sleep(wait); nodes = ui_nodes() or []
@@ -554,19 +587,20 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
         if nodes and pkg not in {n["pkg"] for n in nodes} or not nodes:
             backs += 1
             if backs > 3:
-                if exhausted: add("explore finished", "PASS", f"every button found was tapped ({len(out)} taps); BACK then left the app")
+                if exhausted: add("explore finished", "PASS", f"every element found was tried ({len(out)} taps and gestures); BACK then left the app")
                 else: add("explore stopped", "WARN", "could not get back into the app with BACK (it is in the background or its screen could not be read)")
                 break
             adb("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(wait); nodes = ui_nodes() or []; continue
         # a screen is identified by its clickable elements, not all its text: a status/error line appearing after a tap
         # (e.g. "cannot open the privacy policy") must not make the same buttons look new (K-tune: re-tapped in a loop)
         sig = tuple(sorted(n["label"] or n["bounds"] for n in nodes if n["clickable"] and n["pkg"] == pkg))
-        cand = [n for n in nodes if n["clickable"] and n["pkg"] == pkg and (sig, n["label"] or n["bounds"]) not in done]
-        # try what was never tapped anywhere first, "back"-like buttons last (they only undo progress)
-        backish = lambda n: bool(re.search(r"(?i)\bback\b|navigate up|חזרה|חזור|סגור|close", n["label"]))
-        tapped = {k[1] for k in done}
-        cand.sort(key=lambda n: (backish(n), (n["label"] or n["bounds"]) in tapped))
-        if not cand and not any(n["clickable"] and n["pkg"] == pkg for n in nodes):
+        cand = [a for a in actions(nodes, pkg) if (sig, a[0], a[2]) not in done]
+        # what was never tried anywhere first, taps before gestures, "back"-like buttons last (they only undo progress)
+        backish = lambda a: bool(re.search(r"(?i)\bback\b|navigate up|חזרה|חזור|סגור|close", a[2]))
+        tried = {k[1:] for k in done}
+        cand.sort(key=lambda a: (backish(a), a[:1] + a[2:] in tried, GESTURE_ORDER.index(a[0]), a[1] is None))
+        if sig not in waited_sigs and not any((n["clickable"] or n["long"] or n["scroll"]) and n["pkg"] == pkg for n in nodes):
+            waited_sigs.add(sig)
             # a screen of the app with nothing to tap is usually a progress/wait screen (Windroid's engine install:
             # "installing... 0%"). BACK there leaves the app mid-work, so wait while its text keeps changing.
             nodes, waited = wait_progress(pkg, nodes, shots, f"after-tap-{i - 1:02d}", add, t_end, wait)
@@ -580,10 +614,10 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
             if not bool(adb("shell", "pidof", pkg)[1].strip()): break
             continue
         backs = 0
-        n = cand[0]; done.add((sig, n["label"] or n["bounds"]))
+        kind, n, lab = cand[0]; done.add((sig, kind, lab))
         before = screen_texts(nodes)
-        adb("shell", "input", "tap", str(n["x"]), str(n["y"]))
-        r, nodes = after_tap(pkg, i, f"explore '{n['label'] or n['bounds']}'", shots, wait, add, before)
+        do_action(kind, n, nodes)
+        r, nodes = after_tap(pkg, i, f"explore {'' if kind == 'tap' else kind + ' '}'{lab}'", shots, wait, add, before)
         out.append(r); i += 1
         if not r["alive"]: break
     if time.time() >= t_end: add("explore time limit", "WARN", f"stopped after {minutes} min ({len(out)} taps); pass --explore-minutes to allow more")
