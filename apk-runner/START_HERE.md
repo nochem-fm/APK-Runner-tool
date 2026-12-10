@@ -22,6 +22,18 @@ before downloads, builds or tests. One or two sentences, include the real number
 - If the emulator was chosen but misbehaves (framework restarts, `Can't find service: package`, activity manager unreachable),
   say so and fall back to Robolectric. Never report "tested" for something that did not run.
 
+## Practical
+- `setup` runs automatically on the first `smoke`/`run`/`inspect` (about 20-40 s, downloads from the GitHub release). No need to call it.
+- Reports and screenshots: `apkrun-report/<apk name>/` in the current directory (`report.txt` first, `screens/*.png`).
+  Look at every PNG yourself (Read tool), then deliver them to the user (copy to the outputs folder / send them).
+- Smoke only launches, rotates and restarts each screen; it does not tap. For real use (buttons, flows) write a scenario
+  (`apkrun run app.apk scen.json`, ops in README) or use `--explore` (taps every clickable view once, see README).
+- If the report has `SIMULATED ROOT/SHELL`, anything the app shows about root ("root: active") is the simulator's answer.
+
+## Final message to the user (Hebrew)
+Say what really ran and what was only simulated, e.g.: "הרצתי את הקוד של האפליקציה ב-Robolectric (סימולציה של אנדרואיד 14):
+X/Y עברו. פקודות root רק נרשמו ולא רצו באמת. לא נבדק: ...". Include the screenshots. Never call it "tested on a device".
+
 ## Never
 Never bypass an app's own protection or environment checks (fake device files, patched APKs, faked root markers) to
 make it open. If an app closes itself (report NOTE "activity called finish() during launch"), tell the user that and why.
