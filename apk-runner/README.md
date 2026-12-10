@@ -117,6 +117,33 @@ assertions held in this simulation", not "works on every device".
   orientations and GL ES 3.2 (no Vulkan, camera or telephony), and when the APK's native code is only arm64-v8a
   (or only x86_64) it reports a device that could install it (`arm64-v8a,armeabi-v7a,armeabi`). Both are NOTEs in
   the scenario events. Before: Windroid's home screen crashed (NPE), then said "device not supported: armeabi-v7a".
+* **Compose buttons in `--explore`** (Windroid, 2026-12-10): Compose draws everything in one AndroidComposeView, so explore
+  found "no clickable Views". It now also reads the Compose semantics tree (`AndroidComposeView.getSemanticsOwner()`, merged
+  tree for labels) and taps every node that has an `OnClick` action, is not `Disabled` and has non-empty bounds, by running that
+  action (what compose-ui-test's `performSemanticsAction` does). Not a touch: `pointerInput`-only gestures are not reached.
+  Two traps: the accessibility node provider of the view returned a root without children under Robolectric (not used), and the
+  window must be measured + laid out first (as `screenshot()` does), otherwise inner nodes have 0x0 bounds. A tap whose effect is
+  only new text is reported as `screen changed: <new texts>`. Windroid: `compose "התחלה" -> screen changed: מתקין את רכיבי המנוע… 0%`.
+* **`--explore` goes screen by screen** (like `android run --explore`): one activity instance is used, a screen is identified
+  by the labels of its clickable elements, untapped elements first and back-like ones last, BACK (`onBackPressed`) when a
+  screen has nothing new; an activity of the app that a tap starts is opened on top (Robolectric does not do that by itself)
+  and left with BACK; after a crash or `finish()` the activity is relaunched and continues with what is left. Up to 25 taps
+  per launched activity (`"max"`). Before: each tap on a fresh launch, so only the first screen was ever tested.
+  Measured: samples/good.apk `Go -> opened SecondActivity`; Windroid's old Winlator screen 1 -> 8 taps on 4 screens.
+* **Gestures in `--explore`** (both tools): after the taps of a screen come long press and drag (elements that are
+  long-clickable: View `isLongClickable`, Compose `OnLongClick`, uiautomator `long-clickable`), a swipe on every scrollable
+  container (View `canScrollVertically/Horizontally`, Compose `Vertical/HorizontalScrollAxisRange`, uiautomator `scrollable`:
+  up and left, as the direction is not exposed there) and a left and right swipe across the middle of the screen (pagers,
+  drawers, swipe-only areas). Robolectric: real MotionEvent DOWN/MOVE/UP sent to the activity, with the looper clock advanced
+  (long press = timeout + 300 ms, drag = hold then 300 px down, swipe = 120 ms). Emulator: `input swipe` (long press = a
+  1.5 s swipe in place) and `input motionevent` for drag. `samples/gestures.apk` (in `selftest`) proves each one:
+  `long pressed`, `dragged`, `scrolled`, `swipe-left across the screen -> opened SwipedActivity`.
+  The emulator part was written but NOT yet run on a booted emulator (the session ended first).
+* A scenario during which the JVM aborts is retried once in a new JVM (the abort is timing-dependent); a result from the
+  retry carries a NOTE. Windroid: 17/24 in 3 of 3 runs after this.
+* Flaky JVM abort seen once in 4 Windroid runs: `Illegal class file ... in method currentRecord` while initializing
+  `DefaultLazyKey` (same family as K-tune's `observeReads`): the JVM rejects a converted method only when the GC builds its
+  oop map. The scenario is marked `jvm_crash` and the rest re-run in a new JVM; re-running the smoke usually passes.
 * `Application.onCreate` exceptions are reported as category `app_start` with the app's own `Caused by`, instead of a
   generic "harness" failure.
 

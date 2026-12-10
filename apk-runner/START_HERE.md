@@ -27,7 +27,7 @@ before downloads, builds or tests. One or two sentences, include the real number
 - Reports and screenshots: `apkrun-report/<apk name>/` in the current directory (`report.txt` first, `screens/*.png`).
   Look at every PNG yourself (Read tool), then deliver them to the user (copy to the outputs folder / send them).
 - THE GOAL IS TO USE THE APP (taps, flows), NOT ONLY TO OPEN IT. A launch-only result is partial: say so.
-  Robolectric: `smoke --explore` (View buttons only; Compose buttons are invisible there) or a scenario (`apkrun run app.apk scen.json`).
+  Robolectric: `smoke --explore` (View and Compose buttons, then long press / drag / swipes as real touch events, screen by screen, follows the app's own activities, BACK when done) or a scenario (`apkrun run app.apk scen.json`).
   Emulator: `apkrun android run app.apk --package <pkg> --explore 25` (sees Compose too, screenshot per tap in `screens/tap-NN.png`);
   `--tap "text:<button text>"` for a specific flow (e.g. onboarding). Each tap costs ~30 s under emulation: run it in the background.
 - `.xapk` / `.apkm` / `.apks` (split bundles from APKPure/APKMirror/SAI) and a `.zip` that holds one APK are accepted as is:
