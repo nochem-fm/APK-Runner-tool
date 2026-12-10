@@ -31,7 +31,7 @@ long sysconf(int n){static long(*r)(int);if(!r)r=dlsym(RTLD_NEXT,"sysconf");
 int get_nprocs(void){return 2;} int get_nprocs_conf(void){return 2;}
 '''
 
-NOT_TESTED = ["real GPU/video performance (software rendering, ~10-50x slower than a phone)", "arm64/armv7 native code (image is x86_64; apps with only ARM .so may not run)",
+NOT_TESTED = ["real GPU/video performance (software rendering, ~10-50x slower than a phone)", "real speed of arm64/armv7 native code (image is x86_64: ARM .so files run through Android's ARM translation, on top of software emulation)",
               "real telephony/Bluetooth/NFC hardware", "Google Play Store (google_apis image, no Play Store)", "anything the app does only on a different Android version than API 30"]
 
 def log(*a): print(*a, file=sys.stderr, flush=True)
@@ -286,19 +286,44 @@ def run(a):
         pkg = a.package or (sorted(new)[0] if len(new) == 1 else None)
     if not pkg: add("detect package", "FAIL", f"could not detect (new packages: {sorted(new)}); pass --package"); return finish(a, apk, None, res, out, t0)
     adb("shell", f"echo {pkg} > /data/local/tmp/wdguard.target")   # ANRs of this package are reported, others waited out
-    adb("logcat", "-c"); adb("shell", "am", "force-stop", pkg)
+    # `logcat -c` alone clears main/system/crash but NOT events: a previous run's wm_finish_activity (BACK presses)
+    # was reported as "the app closed its own activity" (Windroid 2026-12-10). Clear every buffer and also read only
+    # from this run's start time.
+    adb("logcat", "-b", "all", "-c")
+    since = adb("shell", "date '+%m-%d %H:%M:%S.000'")[1].strip()
+    since = since if re.fullmatch(r"\d\d-\d\d \d\d:\d\d:\d\d\.000", since) else None
+    logcat_args = ["logcat", "-d", "-b", "main,system,crash,events", "-v", "threadtime"] + (["-T", since] if since else [])
+    adb("shell", "am", "force-stop", pkg)
     adb("shell", "am", "broadcast", "-a", "android.intent.action.CLOSE_SYSTEM_DIALOGS", timeout=60)   # e.g. an old "isn't responding" dialog
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP"); adb("shell", "wm", "dismiss-keyguard")
     adb("shell", "input", "keyevent", "KEYCODE_HOME")   # so the screenshot never shows the previously tested app
-    rc, o = adb("shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1", timeout=120)
-    add("launch launcher activity", "PASS" if "Events injected: 1" in o else "FAIL", o.strip()[-300:])
-    # under TCG starting a process can take a minute: wait for it to appear, then observe it for --observe seconds
-    t_start = time.time(); pid = ""
-    while time.time() - t_start < int(os.environ.get("APKRUN_START_WAIT", "150")):
-        pid = adb("shell", "pidof", pkg, timeout=30)[1].strip()
+    # Android kills a process that has not attached to the system 10 s after its fork (am_kill ... "start timeout",
+    # PROC_START_TIMEOUT). Under software emulation a big APK misses that (Windroid, 227 MB, arm64-only via ARM
+    # translation): the process appeared and was killed, and the report said "never appeared". Relaunch up to 3 times;
+    # a later start is faster (files are cached). Reported as emulation slowness, not as an app bug.
+    t_start = time.time(); pid = ""; timeouts = 0
+    for launch_try in range(3):
+        rc, o = adb("shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1", timeout=120)
+        if launch_try == 0: add("launch launcher activity", "PASS" if "Events injected: 1" in o else "FAIL", o.strip()[-300:])
+        # under TCG starting a process can take a minute: wait for it to appear, then observe it for --observe seconds
+        t_try = time.time()
+        while time.time() - t_try < int(os.environ.get("APKRUN_START_WAIT", "150")):
+            pid = adb("shell", "pidof", pkg, timeout=30)[1].strip()
+            if pid: break
+            ev = adb(*(logcat_args[:2] + ["-b", "events"] + logcat_args[4:]), timeout=60)[1]
+            if len(re.findall(r"am_kill\s*: \[[^\]]*," + re.escape(pkg) + r",[^\]]*start timeout", ev)) > timeouts: break
+            time.sleep(3)
         if pid: break
-        time.sleep(3)
-    add("process started", "PASS" if pid else "FAIL", f"pid {pid} after {time.time()-t_start:.0f}s" if pid else "the app process never appeared")
+        ev = adb(*(logcat_args[:2] + ["-b", "events"] + logcat_args[4:]), timeout=60)[1]
+        n = len(re.findall(r"am_kill\s*: \[[^\]]*," + re.escape(pkg) + r",[^\]]*start timeout", ev))
+        if n <= timeouts: break
+        timeouts = n; log(f"  Android killed the starting process (start timeout, try {launch_try + 1}); launching again")
+        time.sleep(5)
+    if timeouts:
+        add("process start timeout", "WARN", f"Android killed the app's starting process {timeouts}x because it did not attach within 10 s "
+            "(am_kill ... start timeout). Software emulation is 10-50x slower than a phone; the tool launched it again." + (" The next start worked." if pid else ""))
+    add("process started", "PASS" if pid else "FAIL", f"pid {pid} after {time.time()-t_start:.0f}s" if pid else
+        ("the app process never appeared" + (" (killed by start timeout each time)" if timeouts else "")))
     time.sleep(a.observe)
     rc, o = adb("shell", "pidof", pkg); alive = bool(o.strip())
     add("process alive after %ds" % a.observe, "PASS" if alive else "FAIL", "pid " + o.strip() if alive else "process is not running (crashed or exited)")
@@ -306,7 +331,7 @@ def run(a):
     top = o.strip()
     if top: add("app activity on top", "PASS" if pkg in top else "WARN", top[:300])
     else: log("  (top activity not measured: dumpsys did not answer in time under emulation)")
-    rc, log_all = adb("logcat", "-d", "-b", "main,system,crash,events", "-v", "threadtime", timeout=120)
+    rc, log_all = adb(*logcat_args, timeout=120)
     open(os.path.join(out, "logcat.txt"), "w").write(log_all)
     # did the app's own activities finish themselves? (Android 11: wm_finish_activity ... ,app-request)
     fin = sorted({m.group(1) for m in re.finditer(r"wm_finish_activity: \[[^\]]*?(" + re.escape(pkg) + r"/[^,\]]+),app-request", log_all)})
@@ -332,7 +357,7 @@ def run(a):
         taps.append(tap_step(pkg, step, i, shots, a.tap_wait, add))
     if a.explore: taps += explore(pkg, a.explore, len(taps) + 1, shots, a.tap_wait, add, a.explore_minutes)
     if taps:
-        rc, log2 = adb("logcat", "-d", "-b", "main,system,crash,events", "-v", "threadtime", timeout=120)
+        rc, log2 = adb(*logcat_args, timeout=120)
         open(os.path.join(out, "logcat.txt"), "w").write(log2)
         f2 = [l for l in log2.splitlines() if ("Process: " + pkg + ",") in l or ("ANR in " + pkg) in l]   # AndroidRuntime prints "Process: <pkg>, PID: n" under FATAL EXCEPTION
         if f2 and not fatal:
@@ -374,16 +399,66 @@ def ui_nodes():
 
 def screen_texts(nodes): return [n["text"] or n["desc"] for n in nodes if n["text"] or n["desc"]]
 
+def app_on_top(pkg):
+    """True if pkg is the foreground (top) app, False if it runs in the background, None if its process is gone.
+    Read from /proc/<pid>/oom_score_adj (0 = top app): dumpsys is not usable here, it answers "Service dumps disabled
+    due to hung system process" once the watchdog guard has deferred a kill, and uiautomator cannot read a screen
+    that never goes idle."""
+    pid = adb("shell", "pidof", pkg)[1].strip().split()
+    if not pid: return None
+    rc, o = adb("shell", "cat", f"/proc/{pid[0]}/oom_score_adj")
+    return o.strip() == "0" if rc == 0 and o.strip().lstrip("-").isdigit() else None
+
+def wait_readable(pkg, shots, tag, add, until, wait):
+    """uiautomator dump needs an idle UI; a progress bar or animation keeps it busy (Windroid's engine install:
+    several minutes). While the app is still on top, wait instead of pressing BACK (which left Windroid in the
+    middle of its install, 2026-12-10). Returns the nodes, or None if the app is gone / not on top / time is up."""
+    t0, shot = time.time(), None
+    while time.time() < until:
+        top = app_on_top(pkg)
+        if not top: return None
+        if shot is None:
+            shot = os.path.join(shots, f"busy-{tag}.png")
+            if not screencap(shot): shot = ""
+        time.sleep(wait)
+        nodes = ui_nodes()
+        if nodes is not None:
+            add(f"busy screen ({tag})", "PASS", f"the app stayed on top with a screen uiautomator could not read (animation or progress) "
+                f"for {int(time.time() - t0)} s, then it settled" + (f"   screenshot: {shot}" if shot else ""), screenshot=shot or None)
+            return nodes
+    add(f"busy screen ({tag})", "WARN", f"the app stayed on top but its screen was never idle for {int(time.time() - t0)} s "
+        "(continuous animation or a long progress screen): no more taps were possible" + (f"   screenshot: {shot}" if shot else ""),
+        screenshot=shot or None)
+    return None
+
+def visual_change(a, b):
+    """Share of pixels (status bar excluded) that differ between two screenshots, or None if Pillow is missing.
+    Text alone misses visual changes: Windroid's dark theme was reported as "screen did not change" (2026-12-10)."""
+    try:
+        from PIL import Image, ImageChops
+        ia, ib = Image.open(a).convert("L"), Image.open(b).convert("L")
+        if ia.size != ib.size: return 1.0
+        top = ia.size[1] // 20
+        box = (0, top, ia.size[0], ia.size[1])
+        d = ImageChops.difference(ia.crop(box), ib.crop(box)).point(lambda v: 255 if v > 24 else 0)
+        return sum(d.histogram()[255:]) / float((box[2] - box[0]) * (box[3] - box[1]))
+    except Exception:
+        return None
+
 def after_tap(pkg, i, label, shots, wait, add, before):
     time.sleep(wait)
     alive = bool(adb("shell", "pidof", pkg)[1].strip())
     path = os.path.join(shots, f"tap-{i:02d}.png"); shot_ok = screencap(path)
-    nodes = ui_nodes() or []
+    raw = ui_nodes(); nodes = raw or []
     now = screen_texts(nodes); fg = {n["pkg"] for n in nodes}
     if not alive: what = "APP PROCESS GONE (crash or exit)"
+    elif raw is None: what = "screen could not be read (UI not idle: animation or progress) - see the screenshot"
     elif anr_dialog(nodes): what = "ANR dialog: " + anr_dialog(nodes)
     elif nodes and pkg not in fg: what = "left the app (now on " + ", ".join(sorted(p for p in fg if p)) + ")"
-    elif before is not None and now == before: what = "screen did not change"
+    elif before is not None and now == before:
+        prev = os.path.join(shots, f"tap-{i - 1:02d}.png")
+        v = visual_change(prev, path) if shot_ok and os.path.exists(prev) else None
+        what = f"same text, but the picture changed ({v:.1%} of the screen: e.g. colors, selection, theme)" if v is not None and v > 0.002 else "screen did not change"
     else: what = "screen changed: " + " | ".join(t for t in now if t not in (before or []))[:200]
     add(f"tap {i}: {label}", "PASS" if alive else "FAIL", what + (f"   screenshot: {path}" if shot_ok else "   (no screenshot)"),
         screenshot=path if shot_ok else None)
@@ -422,20 +497,66 @@ def dismiss_anr(nodes, pkg, add, i, tag):
     else: adb("shell", "input", "keyevent", "KEYCODE_BACK")
     return True
 
+def cpu_ticks(pkg):
+    """utime+stime of the app's process in clock ticks (/proc/<pid>/stat), or None."""
+    pid = adb("shell", "pidof", pkg)[1].strip().split()
+    if not pid: return None
+    rc, o = adb("shell", "cat", f"/proc/{pid[0]}/stat")
+    try: f = o[o.rindex(")") + 2:].split(); return int(f[11]) + int(f[12])
+    except Exception: return None
+
+def wait_progress(pkg, nodes, shots, tag, add, until, wait, still_polls=3):
+    """The app shows a screen without anything to tap. Poll it while its text changes (a progress counter) or a
+    clickable element appears; stop after `still_polls` polls without change. Returns (nodes, True) if it waited and
+    the screen moved on (buttons appeared or the app left this screen), else (nodes, False)."""
+    t0 = time.time(); shot = os.path.join(shots, f"wait-{tag}.png"); shot = shot if screencap(shot) else ""
+    first = screen_texts(nodes); last = first; still = 0; polls = 0; cpu = cpu_ticks(pkg)
+    while time.time() < until and still < still_polls:
+        time.sleep(max(wait, 10))
+        if not app_on_top(pkg): break
+        cur = ui_nodes()
+        if cur is None: continue   # busy (animation); the app is still on top
+        polls += 1; nodes = cur
+        if any(n["clickable"] and n["pkg"] == pkg for n in nodes) or pkg not in {n["pkg"] for n in nodes}: break
+        texts = screen_texts(nodes); c = cpu_ticks(pkg)
+        busy_cpu = c is not None and cpu is not None and c - cpu > 100   # > 1 s of CPU since the last poll: still working
+        cpu = c
+        still = still + 1 if texts == last and not busy_cpu else 0
+        last = texts
+    moved = any(n["clickable"] and n["pkg"] == pkg for n in nodes)
+    if polls == 0 and not moved: return nodes, False
+    dur = int(time.time() - t0)
+    if moved:
+        add(f"wait screen ({tag})", "PASS", f"screen without buttons ({' | '.join(first)[:120]}) for {dur} s, then: {' | '.join(screen_texts(nodes))[:160]}"
+            + (f"   screenshot: {shot}" if shot else ""), screenshot=shot or None)
+        return nodes, True
+    end = "time limit (--explore-minutes) reached" if time.time() >= until else "the screen stopped changing and the app used no CPU"
+    add(f"wait screen ({tag})", "WARN", f"screen without buttons for {dur} s, {end}. First: {' | '.join(first)[:120]}  last: {' | '.join(last)[:120]}"
+        + (f"   screenshot: {shot}" if shot else ""), screenshot=shot or None)
+    return nodes, time.time() >= until
+
 def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
     """Tap every clickable element of the app once, screen by screen (like a person trying each button).
     Screens are told apart by their clickable elements; BACK is pressed when nothing new is left or the app was left.
     Stops after max_taps, after `minutes`, or when the app is gone. An ANR dialog is reported and answered with Wait."""
     done, out, i, nodes, backs, t_end, anrs = set(), [], start_i, ui_nodes() or [], 0, time.time() + minutes * 60, 0
+    exhausted = False   # the last screen inside the app had nothing new to tap
     while len(out) < max_taps and time.time() < t_end:
         if anr_dialog(nodes):
             anrs += 1; dismiss_anr(nodes, pkg, add, i, f"after tap {i - 1}"); time.sleep(wait); nodes = ui_nodes() or []
             if anrs > 3: add("explore stopped", "WARN", "the app kept showing ANR dialogs"); break
             continue
+        if not nodes:
+            busy = wait_readable(pkg, shots, f"after-tap-{i - 1:02d}", add, t_end, wait)
+            if busy is not None: nodes = busy; continue
+            if app_on_top(pkg) is None: add("explore stopped", "WARN", "the app process is gone"); break
+            if app_on_top(pkg) and time.time() >= t_end: break
         if nodes and pkg not in {n["pkg"] for n in nodes} or not nodes:
             backs += 1
             if backs > 3:
-                add("explore stopped", "WARN", "could not get back into the app (or the screen could not be read: uiautomator needs an idle UI)"); break
+                if exhausted: add("explore finished", "PASS", f"every button found was tapped ({len(out)} taps); BACK then left the app")
+                else: add("explore stopped", "WARN", "could not get back into the app with BACK (it is in the background or its screen could not be read)")
+                break
             adb("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(wait); nodes = ui_nodes() or []; continue
         # a screen is identified by its clickable elements, not all its text: a status/error line appearing after a tap
         # (e.g. "cannot open the privacy policy") must not make the same buttons look new (K-tune: re-tapped in a loop)
@@ -445,6 +566,12 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
         backish = lambda n: bool(re.search(r"(?i)\bback\b|navigate up|חזרה|חזור|סגור|close", n["label"]))
         tapped = {k[1] for k in done}
         cand.sort(key=lambda n: (backish(n), (n["label"] or n["bounds"]) in tapped))
+        if not cand and not any(n["clickable"] and n["pkg"] == pkg for n in nodes):
+            # a screen of the app with nothing to tap is usually a progress/wait screen (Windroid's engine install:
+            # "installing... 0%"). BACK there leaves the app mid-work, so wait while its text keeps changing.
+            nodes, waited = wait_progress(pkg, nodes, shots, f"after-tap-{i - 1:02d}", add, t_end, wait)
+            if waited: continue
+        exhausted = not cand
         if not cand:
             backs += 1
             if backs > 3: break
