@@ -26,8 +26,10 @@ before downloads, builds or tests. One or two sentences, include the real number
 - `setup` runs automatically on the first `smoke`/`run`/`inspect` (about 20-40 s, downloads from the GitHub release). No need to call it.
 - Reports and screenshots: `apkrun-report/<apk name>/` in the current directory (`report.txt` first, `screens/*.png`).
   Look at every PNG yourself (Read tool), then deliver them to the user (copy to the outputs folder / send them).
-- Smoke only launches, rotates and restarts each screen; it does not tap. For real use (buttons, flows) write a scenario
-  (`apkrun run app.apk scen.json`, ops in README) or use `--explore` (taps every clickable view once, see README).
+- THE GOAL IS TO USE THE APP (taps, flows), NOT ONLY TO OPEN IT. A launch-only result is partial: say so.
+  Robolectric: `smoke --explore` (View buttons only; Compose buttons are invisible there) or a scenario (`apkrun run app.apk scen.json`).
+  Emulator: `apkrun android run app.apk --package <pkg> --explore 25` (sees Compose too, screenshot per tap in `screens/tap-NN.png`);
+  `--tap "text:<button text>"` for a specific flow (e.g. onboarding). Each tap costs ~30 s under emulation: run it in the background.
 - If the report has `SIMULATED ROOT/SHELL`, anything the app shows about root ("root: active") is the simulator's answer.
 
 ## Final message to the user (Hebrew)

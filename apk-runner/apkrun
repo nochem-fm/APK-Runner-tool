@@ -223,6 +223,8 @@ def prepare(apk, args):
         # dex -> jar
         jar = os.path.join(wd, "app.jar")
         rc, o = dex2jar_all(apk, jar, wd, t)
+        if "DEX2JAR_OOM" in o:
+            notes.append("dex2jar ran out of memory on " + o.split("DEX2JAR_OOM ", 1)[1].strip() + ": classes it could not finish come from enjarify (less exact)")
         errzip = os.path.join(wd, "app-error.zip")
         conv = "dex2jar"
         if not os.path.exists(jar) or os.path.getsize(jar) < 100:
@@ -277,7 +279,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 6   # bump when prepare() output changes, so cached work dirs are rebuilt
+PREP_VERSION = 7   # bump when prepare() output changes, so cached work dirs are rebuilt
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -292,19 +294,29 @@ def dex2jar_all(apk, jar, wd, t):
     -dsn: by default dex2jar renames '-' in member names to '_' (Kotlin's `Result.constructor-impl` became
     `constructor_impl`); the app's own calls were renamed too, but the harness's kotlin-reflect was not ->
     NoSuchMethodError in CacheByClassKt.<clinit>, every Koin/Room user failed (K-tune MainActivity)."""
-    d2j = os.path.join(t, "dex-tools-2.4.39", "d2j-dex2jar.sh")
+    d2j_lib = os.path.join(t, "dex-tools-2.4.39", "lib")
     with zipfile.ZipFile(apk) as z:
         dexes = sorted((n for n in z.namelist() if re.match(r"classes\d*\.dex$", n)), key=dex_index)
-        if len(dexes) <= 1:
-            return sh(["sh", d2j, "-dsn", "-f", "-o", jar, apk])
         dd = os.path.join(wd, "dex"); shutil.rmtree(dd, ignore_errors=True); os.makedirs(dd)
         for n in dexes: z.extract(n, dd)
+    # d2j-dex2jar.sh hard-codes -Xmx2048m: on a big dex it runs out of heap HALF-WAY and still writes a partial jar
+    # (K-tune: OutOfMemoryError in UnSSATransformer, thousands of classes silently missing). Call it with a heap
+    # sized to this machine instead, and report any OOM.
+    workers = max(1, min(len(dexes), os.cpu_count() or 1))
+    mem_mb = 2048
+    try: mem_mb = int(re.search(r"MemAvailable:\s+(\d+)", open("/proc/meminfo").read()).group(1)) // 1024
+    except Exception: pass
+    while workers > 1 and mem_mb * 0.7 / workers < 3072: workers -= 1
+    heap = max(1536, min(8192, int(mem_mb * 0.7 / workers)))
+    cmd0 = ["java", f"-Xmx{heap}m", "-cp", os.path.join(d2j_lib, "*"), "com.googlecode.dex2jar.tools.Dex2jarCmd", "-dsn", "-f"]
     from concurrent.futures import ThreadPoolExecutor
     def one(n):
-        try: return sh(["sh", d2j, "-dsn", "-f", "-o", os.path.join(dd, n[:-4] + ".jar"), os.path.join(dd, n)])
+        try: return sh(cmd0 + ["-o", os.path.join(dd, n[:-4] + ".jar"), os.path.join(dd, n)])
         except subprocess.TimeoutExpired: return 124, f"{n}: dex2jar timeout"
-    with ThreadPoolExecutor(max(1, min(len(dexes), (os.cpu_count() or 1)))) as ex:
+    with ThreadPoolExecutor(workers) as ex:
         outs = list(ex.map(one, dexes))
+    oom = [n for n, (rc, o) in zip(dexes, outs) if "OutOfMemoryError" in o]
+    if oom: log(f"WARNING: dex2jar ran out of memory ({heap} MB heap) on {', '.join(oom)}: classes from it may be missing")
     seen, log_out, bad = set(), [], 0
     with zipfile.ZipFile(jar, "w", zipfile.ZIP_DEFLATED) as zo:
         for n, (rc, o) in zip(dexes, outs):
@@ -324,7 +336,7 @@ def dex2jar_all(apk, jar, wd, t):
                     for e in zi.infolist():
                         ze.writestr(os.path.basename(ez)[:-10] + "/" + e.filename, zi.read(e.filename))
     shutil.rmtree(dd, ignore_errors=True)
-    return (1 if bad == len(dexes) else 0), "\n".join(log_out)
+    return (1 if bad == len(dexes) else 0), "\n".join(log_out) + (f"\nDEX2JAR_OOM {' '.join(oom)} heap={heap}MB" if oom else "")
 
 def runtime_jars():
     """classes that must win over the app's copy: the Android framework (boot class path on a device) and the
@@ -638,7 +650,9 @@ def main():
     ab.add_argument("--full", action="store_true", help="keep all Google apps (default: disable the ones not needed for testing, to save CPU)")
     ab.add_argument("--no-gms", action="store_true", help="also disable Google Play services (faster; apps that need Play services will fail)")
     ar = asp.add_parser("run"); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=20)
-    ar.add_argument("--tap", action="append", help="x,y tap after launch (repeatable)"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
+    ar.add_argument("--tap", action="append", help="after launch, in order (repeatable): 'x,y' or 'text:<visible text>'; screenshot after each")
+    ar.add_argument("--explore", type=int, default=0, metavar="N", help="tap up to N clickable elements, screen by screen (Compose too), screenshot after each")
+    ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow)"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "env":
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
