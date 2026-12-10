@@ -277,7 +277,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 5   # bump when prepare() output changes, so cached work dirs are rebuilt
+PREP_VERSION = 6   # bump when prepare() output changes, so cached work dirs are rebuilt
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -288,17 +288,20 @@ def dex2jar_all(apk, jar, wd, t):
     23 dex files: 25k of 62k classes, 2026-12-10); the rest then came from enjarify, which translates
     `const-wide/32 #80000000` as +2147483648 instead of -2147483648 (guava Ints.saturatedCast returned MIN_VALUE, every
     Robolectric scenario died in ShadowAssetManager.<clinit>). Each dex alone converts correctly. Run them in parallel,
-    merge in load order: on a device the first dex that defines a class wins."""
+    merge in load order: on a device the first dex that defines a class wins.
+    -dsn: by default dex2jar renames '-' in member names to '_' (Kotlin's `Result.constructor-impl` became
+    `constructor_impl`); the app's own calls were renamed too, but the harness's kotlin-reflect was not ->
+    NoSuchMethodError in CacheByClassKt.<clinit>, every Koin/Room user failed (K-tune MainActivity)."""
     d2j = os.path.join(t, "dex-tools-2.4.39", "d2j-dex2jar.sh")
     with zipfile.ZipFile(apk) as z:
         dexes = sorted((n for n in z.namelist() if re.match(r"classes\d*\.dex$", n)), key=dex_index)
         if len(dexes) <= 1:
-            return sh(["sh", d2j, "-f", "-o", jar, apk])
+            return sh(["sh", d2j, "-dsn", "-f", "-o", jar, apk])
         dd = os.path.join(wd, "dex"); shutil.rmtree(dd, ignore_errors=True); os.makedirs(dd)
         for n in dexes: z.extract(n, dd)
     from concurrent.futures import ThreadPoolExecutor
     def one(n):
-        try: return sh(["sh", d2j, "-f", "-o", os.path.join(dd, n[:-4] + ".jar"), os.path.join(dd, n)])
+        try: return sh(["sh", d2j, "-dsn", "-f", "-o", os.path.join(dd, n[:-4] + ".jar"), os.path.join(dd, n)])
         except subprocess.TimeoutExpired: return 124, f"{n}: dex2jar timeout"
     with ThreadPoolExecutor(max(1, min(len(dexes), (os.cpu_count() or 1)))) as ex:
         outs = list(ex.map(one, dexes))
