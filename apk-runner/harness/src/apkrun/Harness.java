@@ -486,7 +486,22 @@ public class Harness {
 
     private void provider(JsonObject st) {
         Class<? extends ContentProvider> cls = load(component(str(st, "class")));
-        ContentProvider p = Robolectric.buildContentProvider(cls).create(str(st, "authority")).get();
+        // Use the provider's own manifest entry (exported, grantUriPermissions, authorities), as the system does.
+        // create(authority) alone gave a default ProviderInfo: FileProvider threw "Provider must grant uri permissions",
+        // Shizuku "android:exported must be true" (K-tune 2026-12-10).
+        android.content.pm.ProviderInfo info = null;
+        try {
+            info = RuntimeEnvironment.getApplication().getPackageManager().getProviderInfo(
+                new android.content.ComponentName(RuntimeEnvironment.getApplication().getPackageName(), cls.getName()), 0);
+        } catch (Throwable ignore) { }
+        ContentProvider p;
+        if (info != null) {
+            if (info.authority == null) info.authority = str(st, "authority");
+            p = Robolectric.buildContentProvider(cls).create(info).get();
+        } else {
+            p = Robolectric.buildContentProvider(cls).create(str(st, "authority")).get();
+            events.add("provider info not found in the package manager; created with a default ProviderInfo");
+        }
         events.add("provider created " + cls.getName());
         if (st.has("query")) {
             android.database.Cursor c = p.query(Uri.parse(str(st, "query")), null, null, null, null);
