@@ -1,0 +1,1 @@
+package com.example.broken; public class CrashActivity extends android.app.Activity { String s; protected void onCreate(android.os.Bundle b){ super.onCreate(b); setContentView(R.layout.main); android.util.Log.e("Broken","about to crash"); s.length(); } }

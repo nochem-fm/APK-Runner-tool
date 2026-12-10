@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""apkrun - run Android APK code for real on the host JVM (Robolectric + real android-all framework).
+
+Commands:
+  apkrun setup [--api 34 ...]            download deps from the GitHub release, build the harness
+  apkrun inspect app.apk                  package, components, permissions, native libs, sdk levels
+  apkrun smoke app.apk [--api 34]         launch Application + every component, PASS/FAIL per item
+  apkrun run app.apk scen.json [--api N]  run your own JSON scenarios
+  apkrun selftest                         prove the harness passes a good app AND fails a broken one
+  apkrun env                              FIRST COMMAND OF EVERY SESSION: checks the sandbox, picks Robolectric or emulator, prints the sentence to tell the user
+  apkrun android setup|boot|status|run|stop   SECOND WAY: real Android 11 in the Google emulator (slow, no KVM needed)
+
+Everything the tool executes is reported; nothing is claimed "tested" that did not run.
+"""
+import argparse, glob, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
+import xml.etree.ElementTree as ET
+
+ROOT = os.path.dirname(os.path.realpath(__file__))
+HOME = os.environ.get("APKRUN_HOME", os.path.join(ROOT, ".apkrun"))      # deps + cache live here
+DEPS = os.path.join(HOME, "deps")
+WORK = os.path.join(HOME, "work")
+RELEASE = os.environ.get("APKRUN_RELEASE", "https://github.com/nochem-fm/APK-Runner-tool/releases/download/deps-v1")
+ANDROID_ALL = {  # api -> file name in the release
+    9: "android-all-instrumented-9-robolectric-4913185-2-i7.jar",
+    10: "android-all-instrumented-10-robolectric-5803371-i7.jar",
+    11: "android-all-instrumented-11-robolectric-6757853-i7.jar",
+    12: "android-all-instrumented-12-robolectric-7732740-i7.jar",
+    32: "android-all-instrumented-12.1-robolectric-8229987-i7.jar",
+    13: "android-all-instrumented-13-robolectric-9030017-i7.jar",
+    14: "android-all-instrumented-14-robolectric-10818077-i7.jar",
+    15: "android-all-instrumented-15-robolectric-14663667-i7.jar",
+    16: "android-all-instrumented-16-robolectric-13921718-i7.jar",
+}
+# Robolectric 4.16.1 looks for a different build number than the release holds for Android 15 -> alias by symlink
+EXPECTED_NAME = {15: "android-all-instrumented-15-robolectric-13954326-i7.jar"}
+# Robolectric sdk level -> key above (28..36)
+SDK_TO_KEY = {28: 9, 29: 10, 30: 11, 31: 12, 32: 32, 33: 13, 34: 14, 35: 15, 36: 16}
+NOT_TESTED = [
+    "real effect of root commands (su/iptables/pm are simulated: recorded, not executed)", "real telephony/SMS radio, audio output, TTS, media playback",
+    "live GPU/animation/WebView/video frames (--screens gives static view-tree renders)", "arm64/armv7 native code (.so) - reported SKIP(native)",
+    "WebView content, accessibility service as run by the system, device admin", "Google Play Services; real network/Bluetooth/USB/Gemini calls",
+]
+
+def log(*a): print(*a, file=sys.stderr, flush=True)
+
+def sh(cmd, cwd=None, timeout=900, env=None):
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+def clean(out):  # drop JVM noise lines
+    return "\n".join(l for l in out.splitlines() if not l.startswith("Picked up "))
+
+# ------------------------------------------------------------------ setup
+def download(name, dest):
+    if os.path.exists(dest) and os.path.getsize(dest) > 0:
+        return
+    url = f"{RELEASE}/{name}"
+    log(f"download {name} ...")
+    tmp = dest + ".part"
+    with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f:
+        shutil.copyfileobj(r, f)
+    os.replace(tmp, dest)
+
+def ensure_java():
+    if shutil.which("javac") and shutil.which("java"):
+        return
+    log("javac not found; trying apt-get install openjdk-21-jdk-headless")
+    sh(["apt-get", "update"], timeout=300)
+    sh(["apt-get", "install", "-y", "openjdk-21-jdk-headless"], timeout=900)
+    if not shutil.which("javac"):
+        sys.exit("ERROR: JDK 17+ is required (javac/java not found)")
+
+def cp_libs():
+    jars = sorted(glob.glob(os.path.join(DEPS, "libs", "*.jar"))) + sorted(glob.glob(os.path.join(DEPS, "aar", "*.jar")))
+    jars.append(os.path.join(DEPS, "tools-libs", "gson-2.15.0.jar"))
+    return jars
+
+def setup(apis):
+    ensure_java()
+    os.makedirs(DEPS, exist_ok=True)
+    for z in ("libs", "tools", "tools-libs", "android-platforms"):
+        zp = os.path.join(DEPS, z + ".zip")
+        marker = os.path.join(DEPS, z, ".done")
+        if os.path.exists(marker):
+            continue
+        download(z + ".zip", zp)
+        os.makedirs(os.path.join(DEPS, z), exist_ok=True)
+        with zipfile.ZipFile(zp) as zf:
+            zf.extractall(os.path.join(DEPS, z))
+        open(marker, "w").close()
+        os.remove(zp)
+    # aar -> classes.jar
+    os.makedirs(os.path.join(DEPS, "aar"), exist_ok=True)
+    for a in glob.glob(os.path.join(DEPS, "libs", "*.aar")):
+        out = os.path.join(DEPS, "aar", os.path.basename(a)[:-4] + ".jar")
+        if not os.path.exists(out):
+            with zipfile.ZipFile(a) as zf:
+                if "classes.jar" in zf.namelist():
+                    open(out, "wb").write(zf.read("classes.jar"))
+    # aapt2 + dex-tools + jadx(optional)
+    t = os.path.join(DEPS, "tools")
+    aapt = os.path.join(t, "aapt2dir", "aapt2")
+    if not os.path.exists(aapt):
+        os.makedirs(os.path.dirname(aapt), exist_ok=True)
+        with zipfile.ZipFile(glob.glob(os.path.join(t, "aapt2-*.jar"))[0]) as zf:
+            open(aapt, "wb").write(zf.read("aapt2"))
+        os.chmod(aapt, 0o755)
+    if not os.path.isdir(os.path.join(t, "dex-tools-2.4.39")):
+        zipfile.ZipFile(os.path.join(t, "dex-tools-2.4.39.zip")).extractall(t)
+    if not os.path.isdir(os.path.join(t, "enjarify")):
+        zipfile.ZipFile(os.path.join(t, "enjarify-master.zip")).extractall(os.path.join(t, "enjarify"))
+    # android-all per api
+    os.makedirs(os.path.join(DEPS, "android-all"), exist_ok=True)
+    for api in apis:
+        key = SDK_TO_KEY.get(api)
+        if key is None:
+            sys.exit(f"unsupported API {api}; supported: {sorted(SDK_TO_KEY)}")
+        fetch_android_all(key)
+    build_harness()
+    log("setup OK ->", HOME)
+
+def fetch_android_all(key):
+    fn = ANDROID_ALL[key]
+    download(fn, os.path.join(DEPS, "android-all", fn))
+    alias = EXPECTED_NAME.get(key)
+    if alias:
+        ap = os.path.join(DEPS, "android-all", alias)
+        if not os.path.lexists(ap):
+            os.symlink(fn, ap)
+
+def build_harness():
+    src = os.path.join(ROOT, "harness", "src")
+    out = os.path.join(HOME, "harness-classes")
+    java = [os.path.join(dp, f) for dp, _, fs in os.walk(src) for f in fs if f.endswith(".java")]
+    newest = max(os.path.getmtime(j) for j in java)
+    stamp = os.path.join(out, ".built")
+    if os.path.exists(stamp) and os.path.getmtime(stamp) >= newest:
+        return
+    os.makedirs(out, exist_ok=True)
+    cp = ":".join(cp_libs() + [os.path.join(DEPS, "android-platforms", "android-34.jar")])
+    rc, o = sh(["javac", "-nowarn", "-source", "17", "-target", "17", "-cp", cp, "-d", out] + java)
+    if rc != 0:
+        sys.exit("harness compile failed:\n" + clean(o))
+    open(stamp, "w").close()
+
+def need_setup(api):
+    key = SDK_TO_KEY.get(api)
+    if key is None:
+        sys.exit(f"unsupported --api {api}; supported: {sorted(SDK_TO_KEY)}")
+    jar = os.path.join(DEPS, "android-all", ANDROID_ALL[key])
+    if os.path.exists(jar) and EXPECTED_NAME.get(key) and not os.path.lexists(os.path.join(DEPS, "android-all", EXPECTED_NAME[key])):
+        fetch_android_all(key)
+    if not (os.path.exists(os.path.join(DEPS, "libs", ".done")) and os.path.exists(jar)):
+        log(f"first run: setting up dependencies for API {api} (downloads ~0.6 GB from the GitHub release)")
+        setup([api])
+    build_harness()
+
+# ------------------------------------------------------------------ APK preparation
+def apk_hash(p):
+    h = hashlib.sha1()
+    with open(p, "rb") as f:
+        for ch in iter(lambda: f.read(1 << 20), b""):
+            h.update(ch)
+    return h.hexdigest()[:10]
+
+ANS = "{http://schemas.android.com/apk/res/android}"
+
+def parse_manifest(path):
+    root = ET.parse(path).getroot()
+    pkg = root.get("package")
+    def full(n):
+        if n is None: return None
+        if n.startswith("."): return pkg + n
+        if "." not in n: return pkg + "." + n
+        return n
+    app = root.find("application")
+    info = {"package": pkg, "application": full(app.get(ANS + "name")) if app is not None else None,
+            "permissions": [e.get(ANS + "name") for e in root.findall("uses-permission")],
+            "activities": [], "services": [], "receivers": [], "providers": [], "launcher": None}
+    def comp(e, kind):
+        filters = []
+        for f in e.findall("intent-filter"):
+            filters.append({"actions": [a.get(ANS + "name") for a in f.findall("action")],
+                            "categories": [c.get(ANS + "name") for c in f.findall("category")]})
+        exp = e.get(ANS + "exported")
+        exported = (exp == "true") if exp is not None else bool(filters)
+        c = {"name": full(e.get(ANS + "name")), "exported": exported, "filters": filters}
+        if kind == "providers":
+            c["authorities"] = (e.get(ANS + "authorities") or "").split(";")
+        return c
+    if app is not None:
+        for tag, kind in (("activity", "activities"), ("service", "services"), ("receiver", "receivers"), ("provider", "providers")):
+            for e in app.findall(tag):
+                c = comp(e, kind); info[kind].append(c)
+                if kind == "activities" and any("android.intent.category.LAUNCHER" in f["categories"] for f in c["filters"]) and not info["launcher"]:
+                    info["launcher"] = c["name"]
+    return info
+
+def prepare(apk, args):
+    """decode manifest/resources, convert dex->jar, build Robolectric config. Cached by APK hash."""
+    apk = os.path.abspath(apk)
+    if not os.path.exists(apk):
+        sys.exit(f"no such file: {apk}")
+    wd = os.path.join(WORK, f"{os.path.basename(apk)[:-4]}-{apk_hash(apk)}")
+    os.makedirs(wd, exist_ok=True)
+    meta_p = os.path.join(wd, "meta.json")
+    t = os.path.join(DEPS, "tools")
+    notes = []
+    if os.path.exists(meta_p):
+        meta = json.load(open(meta_p))
+    else:
+        t0 = time.time()
+        dec = os.path.join(wd, "decoded")
+        rc, o = sh(["java", "-jar", os.path.join(t, "apktool_3.0.3.jar"), "d", "-s", "-f", "-o", dec, apk])
+        if not os.path.exists(os.path.join(dec, "AndroidManifest.xml")):
+            sys.exit("apktool failed to decode the manifest:\n" + clean(o)[-1500:])
+        # dex -> jar
+        jar = os.path.join(wd, "app.jar")
+        rc, o = sh(["sh", os.path.join(t, "dex-tools-2.4.39", "d2j-dex2jar.sh"), "-f", "-o", jar, apk])
+        errzip = os.path.join(wd, "app-error.zip")
+        conv = "dex2jar"
+        if not os.path.exists(jar) or os.path.getsize(jar) < 100:
+            notes.append("dex2jar failed; used enjarify")
+            ej = os.path.join(t, "enjarify", os.listdir(os.path.join(t, "enjarify"))[0])
+            rc, o2 = sh([sys.executable, "-m", "enjarify.main", apk, "-f", "-o", jar], cwd=ej)
+            conv = "enjarify"
+            if not os.path.exists(jar):
+                sys.exit("both dex2jar and enjarify failed:\n" + clean(o)[-800:] + clean(o2)[-800:])
+        if os.path.exists(errzip):
+            with zipfile.ZipFile(errzip) as zf:
+                bad = [n for n in zf.namelist() if n.endswith(".class") or n.endswith(".txt")]
+            notes.append(f"dex2jar could not convert {len(bad)} entries (see app-error.zip); related scenarios may fail")
+        # arsc patch (he -> iw) on a copy
+        patched = os.path.join(wd, "res.apk")
+        sys.path.insert(0, os.path.join(ROOT, "py"))
+        import arsc_patch
+        with zipfile.ZipFile(apk) as zi:
+            has_arsc = "resources.arsc" in zi.namelist()
+            libs = sorted({n for n in zi.namelist() if n.startswith("lib/") and n.endswith(".so")})
+        if has_arsc:
+            arsc_patch.main(apk, patched)
+        else:
+            shutil.copy(apk, patched); notes.append("APK has no resources.arsc")
+        man = parse_manifest(os.path.join(dec, "AndroidManifest.xml"))
+        yml = open(os.path.join(dec, "apktool.yml"), encoding="utf-8", errors="ignore").read() if os.path.exists(os.path.join(dec, "apktool.yml")) else ""
+        mn = re.search(r"minSdkVersion:\s*'?(\d+)", yml); tg = re.search(r"targetSdkVersion:\s*'?(\d+)", yml)
+        man["min_sdk"] = int(mn.group(1)) if mn else None
+        man["target_sdk"] = int(tg.group(1)) if tg else None
+        abis = sorted({n.split("/")[1] for n in libs})
+        man["native_libs"] = {"abis": abis, "files": libs[:40], "count": len(libs)}
+        man["converter"] = conv
+        man["prepare_seconds"] = round(time.time() - t0, 1)
+        man["notes"] = notes
+        man["apk"] = apk
+        meta = man
+        json.dump(meta, open(meta_p, "w"), indent=1)
+    return wd, meta
+
+def make_cfg(wd, meta, api, locale, screens=False):
+    cfg = os.path.join(wd, f"cfg-{api}-{locale or 'default'}" + ("-gfx" if screens else ""))
+    pkgdir = os.path.join(cfg, "com", "android", "tools")
+    os.makedirs(pkgdir, exist_ok=True)
+    with open(os.path.join(pkgdir, "test_config.properties"), "w") as f:
+        f.write(f"android_merged_manifest={os.path.join(wd, 'decoded', 'AndroidManifest.xml')}\n")
+        f.write(f"android_resource_apk={os.path.join(wd, 'res.apk')}\n")
+        f.write(f"android_custom_package={meta['package']}\n")
+    with open(os.path.join(cfg, "robolectric.properties"), "w") as f:
+        f.write(f"sdk={api}\n")
+        if locale:
+            f.write(f"qualifiers={locale}\n")
+        if screens:
+            f.write("graphicsMode=NATIVE\n")
+    return cfg
+
+# ------------------------------------------------------------------ scenarios
+def short(n, pkg):
+    return n[len(pkg):] if n and n.startswith(pkg + ".") else n
+
+def smoke_scenarios(meta, only=None, screens=False):
+    pkg = meta["package"]; sc = [{"name": "app_start (Application.onCreate)", "steps": []}]
+    for a in meta["activities"]:
+        steps = [{"op": "launch", "activity": a["name"], "dump": True}] + ([{"op": "screenshot", "name": short(a["name"], pkg).strip(".")}] if screens else []) + [{"op": "rotate"}, {"op": "lifecycle_full"}]
+        flag = "exported" if a["exported"] else "internal"
+        sc.append({"name": f"activity {short(a['name'], pkg)} ({flag}{', LAUNCHER' if a['name'] == meta['launcher'] else ''})", "steps": steps})
+    for s in meta["services"]:
+        sc.append({"name": f"service {short(s['name'], pkg)}", "steps": [{"op": "start_service", "service": s["name"]}, {"op": "stop_services"}]})
+    for r in meta["receivers"]:
+        acts = []
+        for f in r["filters"]:
+            acts += f["actions"]
+        acts = list(dict.fromkeys(acts))[:6] or [None]
+        steps = []
+        for a in acts:
+            st = {"op": "deliver_receiver", "receiver": r["name"]}
+            if a: st["action"] = a
+            steps.append(st)
+        sc.append({"name": f"receiver {short(r['name'], pkg)} ({', '.join(a or 'no-action' for a in acts)})", "steps": steps})
+    for p in meta["providers"]:
+        auth = p["authorities"][0] if p.get("authorities") else pkg
+        sc.append({"name": f"provider {short(p['name'], pkg)}", "steps": [{"op": "provider", "class": p["name"], "authority": auth}]})
+    if only:
+        sc = [s for s in sc if re.search(only, s["name"])]
+    return sc
+
+# ------------------------------------------------------------------ execution
+def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=False):
+    need_setup(api)
+    cfg = make_cfg(wd, meta, api, locale, screens)
+    run_dir = os.path.join(wd, "run"); res_dir = os.path.join(run_dir, "results")
+    if os.path.isdir(res_dir):
+        for f in glob.glob(os.path.join(res_dir, "*.json")) + glob.glob(os.path.join(res_dir, "screens", "*.png")):
+            os.remove(f)
+    os.makedirs(res_dir, exist_ok=True)
+    scen_p = os.path.join(run_dir, "scenarios.json")
+    json.dump({"package": meta["package"], "scenarios": scenarios}, open(scen_p, "w"), ensure_ascii=False, indent=1)
+    key = SDK_TO_KEY[api]
+    cp = [os.path.join(HOME, "harness-classes"), cfg, os.path.join(wd, "app.jar")] + cp_libs() + [os.path.join(DEPS, "android-platforms", "android-34.jar")]
+    shell_log = os.path.join(run_dir, "shell.log")
+    env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log)
+    cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true",
+           f"-Drobolectric.dependency.dir={os.path.join(DEPS, 'android-all')}", f"-Dapkrun.scenarios={scen_p}", f"-Dapkrun.outdir={res_dir}",
+           "-cp", ":".join(cp), "org.junit.runner.JUnitCore", "apkrun.Harness"]
+    t0 = time.time()
+    try:
+        rc, out = sh(cmd, timeout=timeout, env=env)
+        timed_out = False
+    except subprocess.TimeoutExpired as e:
+        rc, out, timed_out = -9, (e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")), True
+    dur = time.time() - t0
+    open(os.path.join(run_dir, "jvm-output.txt"), "w").write(clean(out))
+    results = []
+    for i, s in enumerate(scenarios):
+        p = os.path.join(res_dir, f"result-{i}.json")
+        if os.path.exists(p):
+            results.append(json.load(open(p)))
+        else:
+            results.append({"name": s["name"], "status": "FAIL", "category": "harness",
+                            "stack": "No result written - the JVM died or timed out before this scenario finished.\n" + ("TIMEOUT after %ds\n" % timeout if timed_out else "") + clean(out)[-2500:]})
+    return results, dur, clean(out)
+
+def short_trace(lines):
+    """keep app/android frames, drop robolectric/junit/jdk plumbing (full trace stays in report.json)."""
+    noise = ("org.robolectric.", "org.junit.", "apkrun.Harness", "java.base/", "jdk.internal.", "sun.reflect.")
+    out = []
+    for l in lines:
+        if l.lstrip().startswith("at ") and any(n in l for n in noise):
+            continue
+        out.append(l)
+    return out
+
+def render(meta, results, api, locale, dur, mode):
+    P = sum(r["status"] == "PASS" for r in results); F = sum(r["status"] == "FAIL" for r in results); S = sum(r["status"] == "SKIP" for r in results); W = sum(r["status"] == "WARN" for r in results)
+    L = [f"APK: {os.path.basename(meta['apk'])}   package={meta['package']}   mode={mode}   Android API {api}   locale={locale or 'default(en)'}",
+         f"min_sdk={meta.get('min_sdk')} target_sdk={meta.get('target_sdk')}  executed on host JVM via Robolectric (real android-all framework code)", ""]
+    for r in results:
+        tag = r["status"]
+        extra = f" [{r['category']}]" if r.get("category") and r["status"] != "PASS" else ""
+        L.append(f"[{tag}] {r['name']}{extra}  ({r.get('duration_ms', 0)/1000:.1f}s)")
+        if r["status"] != "PASS":
+            if r.get("failed_step"): L.append(f"       step {r['failed_step']}")
+            st = short_trace((r.get("stack") or "").strip().splitlines())
+            for l in st[:16]: L.append("       " + l)
+            if len(st) > 16: L.append(f"       ... ({len(st)-16} more lines; full trace in report.json)")
+        if r.get("status") == "WARN":
+            L.append("       ^ probably a Robolectric limitation, not an app bug (no app code in the failing frame). Verify on a device before trusting or dismissing.")
+        if r.get("shell_commands"):
+            L.append("       simulated shell (recorded, NOT executed): " + " | ".join(r["shell_commands"][:12]))
+        for key in ("started_activities", "started_services", "toasts"):
+            if r.get(key): L.append(f"       {key}: {r[key]}")
+        for l in [x for x in r.get("logs", []) if not x.startswith(("D/", "V/")) and "WindowOnBackDispatcher" not in x][:8]:
+            L.append(f"       log {l}")
+    L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn (simulator limit, check manually), {S} skipped (native code)   total {len(results)}   wall {dur:.1f}s",
+          "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
+    nl = meta.get("native_libs", {})
+    if nl.get("count"):
+        L.append(f"NOTE: app ships {nl['count']} native .so file(s) for ABIs {nl['abis']}; native code does not run here.")
+    for n in meta.get("notes", []): L.append("NOTE: " + n)
+    return "\n".join(L), (P, F, S)
+
+def finish(args, meta, results, dur, mode, api, locale, jvm_out):
+    text, (P, F, S) = render(meta, results, api, locale, dur, mode)
+    out = os.path.abspath(args.out or os.path.join("apkrun-report", os.path.basename(meta["apk"])[:-4]))
+    os.makedirs(out, exist_ok=True)
+    open(os.path.join(out, "report.txt"), "w").write(text + "\n")
+    json.dump({"apk": meta["apk"], "package": meta["package"], "mode": mode, "api": api, "locale": locale, "summary": {"pass": P, "fail": F, "skip": S, "warn": sum(r["status"] == "WARN" for r in results)},
+               "not_tested": NOT_TESTED, "meta": meta, "results": results}, open(os.path.join(out, "report.json"), "w"), ensure_ascii=False, indent=1)
+    open(os.path.join(out, "jvm-output.txt"), "w").write(jvm_out)
+    src_s = os.path.join(WORK, f"{os.path.basename(meta['apk'])[:-4]}-{apk_hash(meta['apk'])}", "run", "results", "screens")
+    if os.path.isdir(src_s):
+        shutil.copytree(src_s, os.path.join(out, "screens"), dirs_exist_ok=True)
+        text += "\nSCREENSHOTS (real rendering, " + os.path.join(out, "screens") + "): " + ", ".join(sorted(os.listdir(src_s)))
+        open(os.path.join(out, "report.txt"), "w").write(text + "\n")
+    print(text)
+    print(f"\nreports: {out}/report.txt , report.json , jvm-output.txt")
+    return 1 if F else 0
+
+# ------------------------------------------------------------------ commands
+def cmd_inspect(a):
+    need_setup(a.api)
+    wd, meta = prepare(a.apk, a)
+    if a.json:
+        print(json.dumps(meta, indent=1, ensure_ascii=False)); return 0
+    print(f"package      {meta['package']}\napplication  {meta['application']}\nsdk          min={meta['min_sdk']} target={meta['target_sdk']}\nlauncher     {meta['launcher']}")
+    print(f"converter    {meta['converter']}   (prepare {meta['prepare_seconds']}s)")
+    print(f"permissions  {len(meta['permissions'])}: " + ", ".join(p.replace('android.permission.', '') for p in meta['permissions']))
+    for k in ("activities", "services", "receivers", "providers"):
+        print(f"{k:12} {len(meta[k])}")
+        for c in meta[k]:
+            print(f"   {'E' if c['exported'] else ' '} {c['name']}")
+    nl = meta["native_libs"]
+    print(f"native libs  {nl['count']} files, ABIs {nl['abis']}")
+    for n in meta["notes"]: print("NOTE:", n)
+    return 0
+
+def banner():
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
+        t, he, en, h = E.choose(); log("TOOL CHOICE for this sandbox:", t, "-", en)
+    except Exception: pass
+
+def cmd_smoke(a):
+    banner()
+    need_setup(a.api)
+    wd, meta = prepare(a.apk, a)
+    sc = smoke_scenarios(meta, a.only, a.screens)
+    res, dur, out = execute(wd, meta, sc, a.api, a.locale, a.timeout, a.xmx, a.out, a.screens)
+    return finish(a, meta, res, dur, "smoke", a.api, a.locale, out)
+
+def cmd_run(a):
+    need_setup(a.api)
+    wd, meta = prepare(a.apk, a)
+    spec = json.load(open(a.scenarios, encoding="utf-8"))
+    sc = spec["scenarios"] if isinstance(spec, dict) else spec
+    api = a.api; loc = a.locale
+    if isinstance(spec, dict):
+        loc = loc or spec.get("locale")
+    res, dur, out = execute(wd, meta, sc, api, loc, a.timeout, a.xmx, a.out, a.screens)
+    return finish(a, meta, res, dur, "scenarios:" + os.path.basename(a.scenarios), api, loc, out)
+
+def cmd_selftest(a):
+    sd = os.path.join(ROOT, "samples"); bad = 0
+    def one(apk, mode, expect_fail, extra=None, label=""):
+        nonlocal bad
+        class A: pass
+        x = A(); x.apk = os.path.join(sd, apk); x.api = a.api; x.locale = "he"; x.only = None; x.timeout = 900; x.xmx = "2g"
+        x.out = os.path.join("apkrun-report", "selftest-" + label)
+        wd, meta = prepare(x.apk, x)
+        sc = smoke_scenarios(meta) if extra is None else extra
+        res, dur, out = execute(wd, meta, sc, x.api, x.locale, x.timeout, x.xmx, x.out)
+        F = sum(r["status"] == "FAIL" for r in res)
+        ok = (F > 0) if expect_fail else (F == 0)
+        print(f"SELFTEST {label}: {len(res)} scenarios, {F} FAIL -> {'OK' if ok else 'WRONG'} (expected {'failures' if expect_fail else 'no failures'})")
+        for r in res:
+            if r["status"] == "FAIL": print("     failing:", r["name"], "|", (r.get("stack") or "").splitlines()[0] if r.get("stack") else "")
+        if not ok: bad += 1
+        return res
+    need_setup(a.api)
+    one("good.apk", "smoke", False, None, "good-smoke")
+    one("broken.apk", "smoke", True, None, "broken-smoke")
+    # scenario that must pass, and a deliberately wrong assertion that must fail
+    good_flow = [{"name": "flow: type name, click, expect Hebrew-aware result", "steps": [
+        {"op": "launch_main"}, {"op": "assert_text", "id": "title", "equals": "שלום"},
+        {"op": "set_text", "id": "input", "value": "נוחעם"}, {"op": "click", "id": "go"},
+        {"op": "assert_text", "id": "title", "equals": "Hi נוחעם"},
+        {"op": "assert_activity_started", "activity": ".SecondActivity"}, {"op": "assert_toast", "contains": "started"},
+        {"op": "assert_log", "contains": "clicked with נוחעם"}]}]
+    one("good.apk", "run", False, good_flow, "good-flow")
+    wrong = [{"name": "WRONG expectation (must FAIL)", "steps": [{"op": "launch_main"}, {"op": "assert_text", "id": "title", "equals": "this text is not there"}]}]
+    one("good.apk", "run", True, wrong, "good-wrong-assert")
+    print("SELFTEST RESULT:", "ALL OK" if bad == 0 else f"{bad} PROBLEM(S)")
+    return 1 if bad else 0
+
+def main():
+    ap = argparse.ArgumentParser(prog="apkrun", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    def common(p, scen=False):
+        p.add_argument("apk")
+        if scen: p.add_argument("scenarios")
+        p.add_argument("--api", type=int, default=34); p.add_argument("--locale", default=None, help="e.g. he (Hebrew, RTL)")
+        p.add_argument("--screens", action="store_true", help="real rendering: save PNG screenshots (slower)"); p.add_argument("--timeout", type=int, default=900); p.add_argument("--xmx", default="2g"); p.add_argument("--out", default=None)
+    s = sp.add_parser("setup"); s.add_argument("--api", type=int, nargs="*", default=[34])
+    i = sp.add_parser("inspect"); i.add_argument("apk"); i.add_argument("--api", type=int, default=34); i.add_argument("--json", action="store_true")
+    m = sp.add_parser("smoke"); common(m); m.add_argument("--only", default=None, help="regex filter on scenario names")
+    r = sp.add_parser("run"); common(r, True)
+    t = sp.add_parser("selftest"); t.add_argument("--api", type=int, default=34)
+    ev = sp.add_parser("env", help="check sandbox strength and choose the tool"); ev.add_argument("--json", action="store_true")
+    an = sp.add_parser("android", help="real Android emulator backend"); asp = an.add_subparsers(dest="acmd", required=True)
+    asp.add_parser("setup"); asp.add_parser("status"); asp.add_parser("stop")
+    ab = asp.add_parser("boot"); ab.add_argument("--wait", type=int, default=240, help="seconds to wait per call (tool calls die at 300s; call again until BOOTED)"); ab.add_argument("--fresh", action="store_true", help="wipe /data first")
+    ar = asp.add_parser("run"); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=20)
+    ar.add_argument("--tap", action="append", help="x,y tap after launch (repeatable)"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
+    a = ap.parse_args()
+    if a.cmd == "env":
+        sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
+        return E.env(a)
+    if a.cmd == "android":
+        sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
+        return {"setup": E.setup, "boot": E.boot, "status": E.status, "run": E.run, "stop": E.stop}[a.acmd](a)
+    if a.cmd == "setup": setup(a.api); return 0
+    return {"inspect": cmd_inspect, "smoke": cmd_smoke, "run": cmd_run, "selftest": cmd_selftest}[a.cmd](a)
+
+if __name__ == "__main__":
+    sys.exit(main())

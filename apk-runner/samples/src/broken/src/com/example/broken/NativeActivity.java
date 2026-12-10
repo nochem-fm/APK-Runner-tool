@@ -1,0 +1,1 @@
+package com.example.broken; public class NativeActivity extends android.app.Activity { static { System.loadLibrary("doesnotexist"); } protected void onCreate(android.os.Bundle b){ super.onCreate(b);} }

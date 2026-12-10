@@ -1,0 +1,645 @@
+package apkrun;
+
+import android.app.Activity;
+import android.app.Application;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.ContentProvider;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ResolveInfo;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.ParameterizedRobolectricTestRunner;
+import org.robolectric.Robolectric;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.android.controller.ServiceController;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLog;
+import org.robolectric.shadows.ShadowToast;
+
+import java.io.File;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Generic scenario runner. One Robolectric sandbox (fresh Application) per scenario.
+ * Inputs (system properties):
+ *   apkrun.scenarios  path to scenarios JSON: {"package":"..","scenarios":[{"name":..,"steps":[{"op":..}]}]}
+ *   apkrun.outdir     directory where one result-N.json per scenario is written
+ * Never throws out of a scenario: every outcome is written to the result file.
+ */
+@RunWith(ParameterizedRobolectricTestRunner.class)
+@Config
+public class Harness {
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
+
+    @ParameterizedRobolectricTestRunner.Parameters(name = "{0}")
+    public static Collection<Object[]> data() throws Exception {
+        String path = System.getProperty("apkrun.scenarios");
+        JsonObject root = JsonParser.parseString(new String(Files.readAllBytes(new File(path).toPath()), StandardCharsets.UTF_8)).getAsJsonObject();
+        List<Object[]> out = new ArrayList<>();
+        int i = 0;
+        for (JsonElement e : root.getAsJsonArray("scenarios")) {
+            JsonObject sc = e.getAsJsonObject();
+            out.add(new Object[]{sc.get("name").getAsString(), i++, root.get("package").getAsString(), sc.toString()});
+        }
+        return out;
+    }
+
+    private final String name;
+    private final int index;
+    private final String pkg;
+    private final JsonObject scenario;
+
+    public Harness(String name, int index, String pkg, String json) {
+        this.name = name;
+        this.index = index;
+        this.pkg = pkg;
+        this.scenario = JsonParser.parseString(json).getAsJsonObject();
+    }
+
+    // ---- per-scenario state ----
+    private final List<String> events = new ArrayList<>();
+    private final List<String> startedActivities = new ArrayList<>();
+    private final List<String> startedServices = new ArrayList<>();
+    private final List<String> broadcasts = new ArrayList<>();
+    private final List<String> toasts = new ArrayList<>();
+    private final List<String> screenshots = new ArrayList<>();
+    private final Map<String, Object> extra = new LinkedHashMap<>();
+    private ActivityController<? extends Activity> ctl;
+    private Activity activity;
+    private final List<ServiceController<? extends Service>> services = new ArrayList<>();
+
+    @Test
+    public void run() throws Throwable {
+        long t0 = System.currentTimeMillis();
+        String shellLogPath = System.getProperty("apkrun.shelllog");
+        if (shellLogPath != null) { try { Files.write(new File(shellLogPath).toPath(), new byte[0]); } catch (Throwable ignore) { } }
+        String status = "PASS";
+        String category = null;
+        String stack = null;
+        String failedStep = null;
+        int stepNo = 0;
+        try {
+            Application app = RuntimeEnvironment.getApplication();
+            events.add("Application ready: " + app.getClass().getName());
+            JsonArray steps = scenario.has("steps") ? scenario.getAsJsonArray("steps") : new JsonArray();
+            for (JsonElement se : steps) {
+                JsonObject st = se.getAsJsonObject();
+                stepNo++;
+                failedStep = stepNo + ": " + st;
+                step(st);
+                collect();
+            }
+            failedStep = null;
+        } catch (Throwable t) {
+            Throwable root = rootCause(t);
+            category = classify(t);
+            if ("exception".equals(category) && simulatorLimit(t)) category = "simulator-limit";
+            status = "native".equals(category) ? "SKIP" : "simulator-limit".equals(category) ? "WARN" : "FAIL";
+            stack = trace(t);
+            events.add("ERROR " + t.getClass().getName() + ": " + t.getMessage());
+            if (root != t) events.add("ROOT CAUSE " + root.getClass().getName() + ": " + root.getMessage());
+        }
+        try { collect(); } catch (Throwable ignore) { }
+
+        JsonObject res = new JsonObject();
+        res.addProperty("name", name);
+        res.addProperty("status", status);
+        if (category != null) res.addProperty("category", category);
+        if (failedStep != null) res.addProperty("failed_step", failedStep);
+        res.addProperty("duration_ms", System.currentTimeMillis() - t0);
+        res.add("events", GSON.toJsonTree(events));
+        res.add("started_activities", GSON.toJsonTree(startedActivities));
+        res.add("started_services", GSON.toJsonTree(startedServices));
+        res.add("broadcasts", GSON.toJsonTree(broadcasts));
+        res.add("toasts", GSON.toJsonTree(toasts));
+        if (!screenshots.isEmpty()) res.add("screenshots", GSON.toJsonTree(screenshots));
+        List<String> logs = new ArrayList<>();
+        try {
+            for (ShadowLog.LogItem l : ShadowLog.getLogs()) {
+                if ("LifecycleMonitor".equals(l.tag)) continue;
+                logs.add(level(l.type) + "/" + l.tag + ": " + l.msg + (l.throwable != null ? "  [" + l.throwable + "]" : ""));
+            }
+        } catch (Throwable ignore) { }
+        res.add("logs", GSON.toJsonTree(logs));
+        if (shellLogPath != null) {
+            try {
+                List<String> cmds = Files.readAllLines(new File(shellLogPath).toPath(), StandardCharsets.UTF_8);
+                if (!cmds.isEmpty()) res.add("shell_commands", GSON.toJsonTree(cmds));
+            } catch (Throwable ignore) { }
+        }
+        if (!extra.isEmpty()) res.add("extra", GSON.toJsonTree(extra));
+        if (stack != null) res.addProperty("stack", stack);
+        File dir = new File(System.getProperty("apkrun.outdir"));
+        dir.mkdirs();
+        Files.write(new File(dir, "result-" + index + ".json").toPath(), GSON.toJson(res).getBytes(StandardCharsets.UTF_8));
+    }
+
+    // ---------------------------------------------------------------- steps
+    private void step(JsonObject st) throws Throwable {
+        String op = str(st, "op");
+        Application app = RuntimeEnvironment.getApplication();
+        switch (op) {
+            case "launch": launch(st, false); break;
+            case "launch_main": launch(st, true); break;
+            case "lifecycle_full": lifecycleFull(); break;
+            case "pause": need().pause(); break;
+            case "resume": need().resume(); break;
+            case "stop": need().stop(); break;
+            case "destroy": need().destroy(); break;
+            case "recreate": ctl = cast(need().recreate()); activity = ctl.get(); break;
+            case "rotate": {
+                org.robolectric.RuntimeEnvironment.setQualifiers("+land");
+                need().configurationChange();
+                events.add("rotated to landscape");
+                break;
+            }
+            case "set_qualifiers": {
+                org.robolectric.RuntimeEnvironment.setQualifiers(str(st, "value"));
+                if (ctl != null) ctl.configurationChange();
+                events.add("qualifiers -> " + RuntimeEnvironment.getQualifiers());
+                break;
+            }
+            case "back": activity().onBackPressed(); idle(); break;
+            case "idle": idle(); break;
+            case "click": {
+                View v = find(st);
+                if (!v.performClick()) events.add("click: view has no click handler: " + describe(v));
+                idle();
+                events.add("clicked " + describe(v));
+                break;
+            }
+            case "set_text": {
+                View v = find(st);
+                if (!(v instanceof TextView)) throw new AssertionError("set_text: not a TextView: " + describe(v));
+                ((TextView) v).setText(str(st, "value"));
+                events.add("set text on " + describe(v));
+                break;
+            }
+            case "assert_text": assertText(st); break;
+            case "assert_exists": find(st); break;
+            case "assert_activity_started": {
+                String want = component(str(st, "activity"));
+                collect();
+                boolean ok = false;
+                String shortForm = want.startsWith(pkg + ".") ? "/." + want.substring(pkg.length() + 1) : want;
+                for (String s : startedActivities) if (s.contains(want) || s.contains(shortForm)) ok = true;
+                if (!ok) throw new AssertionError("activity not started: " + want + "; started=" + startedActivities);
+                break;
+            }
+            case "assert_toast": {
+                collect();
+                String c = str(st, "contains");
+                boolean ok = false;
+                for (String s : toasts) if (s.contains(c)) ok = true;
+                if (!ok) throw new AssertionError("no toast containing '" + c + "'; toasts=" + toasts);
+                break;
+            }
+            case "assert_log": {
+                String c = str(st, "contains");
+                boolean ok = false;
+                for (ShadowLog.LogItem l : ShadowLog.getLogs()) if (l.msg != null && l.msg.contains(c)) ok = true;
+                if (!ok) throw new AssertionError("no log line containing '" + c + "'");
+                break;
+            }
+            case "start_service": startService(st); break;
+            case "stop_services": for (ServiceController<? extends Service> s : services) s.destroy(); services.clear(); break;
+            case "broadcast": broadcast(st); break;
+            case "deliver_receiver": deliverReceiver(st); break;
+            case "grant": Shadows.shadowOf(app).grantPermissions(str(st, "permission")); break;
+            case "provider": provider(st); break;
+            case "call": call(st); break;
+            case "dump": extra.put("view_tree_" + extra.size(), dumpTree()); break;
+            case "sim_telephony": simTelephony(st); break;
+            case "sim_network": simNetwork(st); break;
+            case "sim_boot": {
+                Intent bi = new Intent(Intent.ACTION_BOOT_COMPLETED).setPackage(pkg);
+                RuntimeEnvironment.getApplication().sendBroadcast(bi); idle(); events.add("BOOT_COMPLETED broadcast"); break;
+            }
+            case "assert_shell": {
+                String c = str(st, "contains"); String lp = System.getProperty("apkrun.shelllog");
+                String all = lp == null ? "" : new String(Files.readAllBytes(new File(lp).toPath()), StandardCharsets.UTF_8);
+                if (!all.contains(c)) throw new AssertionError("no simulated shell command containing '" + c + "'; recorded=\n" + all);
+                break;
+            }
+            case "screenshot": screenshot(st); break;
+            case "fail": throw new AssertionError(st.has("message") ? str(st, "message") : "explicit fail step");
+            default: throw new IllegalArgumentException("unknown op: " + op);
+        }
+        if (st.has("dump") && st.get("dump").getAsBoolean()) extra.put("view_tree_after_" + op + "_" + extra.size(), dumpTree());
+    }
+
+    private void launch(JsonObject st, boolean main) throws Throwable {
+        Intent in;
+        Class<? extends Activity> cls;
+        if (main) {
+            Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg);
+            List<ResolveInfo> r = RuntimeEnvironment.getApplication().getPackageManager().queryIntentActivities(q, 0);
+            if (r.isEmpty()) throw new IllegalStateException("no launcher activity declared for " + pkg);
+            cls = load(r.get(0).activityInfo.name);
+            in = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        } else {
+            cls = load(component(str(st, "activity")));
+            in = new Intent();
+        }
+        in.setClassName(RuntimeEnvironment.getApplication(), cls.getName());
+        applyExtras(in, st);
+        if (st.has("action")) in.setAction(str(st, "action"));
+        ctl = Robolectric.buildActivity(cls, in);
+        activity = ctl.get();
+        events.add("launching " + cls.getName());
+        ctl.create();
+        ctl.start();
+        ctl.postCreate(null);
+        ctl.resume();
+        ctl.visible();
+        idle();
+        events.add("resumed " + cls.getName());
+    }
+
+    private void lifecycleFull() {
+        ActivityController<? extends Activity> c = need();
+        c.pause(); c.stop(); idle();
+        events.add("paused+stopped");
+        c.restart(); c.start(); c.resume(); idle();
+        events.add("restarted+resumed");
+        c.pause(); c.stop(); c.destroy(); idle();
+        events.add("destroyed");
+        ctl = null; activity = null;
+    }
+
+    private void startService(JsonObject st) {
+        Class<? extends Service> cls = load(component(str(st, "service")));
+        Intent in = new Intent(RuntimeEnvironment.getApplication(), cls);
+        if (st.has("action")) in.setAction(str(st, "action"));
+        applyExtras(in, st);
+        ServiceController<? extends Service> sc = Robolectric.buildService(cls, in);
+        sc.create();
+        sc.startCommand(0, 1);
+        idle();
+        services.add(sc);
+        events.add("service started " + cls.getName());
+    }
+
+    private void broadcast(JsonObject st) {
+        Intent in = new Intent(str(st, "action"));
+        if (st.has("package")) in.setPackage(str(st, "package"));
+        applyExtras(in, st);
+        RuntimeEnvironment.getApplication().sendBroadcast(in);
+        idle();
+        events.add("broadcast sent " + in.getAction());
+    }
+
+    /** Instantiate the receiver class directly and call onReceive (robust, no routing). */
+    private void deliverReceiver(JsonObject st) throws Throwable {
+        Class<? extends BroadcastReceiver> cls = load(component(str(st, "receiver")));
+        Intent in = new Intent(st.has("action") ? str(st, "action") : null);
+        applyExtras(in, st);
+        BroadcastReceiver r = cls.getDeclaredConstructor().newInstance();
+        r.onReceive(RuntimeEnvironment.getApplication(), in);
+        idle();
+        events.add("receiver " + cls.getName() + " handled " + in.getAction());
+    }
+
+    /** telephony: operator, number, sim_state (int), call_state (0 idle,1 ringing,2 offhook) + incoming_number. Also broadcasts PHONE_STATE. */
+    private void simTelephony(JsonObject st) {
+        android.telephony.TelephonyManager tm = (android.telephony.TelephonyManager) RuntimeEnvironment.getApplication().getSystemService(Context.TELEPHONY_SERVICE);
+        org.robolectric.shadows.ShadowTelephonyManager sh = Shadows.shadowOf(tm);
+        if (st.has("operator")) sh.setNetworkOperatorName(str(st, "operator"));
+        if (st.has("number")) sh.setLine1Number(str(st, "number"));
+        if (st.has("country")) sh.setNetworkCountryIso(str(st, "country"));
+        if (st.has("sim_state")) sh.setSimState(st.get("sim_state").getAsInt());
+        if (st.has("call_state")) {
+            int cs = st.get("call_state").getAsInt(); String num = str(st, "incoming_number", "");
+            sh.setCallState(cs, num);
+            Intent i = new Intent(TelephonyManager_ACTION_PHONE_STATE_CHANGED);
+            i.putExtra("state", cs == 1 ? "RINGING" : cs == 2 ? "OFFHOOK" : "IDLE");
+            if (cs == 1) i.putExtra("incoming_number", num);
+            RuntimeEnvironment.getApplication().sendBroadcast(i);
+        }
+        idle();
+        events.add("telephony simulated: " + st);
+    }
+    private static final String TelephonyManager_ACTION_PHONE_STATE_CHANGED = "android.intent.action.PHONE_STATE";
+
+    /** network: connected (bool), wifi (bool). */
+    private void simNetwork(JsonObject st) {
+        android.net.ConnectivityManager cm = (android.net.ConnectivityManager) RuntimeEnvironment.getApplication().getSystemService(Context.CONNECTIVITY_SERVICE);
+        boolean connected = !st.has("connected") || st.get("connected").getAsBoolean();
+        boolean wifi = !st.has("wifi") || st.get("wifi").getAsBoolean();
+        org.robolectric.shadows.ShadowConnectivityManager sh = Shadows.shadowOf(cm);
+        android.net.NetworkInfo ni = org.robolectric.shadow.api.Shadow.newInstanceOf(android.net.NetworkInfo.class);
+        ni = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+                connected ? android.net.NetworkInfo.DetailedState.CONNECTED : android.net.NetworkInfo.DetailedState.DISCONNECTED,
+                wifi ? android.net.ConnectivityManager.TYPE_WIFI : android.net.ConnectivityManager.TYPE_MOBILE, 0, true, connected);
+        sh.setActiveNetworkInfo(ni);
+        events.add("network simulated: connected=" + connected + " wifi=" + wifi + " (no real traffic)");
+    }
+
+    /** Real rendering via Robolectric native graphics (needs --screens). Draws the activity decor view into a PNG. */
+    private void screenshot(JsonObject st) throws Throwable {
+        if (!"true".equals(System.getProperty("apkrun.screens"))) { events.add("screenshot skipped (run with --screens)"); return; }
+        View v = activity().getWindow().getDecorView();
+        int w = st.has("width") ? st.get("width").getAsInt() : 720, h = st.has("height") ? st.get("height").getAsInt() : 1280;
+        v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+        v.layout(0, 0, w, h);
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+        c.drawColor(android.graphics.Color.WHITE);
+        v.draw(c);
+        File dir = new File(System.getProperty("apkrun.outdir"), "screens");
+        dir.mkdirs();
+        String nm = str(st, "name", "shot" + screenshots.size()).replaceAll("[^A-Za-z0-9_.-]", "_");
+        File f = new File(dir, index + "-" + nm + ".png");
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, o); }
+        screenshots.add(f.getName());
+        events.add("screenshot saved " + f.getName());
+    }
+
+    private void provider(JsonObject st) {
+        Class<? extends ContentProvider> cls = load(component(str(st, "class")));
+        ContentProvider p = Robolectric.buildContentProvider(cls).create(str(st, "authority")).get();
+        events.add("provider created " + cls.getName());
+        if (st.has("query")) {
+            android.database.Cursor c = p.query(Uri.parse(str(st, "query")), null, null, null, null);
+            events.add("query -> " + (c == null ? "null" : c.getCount() + " rows"));
+            if (c != null) c.close();
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void call(JsonObject st) throws Throwable {
+        Class<?> cls = Class.forName(str(st, "class"));
+        String m = str(st, "method");
+        JsonArray args = st.has("args") ? st.getAsJsonArray("args") : new JsonArray();
+        java.lang.reflect.Method pick = null;
+        for (java.lang.reflect.Method mm : cls.getDeclaredMethods())
+            if (mm.getName().equals(m) && mm.getParameterTypes().length == args.size()) { pick = mm; break; }
+        if (pick == null) throw new NoSuchMethodException(cls.getName() + "." + m + "/" + args.size());
+        pick.setAccessible(true);
+        Class<?>[] pt = pick.getParameterTypes();
+        Object[] av = new Object[pt.length];
+        for (int i = 0; i < pt.length; i++) av[i] = convert(args.get(i), pt[i]);
+        Object target = null;
+        if (!java.lang.reflect.Modifier.isStatic(pick.getModifiers())) {
+            if ("activity".equals(str(st, "target", "")) ) target = activity();
+            else if ("application".equals(str(st, "target", "application"))) target = RuntimeEnvironment.getApplication();
+        }
+        Object ret = pick.invoke(target, av);
+        events.add("called " + cls.getSimpleName() + "." + m + " -> " + ret);
+        extra.put("call_" + m, String.valueOf(ret));
+        if (st.has("expect") && !String.valueOf(ret).equals(str(st, "expect")))
+            throw new AssertionError("call " + m + " returned '" + ret + "', expected '" + str(st, "expect") + "'");
+    }
+
+    private Object convert(JsonElement e, Class<?> t) {
+        if (t == int.class || t == Integer.class) return e.getAsInt();
+        if (t == long.class || t == Long.class) return e.getAsLong();
+        if (t == boolean.class || t == Boolean.class) return e.getAsBoolean();
+        if (t == double.class || t == Double.class) return e.getAsDouble();
+        if (t == float.class || t == Float.class) return e.getAsFloat();
+        if (t == String.class) return e.getAsString();
+        if (Context.class.isAssignableFrom(t)) return RuntimeEnvironment.getApplication();
+        throw new IllegalArgumentException("unsupported arg type " + t);
+    }
+
+    // ---------------------------------------------------------------- helpers
+    private void assertText(JsonObject st) {
+        String actual;
+        if (st.has("id") || st.has("text") || st.has("desc")) {
+            View v = find(st);
+            actual = v instanceof TextView ? String.valueOf(((TextView) v).getText()) : String.valueOf(v.getContentDescription());
+        } else {
+            actual = allText(root());
+        }
+        if (st.has("equals") && !actual.equals(str(st, "equals")))
+            throw new AssertionError("text is '" + actual + "', expected equals '" + str(st, "equals") + "'");
+        if (st.has("contains") && !actual.contains(str(st, "contains")))
+            throw new AssertionError("text '" + actual + "' does not contain '" + str(st, "contains") + "'");
+        if (st.has("regex") && !actual.matches(str(st, "regex")))
+            throw new AssertionError("text '" + actual + "' does not match /" + str(st, "regex") + "/");
+    }
+
+    private View root() { return activity().getWindow().getDecorView(); }
+
+    private View find(JsonObject st) {
+        View root = root();
+        View found = null;
+        if (st.has("id")) {
+            int id = idOf(str(st, "id"));
+            found = root.findViewById(id);
+        } else {
+            found = search(root, st);
+        }
+        if (found == null) throw new AssertionError("view not found: " + st + "\n" + dumpTree());
+        return found;
+    }
+
+    private View search(View v, JsonObject st) {
+        boolean ok = true;
+        if (st.has("text")) ok = v instanceof TextView && String.valueOf(((TextView) v).getText()).contains(str(st, "text"));
+        else if (st.has("desc")) ok = v.getContentDescription() != null && v.getContentDescription().toString().contains(str(st, "desc"));
+        if (ok && (st.has("text") || st.has("desc"))) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = search(g.getChildAt(i), st);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    private int idOf(String s) {
+        if (s.startsWith("0x")) return (int) Long.parseLong(s.substring(2), 16);
+        String n = s.replace("@+id/", "").replace("@id/", "");
+        int id = RuntimeEnvironment.getApplication().getResources().getIdentifier(n, "id", pkg);
+        if (id == 0) throw new AssertionError("no such id: " + s);
+        return id;
+    }
+
+    private String describe(View v) {
+        String idn = "";
+        try { if (v.getId() != View.NO_ID) idn = "#" + v.getResources().getResourceEntryName(v.getId()); } catch (Throwable ignore) { idn = "#" + v.getId(); }
+        String t = v instanceof TextView ? " \"" + ((TextView) v).getText() + "\"" : "";
+        return v.getClass().getSimpleName() + idn + t;
+    }
+
+    private String dumpTree() {
+        if (activity == null) return "(no activity)";
+        StringBuilder sb = new StringBuilder();
+        dump(root(), 0, sb);
+        return sb.toString();
+    }
+
+    private void dump(View v, int depth, StringBuilder sb) {
+        for (int i = 0; i < depth; i++) sb.append("  ");
+        sb.append(describe(v));
+        if (v.getVisibility() != View.VISIBLE) sb.append(" [").append(v.getVisibility() == View.GONE ? "GONE" : "INVISIBLE").append("]");
+        if (v.isClickable()) sb.append(" [clickable]");
+        if (!v.isEnabled()) sb.append(" [disabled]");
+        if (v.getContentDescription() != null) sb.append(" desc=\"").append(v.getContentDescription()).append("\"");
+        sb.append('\n');
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) dump(g.getChildAt(i), depth + 1, sb);
+        }
+    }
+
+    private String allText(View v) {
+        StringBuilder sb = new StringBuilder();
+        if (v instanceof TextView) sb.append(((TextView) v).getText()).append('\n');
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) sb.append(allText(g.getChildAt(i)));
+        }
+        return sb.toString();
+    }
+
+    private void collect() {
+        Application app = RuntimeEnvironment.getApplication();
+        org.robolectric.shadows.ShadowApplication sa = Shadows.shadowOf(app);
+        Intent i;
+        while ((i = sa.getNextStartedActivity()) != null) startedActivities.add(String.valueOf(i));
+        while ((i = sa.getNextStartedService()) != null) startedServices.add(String.valueOf(i));
+        for (Intent b : sa.getBroadcastIntents()) {
+            String s = String.valueOf(b);
+            if (!broadcasts.contains(s)) broadcasts.add(s);
+        }
+        int n = ShadowToast.shownToastCount();
+        if (n > 0) {
+            String t = ShadowToast.getTextOfLatestToast();
+            if (t != null && !toasts.contains(t)) toasts.add(t);
+        }
+    }
+
+    private void idle() {
+        try { Shadows.shadowOf(Looper.getMainLooper()).idle(); } catch (Throwable ignore) { }
+    }
+
+    private ActivityController<? extends Activity> need() {
+        if (ctl == null) throw new IllegalStateException("no activity launched yet (use launch / launch_main first)");
+        return ctl;
+    }
+
+    private Activity activity() {
+        if (activity == null) throw new IllegalStateException("no activity launched yet (use launch / launch_main first)");
+        return activity;
+    }
+
+    @SuppressWarnings("unchecked")
+    private ActivityController<? extends Activity> cast(Object o) { return (ActivityController<? extends Activity>) o; }
+
+    @SuppressWarnings("unchecked")
+    private <T> Class<T> load(String n) {
+        try { return (Class<T>) Class.forName(n); }
+        catch (ClassNotFoundException e) { throw new IllegalStateException("class not found in app code: " + n, e); }
+    }
+
+    private String component(String n) { return n.startsWith(".") ? pkg + n : n; }
+
+    private void applyExtras(Intent in, JsonObject st) {
+        if (!st.has("extras")) return;
+        Bundle b = new Bundle();
+        for (Map.Entry<String, JsonElement> e : st.getAsJsonObject("extras").entrySet()) {
+            JsonElement v = e.getValue();
+            if (v.isJsonPrimitive()) {
+                if (v.getAsJsonPrimitive().isBoolean()) b.putBoolean(e.getKey(), v.getAsBoolean());
+                else if (v.getAsJsonPrimitive().isNumber()) {
+                    double d = v.getAsDouble();
+                    if (d == Math.rint(d)) b.putInt(e.getKey(), (int) d); else b.putDouble(e.getKey(), d);
+                } else b.putString(e.getKey(), v.getAsString());
+            }
+        }
+        in.putExtras(b);
+    }
+
+    private static String str(JsonObject o, String k) {
+        if (!o.has(k)) throw new IllegalArgumentException("step is missing '" + k + "': " + o);
+        return o.get(k).getAsString();
+    }
+
+    private static String str(JsonObject o, String k, String def) { return o.has(k) ? o.get(k).getAsString() : def; }
+
+    private static String level(int t) {
+        switch (t) { case 2: return "V"; case 3: return "D"; case 4: return "I"; case 5: return "W"; case 6: return "E"; case 7: return "A"; default: return "?"; }
+    }
+
+    private static Throwable rootCause(Throwable t) {
+        Throwable r = t; int guard = 0;
+        while (r.getCause() != null && r.getCause() != r && guard++ < 30) r = r.getCause();
+        return r;
+    }
+
+    /** native = depends on a .so / JNI that cannot run on the host JVM. */
+    private static String classify(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            if (c instanceof UnsatisfiedLinkError) return "native";
+            String m = String.valueOf(c.getMessage());
+            if (c instanceof AssertionError) return "assertion";
+            if (c instanceof ClassNotFoundException || c instanceof NoClassDefFoundError) { if (m.contains("android/") || m.contains("androidx/")) continue; }
+        }
+        for (Throwable c = t; c != null; c = c.getCause()) if (c instanceof AssertionError) return "assertion";
+        return "exception";
+    }
+
+    /** Failure that is probably Robolectric's fault, not the app's: no app frame on the stack, or a shadow/android-internal crash. */
+    private boolean simulatorLimit(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            StackTraceElement[] st = c.getStackTrace();
+            boolean app = false;
+            for (StackTraceElement e : st) if (e.getClassName().startsWith(pkg)) { app = true; break; }
+            String top = st.length > 0 ? st[0].getClassName() : "";
+            boolean shadow = false;
+            for (StackTraceElement e : st) if (e.getClassName().startsWith("org.robolectric.shadows.Shadow") || e.getClassName().startsWith("org.robolectric.shadow.api")) { shadow = true; break; }
+            if (c.getCause() == null || c.getCause() == c) {
+                if (!app && (top.startsWith("android.") || top.startsWith("org.robolectric.") || top.startsWith("com.android.") || top.startsWith("java."))
+                        && !(c instanceof IllegalStateException && String.valueOf(c.getMessage()).contains("class not found in app code"))) return true;
+                if (shadow && (c instanceof ClassCastException || c instanceof ArrayIndexOutOfBoundsException || c instanceof UnsupportedOperationException)) return true;
+                if (c instanceof ArrayIndexOutOfBoundsException && top.startsWith("android.os.Environment")) return true;
+            }
+        }
+        return false;
+    }
+
+    private static String trace(Throwable t) {
+        StringWriter sw = new StringWriter();
+        t.printStackTrace(new PrintWriter(sw));
+        String s = sw.toString();
+        String[] lines = s.split("\n");
+        StringBuilder sb = new StringBuilder();
+        int kept = 0;
+        for (String l : lines) {
+            boolean noise = l.contains("org.robolectric.") || l.contains("org.junit.") || l.contains("java.base/jdk.internal.reflect") || l.contains("java.lang.reflect.Method.invoke") || l.contains("sun.reflect.");
+            if (noise && !l.startsWith("Caused by") && kept > 6) continue;
+            sb.append(l).append('\n');
+            if (++kept > 80) { sb.append("  ... truncated\n"); break; }
+        }
+        return sb.toString();
+    }
+}

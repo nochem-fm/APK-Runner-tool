@@ -1,0 +1,1 @@
+package com.example.broken; public class BadReceiver extends android.content.BroadcastReceiver { public void onReceive(android.content.Context c, android.content.Intent i){ throw new IllegalStateException("receiver exploded on "+i.getAction()); } }

@@ -1,0 +1,123 @@
+> **Claude: read START_HERE.md first. First command: `python3 apkrun env`.**
+
+# apkrun - run Android APK code for real inside Claude's sandbox
+
+Runs an APK's Java/Kotlin code on the host JVM with **Robolectric 4.16.1 and the real Android framework
+(android-all-instrumented, API 28-36)**. The app's own `AndroidManifest.xml` and `resources.arsc` are used, so
+layouts, strings (including `values-he`), Application class, Activities, Services, Receivers and Providers behave as
+they would at runtime. No emulator, no KVM, no root, no phone.
+
+## One-line install and use (Linux, JDK 17+, python3)
+
+```sh
+git clone https://github.com/nochem-fm/APK-Runner-tool && cd APK-Runner-tool && python3 apkrun setup   # ~0.6 GB from release deps-v1
+python3 apkrun smoke  app.apk --api 34 --locale he     # launch Application + every component, PASS/FAIL each
+python3 apkrun inspect app.apk                          # package, components, permissions, native libs, sdk
+python3 apkrun run    app.apk scenarios/example.json    # your own scenarios
+python3 apkrun selftest                                 # proves it passes a good app and FAILS a broken one
+```
+
+If this folder lives outside the repo, set `APKRUN_HOME` to where deps should go (default: `./.apkrun`).
+`setup` is also run automatically the first time a command needs it. Exit code is 1 when any scenario FAILs.
+
+## What you get
+`apkrun-report/<apk>/report.txt` (read this first), `report.json` (full data, full stack traces), `jvm-output.txt`.
+Per scenario: PASS / FAIL / SKIP(native), failed step, stack trace, started activities/services, toasts, broadcasts,
+app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the report alone.
+
+## Scenario format (JSON)
+`{"locale":"he","scenarios":[{"name":"..","steps":[{"op":"..", ...}]}]}`  - a fresh app instance per scenario.
+
+| op | fields |
+|---|---|
+| launch_main / launch | `activity` (".Name" or full), `extras`, `action` |
+| click / set_text / assert_exists | view by `id` (resource name or 0xHEX), `text` (contains) or `desc`; set_text also `value` |
+| assert_text | optional view selector + `equals` / `contains` / `regex` (no selector = all text on screen) |
+| assert_activity_started / assert_toast / assert_log | `activity` / `contains` / `contains` |
+| start_service, stop_services | `service`, `action`, `extras` |
+| broadcast | `action`, `package`, `extras` (real routing via sendBroadcast) |
+| deliver_receiver | `receiver`, `action`, `extras` (calls onReceive directly) |
+| provider | `class`, `authority`, optional `query` (uri) |
+| call | `class`, `method`, `args`, optional `expect`, `target` ("application"/"activity") |
+| sim_telephony, sim_network, sim_boot, assert_shell | see the Simulated device features table |
+| rotate, back, pause, resume, stop, destroy, recreate, lifecycle_full, idle, set_qualifiers (`value`) | |
+| grant | `permission` |
+| dump | prints the view tree; any step may also have `"dump": true` |
+| fail | `message` (forces a failure) |
+
+Smoke mode generates: Application start; per Activity launch + view tree + rotate + full lifecycle; per Service start/stop;
+per Receiver deliver each declared action; per Provider create. Internal (non-exported) activities may legitimately need
+extras - read the failure before assuming a bug.
+
+## How it works (so you can debug it)
+1. `apktool d -s` decodes the manifest to text; `dex2jar` (fallback: `enjarify`) converts `classes*.dex` to `app.jar`.
+2. `res.apk` is a copy of the APK used as Robolectric's `android_resource_apk` (binary resources mode) via
+   `com/android/tools/test_config.properties`.
+3. **Hebrew fix:** Robolectric's native asset manager asks for language `iw`, aapt2 writes `he`, so `values-he` is
+   silently never selected. `py/arsc_patch.py` rewrites `he`->`iw` in the copy only (verified: without it strings stay English).
+4. `harness/src/apkrun/Harness.java` is a `ParameterizedRobolectricTestRunner`: one sandbox per scenario, writes one
+   `result-N.json` each; all failures are captured, none escape.
+5. Android 15 note: Robolectric 4.16.1 wants build `13954326`, the release holds `14663667`; apkrun symlinks the name.
+
+## Simulated device features (the app sees them; nothing real happens)
+| feature | how | what you can verify |
+|---|---|---|
+| root / `su` | fake `su`, `pm`, `am`, `settings`, `dumpsys`, `iptables`, `input`, `svc`, `getprop`... first in PATH (`shellsim/`) | `su -c id` returns uid=0; **every command is recorded and never executed** (shown as "simulated shell" in the report; `assert_shell` op). Canned output only for `id`, `whoami`, `getprop`, `settings get`, `pm list packages`, `dumpsys battery`; everything else returns empty + exit 0 |
+| telephony | `sim_telephony` (`operator`, `number`, `sim_state`, `call_state` 0/1/2 + `incoming_number`) | app reads operator/number; incoming-call state also sends the `PHONE_STATE` broadcast to its receivers |
+| network | `sim_network` (`connected`, `wifi`) | the app's ConnectivityManager checks; no real traffic |
+| boot | `sim_boot` | BOOT_COMPLETED reaches the app's receivers |
+| audio, permissions, notifications, location | Robolectric shadows exist; use `grant`, or `call` a method | basic state only |
+
+## Screenshots (real rendering)
+`apkrun smoke app.apk --locale he --screens` renders every launched Activity to a PNG (`apkrun-report/<apk>/screens/`), and the
+`screenshot` op (`name`, `width`, `height`) does it inside your own scenarios. Uses Robolectric native graphics (real Skia and
+fonts), so Hebrew/RTL layout, colors, icons are visible; **Claude can open the PNG with the Read tool and look at it**.
+Notes: it is a one-frame render of the view tree, not a live screen: no animations in progress, no WebView, no SurfaceView/video,
+no system bars. Slower (about 2x). Verified on API 34 only. `harness/src/org/robolectric/nativeruntime/BitmapRegionDecoderNatives.java`
+is a stub needed because nativeruntime-dist-compat 1.0.20 is newer than Robolectric 4.16.1's jar.
+
+## Status values
+`PASS`, `FAIL` (app code threw or an assertion failed), `SKIP` (native `.so`), **`WARN`** = the failing frame has no app code
+(Robolectric shadow bug, e.g. `ShadowTileService`, `Environment.isExternalStorageManager` on API 33/34). WARN does not fail the
+exit code but is counted separately: verify it on a device. Try another `--api` (29/30 often avoids shadow bugs).
+
+## What it CANNOT test (always stated in the report)
+the REAL root effect (commands are recorded, not run: whether `iptables` rules actually block traffic); real telephony/SMS
+radio; audio output, TTS voices, media playback; live animation/GPU/WebView/video frames (screenshots are static view-tree renders); arm64/armv7 native
+`.so` code (SKIP on `UnsatisfiedLinkError`); WebView content; accessibility services as the system runs them; device admin;
+Google Play Services; real network, Bluetooth, USB, Gemini/HTTP calls. A PASS means "the app code ran without crashing and the
+assertions held in this simulation", not "works on every device".
+
+## Gotchas learned on real apps
+* dex2jar output has no stackmap frames: the JVM runs with bytecode verification off (otherwise `VerifyError` on every class).
+* If only a JRE is installed, `setup` runs `apt-get update` then installs `openjdk-21-jdk-headless`.
+* `ShadeX` and `Phone Doctor 7.1` (real apps) smoke-tested: 6/6 and 15/16 PASS + 1 WARN.
+
+## Samples
+`samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`.
+
+## Second way: real Android in the Google emulator (`apkrun android ...`)
+Slow, optional. Robolectric stays the fast default. Needs ~6.5 GB free disk, ~4 GB RAM; works without KVM (software CPU, TCG).
+```
+python3 apkrun android setup            # downloads android-v1 release (emulator, platform-tools, API 30 x86_64 image), verifies sha256, makes AVD
+python3 apkrun android boot --wait 240  # starts emulator DETACHED; repeat this call until it prints BOOTED
+python3 apkrun android status
+python3 apkrun android run app.apk [--observe 20] [--tap x,y] [--package pkg]
+python3 apkrun android stop
+```
+`run` = adb install (retries while the system finishes starting), monkey launch, wait, process-alive check, logcat crash/ANR scan,
+tap steps, screenshot, `su 0 id` check. Report format as above (`report.txt`, `report.json`, `logcat.txt`, `screen.png`).
+
+### Workarounds baked in (each one was needed in a 1-CPU / no-KVM sandbox)
+- Emulator refuses <2 host CPUs -> tiny LD_PRELOAD shim (`~/.apkrun-shim/libncpu.so`, needs gcc) reports 2 CPUs.
+- No KVM -> `ANDROID_I_WANT_MY_TCG=yes` + `-accel off`.
+- Emulator wants >7.3 GB free to create /data -> a SPARSE 6 GB ext4 `userdata-qemu.img` is pre-made with mke2fs.
+  (A raw template without a filesystem leaves /data unmounted and system_server never starts: verified.)
+- Tool calls die at 300 s and kill background jobs -> emulator started with `start_new_session` (setsid); `boot --wait` is resumable.
+- Do NOT `pkill -f emulator` from a tool call: the pattern matches the calling shell. Kill by pid (the tool does).
+
+### Honest status (measured 2026-12-10 in a 1 CPU / 4 GB / no-KVM sandbox)
+- Download, sha256, extract, AVD, boot to zygote, /data mounted, `sys.boot_completed=1` after ~10 min, Android 11 userdebug x86_64: VERIFIED.
+- `adb install` of samples/good.apk returned Success once (after the retry fix). Launch/alive checks did NOT pass: the framework kept
+  restarting (zygote/system_server restarts, load average ~17). Likely too slow on 1 CPU (probably the system_server watchdog, NOT confirmed).
+- So the emulator path is NOT yet verified end-to-end. Try it on a host with >=2 CPUs (better 4) before relying on it.

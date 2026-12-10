@@ -1,0 +1,8 @@
+{"locale":"he","scenarios":[
+ {"name":"root: su -c id returns uid=0 (simulated)","steps":[{"op":"call","class":"com.example.sim.Probe","method":"root","args":[],"expect":"uid=0(root) gid=0(root) groups=0(root) context=u:r:su:s0"}]},
+ {"name":"root: iptables command is recorded, not executed","steps":[{"op":"call","class":"com.example.sim.Probe","method":"dangerous","args":[],"expect":"exit=0"},{"op":"assert_shell","contains":"iptables -A OUTPUT"}]},
+ {"name":"telephony: operator + number visible to app","steps":[{"op":"sim_telephony","operator":"Partner","number":"+972501234567"},{"op":"call","class":"com.example.sim.Probe","method":"telephony","args":["ctx"],"expect":"Partner|+972501234567"}]},
+ {"name":"incoming call reaches the PHONE_STATE receiver","steps":[{"op":"sim_telephony","call_state":1,"incoming_number":"0501112222"},{"op":"assert_log","contains":"phone state=RINGING number=0501112222"}]},
+ {"name":"network: offline then online (wifi)","steps":[{"op":"sim_network","connected":false},{"op":"call","class":"com.example.sim.Probe","method":"online","args":["ctx"],"expect":"offline"},{"op":"sim_network","connected":true,"wifi":true},{"op":"call","class":"com.example.sim.Probe","method":"online","args":["ctx"],"expect":"online:type1"}]},
+ {"name":"MUST FAIL: wrong expectation on simulated root","steps":[{"op":"call","class":"com.example.sim.Probe","method":"root","args":[],"expect":"uid=1000(system)"}]}
+]}

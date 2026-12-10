@@ -1,0 +1,30 @@
+#!/bin/sh
+# apkrun fake device command: records the call, returns canned output, NEVER touches the host.
+n=$(basename "$0")
+[ -n "$APKRUN_SHELL_LOG" ] && printf '%s %s\n' "$n" "$*" >> "$APKRUN_SHELL_LOG"
+canned() {
+  case "$1" in
+    id|"id "*) echo "uid=0(root) gid=0(root) groups=0(root) context=u:r:su:s0" ;;
+    whoami) echo root ;;
+    "getprop ro.build.version.sdk") echo 34 ;;
+    "getprop ro.build.version.release") echo 14 ;;
+    "getprop "*) echo "" ;;
+    "settings get "*) echo null ;;
+    "pm list packages"*) echo "package:com.android.settings"; echo "package:com.android.systemui" ;;
+    "dumpsys battery"*) printf 'Current Battery Service state:\n  level: 80\n  status: 3\n' ;;
+  esac
+}
+case "$n" in
+  su)
+    if [ "$1" = "-c" ]; then shift; canned "$*"
+    elif [ "$1" = "0" ] || [ "$1" = "root" ]; then shift; [ "$1" = "-c" ] && shift; canned "$*"
+    elif [ "$#" -eq 0 ]; then
+      while IFS= read -r line; do printf 'su< %s\n' "$line" >> "${APKRUN_SHELL_LOG:-/dev/null}"; canned "$line"; [ "$line" = "exit" ] && break; done
+    else canned "$*"; fi ;;
+  getprop) canned "getprop $*" ;;
+  settings) canned "settings $*" ;;
+  pm) canned "pm $*" ;;
+  dumpsys) canned "dumpsys $*" ;;
+  *) : ;;
+esac
+exit 0

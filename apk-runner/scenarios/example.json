@@ -1,0 +1,23 @@
+{
+  "locale": "he",
+  "scenarios": [
+    {
+      "name": "main flow: type, click, check result",
+      "steps": [
+        {"op": "launch_main"},
+        {"op": "assert_text", "id": "title", "equals": "שלום"},
+        {"op": "set_text", "id": "input", "value": "נוחעם"},
+        {"op": "click", "id": "go"},
+        {"op": "assert_text", "id": "title", "contains": "נוחעם"},
+        {"op": "assert_activity_started", "activity": ".SecondActivity"},
+        {"op": "assert_toast", "contains": "started"},
+        {"op": "assert_log", "contains": "clicked with"},
+        {"op": "dump"}
+      ]
+    },
+    {"name": "service + broadcast", "steps": [
+      {"op": "start_service", "service": ".MyService"},
+      {"op": "deliver_receiver", "receiver": ".MyReceiver", "action": "com.example.good.PING"}
+    ]}
+  ]
+}

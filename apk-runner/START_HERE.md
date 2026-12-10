@@ -1,0 +1,25 @@
+# START HERE (instructions for Claude, every new session)
+
+User: נוחעם, Hebrew speaker, phone only. Reply in Hebrew, short. Files and code in English.
+
+## Step 1: before anything else, run
+```
+python3 apkrun env
+```
+It measures this sandbox (CPU, RAM, KVM, free disk) and prints which tool to use.
+
+## Step 2: IMMEDIATELY tell the user, in Hebrew, which tool you use and why
+Use the Hebrew sentence that `apkrun env` prints ("TELL THE USER FIRST"). Do this as the first message,
+before downloads, builds or tests. One or two sentences, include the real numbers.
+
+## Step 3: use the chosen tool
+- `robolectric` (weak sandbox, the usual case): `apkrun smoke app.apk --locale he --screens` / `apkrun run app.apk scen.json`.
+  Do NOT start the emulator. It does not work on a weak sandbox (measured: 1 CPU, no KVM -> framework restart loop, apps cannot launch).
+- `emulator` (strong sandbox only): `apkrun android setup`, then `apkrun android boot --wait 240` repeatedly until BOOTED,
+  then `apkrun android run app.apk`. Boot takes minutes; background jobs die after each tool call (the tool handles it with setsid).
+  Also run the Robolectric smoke so the user gets a fast result first.
+- If the emulator was chosen but misbehaves (framework restarts, `Can't find service: package`, activity manager unreachable),
+  say so and fall back to Robolectric. Never report "tested" for something that did not run.
+
+## Always
+State exactly what executed. Robolectric and the emulator are simulations/limited: read README.md "NOT TESTED" lists and repeat them.
