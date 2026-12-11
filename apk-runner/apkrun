@@ -18,6 +18,8 @@ import xml.etree.ElementTree as ET
 ROOT = os.path.dirname(os.path.realpath(__file__))
 HOME = os.environ.get("APKRUN_HOME", os.path.join(ROOT, ".apkrun"))      # deps + cache live here
 DEPS = os.path.join(HOME, "deps")
+VERSION = open(os.path.join(ROOT, "VERSION")).read().strip()   # tool version; see CHANGELOG.md
+REPORT_SCHEMA = 1   # bump when a field of report.json changes meaning or is removed (adding a field is fine)
 WORK = os.path.join(HOME, "work")
 RELEASE = os.environ.get("APKRUN_RELEASE", "https://github.com/nochem-fm/APK-Runner-tool/releases/download/deps-v1")
 ANDROID_ALL = {  # api -> file name in the release
@@ -30,6 +32,24 @@ ANDROID_ALL = {  # api -> file name in the release
     14: "android-all-instrumented-14-robolectric-10818077-i7.jar",
     15: "android-all-instrumented-15-robolectric-14663667-i7.jar",
     16: "android-all-instrumented-16-robolectric-13921718-i7.jar",
+}
+# sha256 of every file in the deps release (GitHub shows the same digest for each asset). A download that does not
+# match is deleted and setup stops: a cut-off or replaced file would otherwise fail later with a confusing error.
+# With APKRUN_RELEASE pointing elsewhere, set APKRUN_NO_VERIFY=1 to skip the check for files of another build.
+SHA256 = {
+    "android-all-instrumented-10-robolectric-5803371-i7.jar": "700fb3bb88ff346969b955241b86d2f55d395488bf5df1e8eddfbd003980c78a",
+    "android-all-instrumented-11-robolectric-6757853-i7.jar": "7f4accae465a47e75e7591877b98e71fb982a908cffc4ba4b3ca0319cb6a0a10",
+    "android-all-instrumented-12-robolectric-7732740-i7.jar": "ee2dbe28bfe63ddce34a2d631c6168c131f78a4cb58caeb4d832988e936760cb",
+    "android-all-instrumented-12.1-robolectric-8229987-i7.jar": "4bcf8fde62de31d0c6d6b98bd667abc9da526d46848d31284b5238ca6192c3ca",
+    "android-all-instrumented-13-robolectric-9030017-i7.jar": "1c3fd182c03d47626686ca3b39c4ec5bdb0898b1056f4eb8f96f32c6209a5c04",
+    "android-all-instrumented-14-robolectric-10818077-i7.jar": "3fdac2d463f431c6b8d83b9d0ca739e795de75fffedee648c6761bd4bd864701",
+    "android-all-instrumented-15-robolectric-14663667-i7.jar": "b96c9e1020d87aa2a9eedd90ff13aaa3c1df2e24c323c3ce9de74d820bb621f2",
+    "android-all-instrumented-16-robolectric-13921718-i7.jar": "16f1f751643d1d3d5592008846bbdfc1e57cff15e6ec303d26584de3b6ac25ec",
+    "android-all-instrumented-9-robolectric-4913185-2-i7.jar": "dbb1c88987b54cef3132695a1b4d2f4851ba06286a6fa7d15772f98fd1f0cdf7",
+    "android-platforms.zip": "0153bae11f1838a54d4918acecca2db715027541446ac26510d4e691f1083b00",
+    "libs.zip": "728d2c1bfa3326c6136a3475a73c52806f6090af4889e2ca156d27f7a0d1da5a",
+    "tools-libs.zip": "697f4aa5ec1672ab70e4dc51cb1ba66feb9857f6dd50ef8dda603101face7469",
+    "tools.zip": "a62244c18ba9eee3875880b33d9846652f7bb8d120b09f5106fde487647704e5",
 }
 # Robolectric 4.16.1 looks for a different build number than the release holds for Android 15 -> alias by symlink
 EXPECTED_NAME = {15: "android-all-instrumented-15-robolectric-13954326-i7.jar"}
@@ -77,8 +97,17 @@ def download(name, dest):
     url = f"{RELEASE}/{name}"
     log(f"download {name} ...")
     tmp = dest + ".part"
+    h = hashlib.sha256()
     with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f:
-        shutil.copyfileobj(r, f)
+        while True:
+            b = r.read(1 << 20)
+            if not b: break
+            h.update(b); f.write(b)
+    want = SHA256.get(name)
+    if want and h.hexdigest() != want and not os.environ.get("APKRUN_NO_VERIFY"):
+        os.remove(tmp)
+        sys.exit(f"ERROR: {name} downloaded from {url} does not match its sha256\n  expected {want}\n  got      {h.hexdigest()}\n"
+                 "The download was cut off or the file in the release changed. Run setup again; if it repeats, report it.")
     os.replace(tmp, dest)
 
 def ensure_java():
@@ -917,7 +946,7 @@ def short_trace(lines):
 def render(meta, results, api, locale, dur, mode):
     P = sum(r["status"] == "PASS" for r in results); F = sum(r["status"] == "FAIL" for r in results); S = sum(r["status"] == "SKIP" for r in results); W = sum(r["status"] == "WARN" for r in results)
     L = [f"APK: {os.path.basename(meta['apk'])}   package={meta['package']}   mode={mode}   Android API {api}   locale={locale or 'default(en)'}",
-         f"min_sdk={meta.get('min_sdk')} target_sdk={meta.get('target_sdk')}  executed on host JVM via Robolectric (real android-all framework code)", ""]
+         f"min_sdk={meta.get('min_sdk')} target_sdk={meta.get('target_sdk')}  executed on host JVM via Robolectric (real android-all framework code)   apkrun {VERSION}", ""]
     for r in results:
         tag = r["status"]
         extra = f" [{r['category']}]" if r.get("category") and r["status"] != "PASS" else ""
@@ -959,7 +988,8 @@ def finish(args, meta, results, dur, mode, api, locale, jvm_out):
     out = os.path.abspath(args.out or os.path.join("apkrun-report", os.path.basename(meta["apk"])[:-4]))
     os.makedirs(out, exist_ok=True)
     open(os.path.join(out, "report.txt"), "w").write(text + "\n")
-    json.dump({"apk": meta["apk"], "package": meta["package"], "mode": mode, "api": api, "locale": locale, "summary": {"pass": P, "fail": F, "skip": S, "warn": sum(r["status"] == "WARN" for r in results)},
+    json.dump({"tool": "apkrun", "tool_version": VERSION, "schema_version": REPORT_SCHEMA,
+               "apk": meta["apk"], "package": meta["package"], "mode": mode, "api": api, "locale": locale, "summary": {"pass": P, "fail": F, "skip": S, "warn": sum(r["status"] == "WARN" for r in results)},
                "not_tested": NOT_TESTED, "meta": meta, "results": results}, open(os.path.join(out, "report.json"), "w"), ensure_ascii=False, indent=1)
     open(os.path.join(out, "jvm-output.txt"), "w").write(jvm_out)
     src_s = os.path.join(WORK, f"{os.path.basename(meta['apk'])[:-4]}-{apk_hash(meta['apk'])}", "run", "results", "screens")
@@ -1067,6 +1097,7 @@ def cmd_selftest(a):
 
 def main():
     ap = argparse.ArgumentParser(prog="apkrun", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"apkrun {VERSION}")
     sp = ap.add_subparsers(dest="cmd", required=True)
     def common(p, scen=False):
         p.add_argument("apk")

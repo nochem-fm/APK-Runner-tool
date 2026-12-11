@@ -54,6 +54,33 @@ jobs:
         if: matrix.api == 34
         run: python3 .github/ci/check_samples.py
 
+      - name: wdguard.jar matches WatchdogGuard.java
+        if: matrix.api == 34
+        working-directory: apk-runner
+        run: |
+          sh android/build_wdguard.sh /tmp/wdguard-built.jar
+          mkdir -p /tmp/a /tmp/b
+          unzip -qo android/wdguard.jar -d /tmp/a
+          unzip -qo /tmp/wdguard-built.jar -d /tmp/b
+          if ! cmp /tmp/a/classes.dex /tmp/b/classes.dex; then
+            echo "::error::android/wdguard.jar is not the build of android/WatchdogGuard.java. Run: sh android/build_wdguard.sh"
+            exit 1
+          fi
+          echo "wdguard.jar is the build of its source"
+
+      - name: Report carries the tool version
+        if: matrix.api == 34
+        working-directory: apk-runner
+        run: |
+          python3 - <<'PY'
+          import glob, json
+          v = open("VERSION").read().strip()
+          for p in glob.glob("apkrun-report/*/report.json"):
+              r = json.load(open(p))
+              assert r.get("tool_version") == v and r.get("schema_version") == 1, (p, r.get("tool_version"), r.get("schema_version"))
+          print("tool_version", v, "in every report")
+          PY
+
       - name: Upload reports and screenshots
         if: always()
         uses: actions/upload-artifact@v4
