@@ -888,7 +888,9 @@ def finish(a, apk, pkg, res, out, t0):
     text = "\n".join(L); open(os.path.join(out, "report.txt"), "w").write(text + "\n")
     json.dump({"tool": "apkrun", "tool_version": VERSION, "schema_version": REPORT_SCHEMA,
                "apk": apk, "package": pkg, "mode": "android-emulator", "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
-    print(text); print(f"\nreports: {out}/report.txt , report.json , logcat.txt , screen.png" + (" , screens/tap-*.png" if os.path.isdir(os.path.join(out, "screens")) else ""))
+    import report_html
+    report_html.write(out)
+    print(text); print(f"\nreports: {out}/report.txt , report.json , report.html , logcat.txt , screen.png" + (" , screens/tap-*.png" if os.path.isdir(os.path.join(out, "screens")) else ""))
     return 1 if F else 0
 
 def status(a=None):
