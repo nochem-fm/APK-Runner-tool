@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  robolectric:
+    name: Robolectric selftest (API ${{ matrix.api }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [28, 34, 36]
+    env:
+      APKRUN_HOME: /home/runner/apkrun-home
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # The cache key changes when apkrun points to another release or other android-all jars.
+      - name: Dependency cache key
+        run: grep -E '^RELEASE|robolectric-.*-i7\.jar' apk-runner/apkrun > .deps-key
+
+      - name: Cache apkrun dependencies
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/apkrun-home/deps
+          key: apkrun-deps-api${{ matrix.api }}-${{ hashFiles('.deps-key') }}
+
+      - name: apkrun env
+        working-directory: apk-runner
+        run: python3 apkrun env
+
+      - name: Selftest (good app passes, broken app fails, gestures, scenarios)
+        working-directory: apk-runner
+        run: python3 apkrun selftest --api ${{ matrix.api }}
+
+      - name: Sample apps with expected counts
+        if: matrix.api == 34
+        run: python3 .github/ci/check_samples.py
+
+      - name: Upload reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: robolectric-api${{ matrix.api }}-reports
+          path: apk-runner/apkrun-report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  emulator:
+    name: Emulator (real Android 11, KVM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # GitHub-hosted Linux runners have /dev/kvm; this lets the runner user open it.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      # apkrun installs these itself only when it runs as root; the runner is not root.
+      - name: Emulator system libraries
+        run: |
+          LIBS=$(python3 -c "import sys; sys.path.insert(0, 'apk-runner/py'); import android_emu as E; print(E.APT_LIBS)")
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $LIBS e2fsprogs
+
+      - name: apkrun env
+        working-directory: apk-runner
+        run: python3 apkrun env
+
+      - name: apkrun android setup
+        working-directory: apk-runner
+        run: python3 apkrun android setup
+
+      - name: apkrun android boot
+        working-directory: apk-runner
+        run: |
+          start=$(date +%s)
+          for i in $(seq 1 10); do
+            set +e
+            python3 apkrun android boot --wait 240
+            rc=$?
+            set -e
+            if [ $rc -eq 0 ]; then echo "boot took $(( $(date +%s) - start )) s"; exit 0; fi
+            if [ $rc -ne 3 ]; then echo "boot failed (exit $rc)"; exit $rc; fi
+          done
+          echo "not booted after 10 tries"; exit 1
+
+      - name: apkrun android status
+        working-directory: apk-runner
+        run: python3 apkrun android status
+
+      - name: Run good.apk with --explore
+        working-directory: apk-runner
+        run: python3 apkrun android run samples/good.apk --explore 8 --tap-wait 4 --explore-minutes 15
+
+      - name: Run gestures.apk with --explore (long press, drag, swipes)
+        working-directory: apk-runner
+        run: python3 apkrun android run samples/gestures.apk --explore 8 --tap-wait 4 --explore-minutes 15
+
+      - name: Emulator log tail
+        if: always()
+        run: |
+          tail -n 60 ~/apkrun-emulator.log || true
+          cp ~/apkrun-emulator.log apk-runner/apkrun-report/ 2>/dev/null || true
+
+      - name: Upload reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-reports
+          path: apk-runner/apkrun-report/
+          if-no-files-found: ignore
+          retention-days: 14
