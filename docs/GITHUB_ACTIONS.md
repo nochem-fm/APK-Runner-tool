@@ -1,0 +1,87 @@
+# Testing an app on GitHub Actions (the third way)
+
+apkrun runs in three places. They share the same tool and the same report format.
+
+| | Robolectric in the session | Emulator in the session | GitHub Actions (this page) |
+|---|---|---|---|
+| Where | the Claude sandbox | the Claude sandbox | a GitHub runner, from any repository |
+| Device | JVM with the real Android framework, API 28 to 36 | real Android 11 (API 30) | both: Robolectric, then a real Android 11 with KVM |
+| Needs | Java 17+, python3 | 4 CPU, 6 GB RAM, 7 GB disk; without KVM it boots in about 9 to 12 minutes | a GitHub repository; nothing in the session |
+| Speed | seconds per app | slow without KVM | emulator boots in about 40 s with KVM |
+| Best for | quick checks while developing | apps Robolectric cannot run, when the sandbox is strong | a real device run from a weak sandbox or the free plan; a check on every push |
+
+## Choosing (auto)
+
+1. Start with Robolectric in the session: it answers in seconds.
+2. Use a real device when Robolectric reports a **FAIL** that may be the simulator, a **WARN** (simulator limit), a **SKIP**
+   (native ARM code), or when the question is about real installation, real touch or system dialogs.
+3. For a real device: the emulator in the session when `apkrun env` says `emulator`, otherwise GitHub Actions.
+
+The workflow's `backend: auto` follows the same rule: Robolectric first, the emulator only when Robolectric reported a
+FAIL, WARN or SKIP.
+
+## Setup in your repository (once)
+
+Copy [`templates/apk-test.yml`](../templates/apk-test.yml) to `.github/workflows/apk-test.yml` in your repository.
+That is all: it calls the reusable workflow in this repository, which downloads apkrun and its dependencies by itself.
+
+## Running a test
+
+- **By push:** put the app at `apk-test/app.apk` (any branch) and push. The test starts by itself.
+- **By hand:** Actions > APK test > Run workflow; choose the file, the backend, scenarios and locale.
+- **From a Claude session** (with `gh` or the GitHub API):
+
+```sh
+gh api -X POST repos/OWNER/REPO/actions/workflows/apk-test.yml/dispatches \
+  -f ref=BRANCH -f 'inputs[apk]=apk-test/app.apk' -f 'inputs[backend]=auto'
+gh api "repos/OWNER/REPO/actions/runs?branch=BRANCH&per_page=1" --jq '.workflow_runs[0] | .id, .status'
+gh api repos/OWNER/REPO/actions/runs/RUN_ID/jobs --jq '.jobs[] | .id, .name, .conclusion'
+gh api repos/OWNER/REPO/actions/jobs/JOB_ID/logs | grep -E "\[(PASS|FAIL|WARN|SKIP)\]|SUMMARY|NOTE"
+```
+
+## Reading the result
+
+- The run's **summary page** has each backend's `report.txt` and a one-line count (`pass=20 fail=0 warn=1`).
+- The **job log** prints the same report. A Claude session whose network cannot download artifacts can still read the
+  job log through the API (above), so it gets the whole report.
+- The **artifacts** `apkrun-robolectric` and `apkrun-emulator` hold `report.json`, the screenshots (`screens/`) and logcat.
+- A job is red when its backend reported a FAIL. In `auto`, a Robolectric FAIL starts the emulator: when the emulator
+  passes, the Robolectric FAIL was most likely a simulator or conversion limit; look at the FAIL's category in the
+  Robolectric report before deciding.
+
+## Calling it from your own workflow
+
+To test the APK your build job just made, upload it as an artifact and pass its name:
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: app/build/outputs/apk/debug/app-debug.apk }
+  test:
+    needs: build
+    uses: nochem-fm/APK-Runner-tool/.github/workflows/apk-test.yml@main
+    with:
+      apk-artifact: app
+      apk: app-debug.apk
+      backend: both
+```
+
+Inputs: `apk` (required), `apk-artifact`, `backend` (`auto`, `robolectric`, `emulator`, `both`), `scenarios`
+(Robolectric scenario JSON), `api` (28 to 36), `locale`, `explore` (emulator taps, 0 = launch only),
+`explore-minutes`, `tool-ref` (branch, tag or commit of this repository). Outputs: `robolectric` and `emulator`, the
+one-line counts.
+
+## Limits and costs
+
+- **KVM:** GitHub gives hardware acceleration for the Android emulator on its standard Linux runners, including the
+  2-CPU runners of private repositories (GitHub changelog, 2024-04-02). Measured here only on a public repository
+  (4 CPU): boot 32 to 40 s. A private repository's runner has less disk; if the emulator does not boot there, open an issue.
+- **Minutes:** free and unlimited on public repositories. Private repositories use the account's Actions minutes; a run
+  with both backends takes about 6 to 10 minutes.
+- The emulator backend explores (taps, gestures, system dialogs); scenario JSON files run on Robolectric only for now.
+- The app and its reports stay in your repository's run; artifacts are kept 14 days.

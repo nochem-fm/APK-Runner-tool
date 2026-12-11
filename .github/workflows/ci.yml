@@ -178,3 +178,13 @@ jobs:
           path: apk-runner/apkrun-report/
           if-no-files-found: ignore
           retention-days: 14
+
+  # The workflow other repositories call (templates/apk-test.yml), run here on a sample app with both backends.
+  apk-test-workflow:
+    name: Reusable APK test workflow
+    uses: ./.github/workflows/apk-test.yml
+    with:
+      apk: apk-runner/samples/good.apk
+      backend: both
+      locale: he
+      tool-ref: ${{ github.event.pull_request.head.sha || github.sha }}

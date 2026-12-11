@@ -22,6 +22,14 @@ before downloads, builds or tests. One or two sentences, include the real number
 - If the emulator was chosen but misbehaves (framework restarts, `Can't find service: package`, activity manager unreachable),
   say so and fall back to Robolectric. Never report "tested" for something that did not run.
 
+- A real device is needed but `apkrun env` says `robolectric` (weak sandbox): use **GitHub Actions** instead of the
+  session's emulator. Any repository can call `.github/workflows/apk-test.yml` of this repo (copy
+  `templates/apk-test.yml`); GitHub's runners have KVM, so Android 11 boots in about 40 s. Trigger it with
+  `gh api -X POST repos/OWNER/REPO/actions/workflows/apk-test.yml/dispatches -f ref=BRANCH -f 'inputs[apk]=PATH'`
+  and read the report from the job log (`gh api repos/OWNER/REPO/actions/jobs/JOB_ID/logs`): artifacts may not
+  download through the sandbox's proxy. Pushing or dispatching in the user's repository needs their yes.
+  Details: `docs/GITHUB_ACTIONS.md`.
+
 ## Practical
 - `setup` runs automatically on the first `smoke`/`run`/`inspect` (about 20-40 s, downloads from the GitHub release). No need to call it.
 - Reports and screenshots: `apkrun-report/<apk name>/` in the current directory (`report.txt` first, `screens/*.png`).
