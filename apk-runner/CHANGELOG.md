@@ -4,6 +4,14 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.8 (2026-12-11)
+
+- **Robolectric failures checked on the real device**: when the reusable workflow (`apk-test.yml`) runs the emulator
+  after Robolectric, every Robolectric FAIL/WARN of an exported screen is opened once more on the emulator (launch,
+  wait 3 s, screenshot). The emulator summary ends with a table that says, screen by screen, whose fault it was:
+  "tool" when the screen opens on the device, "app" when it fails there too. Internal screens cannot be started from
+  the shell and are listed as not checked. Script: `py/recheck.py` (`make` and `compare`, also usable by hand).
+
 ## 1.1.7 (2026-12-11)
 
 - **Corpus run** (`.github/workflows/corpus.yml`): each night apkrun runs on 40 apps picked from F-Droid (other apps
