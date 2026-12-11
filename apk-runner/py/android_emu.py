@@ -413,7 +413,9 @@ def _run(a):
     elif resumed and not handed:
         add("app activity resumed", "PASS", "wm_on_resume_called for " + pkg)
     fatal = [l for l in log_all.splitlines() if "FATAL EXCEPTION" in l or ("ANR in " + pkg) in l or (" E AndroidRuntime" in l and pkg in l)]
-    if fatal:
+    if fatal and not crash_lines(log_all, pkg):
+        add("no crash / ANR in logcat", "WARN", ANR_ONLY + "\n" + anr_reasons(log_all, pkg))
+    elif fatal:
         i = log_all.find("FATAL EXCEPTION"); add("no crash / ANR in logcat", "FAIL", log_all[i:i + 1800] if i >= 0 else "\n".join(fatal[:10]))
     else: add("no crash / ANR in logcat", "PASS", "no FATAL EXCEPTION / ANR for this package")
     shot = os.path.join(out, "screen.png")
@@ -433,7 +435,11 @@ def _run(a):
         rc, log2 = adb(*logcat_args, timeout=120)
         open(os.path.join(out, "logcat.txt"), "w").write(log2)
         f2 = [l for l in log2.splitlines() if ("Process: " + pkg + ",") in l or ("ANR in " + pkg) in l]   # AndroidRuntime prints "Process: <pkg>, PID: n" under FATAL EXCEPTION
-        if f2 and not fatal:
+        if f2 and not fatal and not crash_lines(log2, pkg):
+            # iRobot 2026-12-11: the same ANR (Firebase SessionLifecycleService, "executing service", load 3.7-5.1) was a WARN
+            # with the emulation caveat at the tap and a FAIL here. An ANR alone is a WARN in both places; a crash stays FAIL.
+            add("no crash / ANR during taps", "WARN", ANR_ONLY + "\n" + anr_reasons(log2, pkg))
+        elif f2 and not fatal:
             i = log2.find("FATAL EXCEPTION"); add("no crash / ANR during taps", "FAIL", log2[i:i + 1800] if i >= 0 else "\n".join(f2[:10]))
         elif not fatal: add("no crash / ANR during taps", "PASS", f"{len(taps)} tap(s)")
     if getattr(a, "a11y", False):
@@ -585,6 +591,18 @@ def anr_dialog(nodes):
     for n in nodes:
         if n["pkg"] == "android" and re.search(r"isn.t responding|לא מגיב", n["text"]): return n["text"]
     return None
+
+ANR_ONLY = ("no crash, but the app had ANR(s) (not responding). Under software emulation (10-50x slower than a phone) the 5 s input / "
+            "20 s service timeouts are easy to hit: check on a real phone before calling it an app bug.")
+
+def crash_lines(log, pkg):
+    """lines of a real crash of pkg (FATAL EXCEPTION block naming the process), not ANRs"""
+    return [l for l in log.splitlines() if ("Process: " + pkg + ",") in l]
+
+def anr_reasons(log, pkg):
+    ls = log.splitlines()
+    return "\n".join(sorted({ls[k + 2].split("ActivityManager: ", 1)[-1] for k, l in enumerate(ls)
+                             if ("ANR in " + pkg) in l and k + 2 < len(ls) and "Reason:" in ls[k + 2]}))[:600]
 
 def dismiss_anr(nodes, pkg, add, i, tag):
     """report an ANR dialog of the app under test and press Wait (keeps the session going)"""
