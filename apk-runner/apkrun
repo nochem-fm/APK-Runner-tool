@@ -712,7 +712,7 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     # reflection (Android allows it); Java 17+ modules refused -> 78 of VLC's screens could not open (2026-12-11)
     STALLED = [False]
     def jvm(scen_file):
-        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-Djava.security.manager=allow", "--add-opens", "java.base/java.util=ALL-UNNAMED", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true",
+        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-Djava.security.manager=allow", "--add-opens", "java.base/java.util=ALL-UNNAMED", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true", "-Drobolectric.pixelCopyRenderMode=hardware",
                f"-XX:ErrorFile={os.path.join(run_dir, 'hs_err_%p.log')}",
                f"-Drobolectric.dependency.dir={os.path.join(DEPS, 'android-all')}", f"-Dapkrun.scenarios={scen_file}", f"-Dapkrun.outdir={res_dir}",
                "-cp", ":".join(cp), "org.junit.runner.JUnitCore", "apkrun.Harness"]

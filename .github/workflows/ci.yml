@@ -247,6 +247,59 @@ jobs:
           path: apk-runner/samples/src/compose/build/outputs/apk/debug/compose-debug.apk
           retention-days: 7
 
+  compose-screens:
+    # Compose draws through RenderNodes; a software Canvas left its Robolectric screenshots white. They must now be
+    # drawn (hardware rendering, Android 12+) and not one plain color.
+    name: Compose screenshots are drawn (Robolectric)
+    needs: compose-sample
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      APKRUN_HOME: /home/runner/apkrun-home
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Dependency cache key
+        run: grep -E '^RELEASE|robolectric-.*-i7\.jar' apk-runner/apkrun > .deps-key
+      - name: Cache apkrun dependencies
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/apkrun-home/deps
+          key: apkrun-deps-api34-${{ hashFiles('.deps-key') }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: compose-sample
+          path: /tmp/compose
+      - name: Smoke with screenshots
+        working-directory: apk-runner
+        run: python3 apkrun smoke /tmp/compose/compose-debug.apk --screens --out apkrun-report/compose-screens
+      - name: Every screenshot was drawn
+        working-directory: apk-runner
+        run: |
+          python3 - <<'PY'
+          import json
+          r = json.load(open("apkrun-report/compose-screens/report.json"))
+          ev = [e for x in r["results"] for e in x.get("events", []) if isinstance(e, str)]
+          saved = [e for e in ev if e.startswith("screenshot saved")]
+          blank = [e for e in ev if "one plain color" in e]
+          print("\n".join(saved + blank))
+          assert saved, "no screenshot taken"
+          assert not blank, "blank Compose screenshot"
+          assert all("(hardware)" in e for e in saved), "Compose screenshot not rendered by the hardware path"
+          print(len(saved), "Compose screenshots drawn")
+          PY
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-screens
+          path: apk-runner/apkrun-report/compose-screens/
+          if-no-files-found: ignore
+          retention-days: 14
+
   compose-sample-test:
     name: Compose sample
     needs: compose-sample
