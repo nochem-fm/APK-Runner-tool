@@ -97,7 +97,7 @@ jobs:
         working-directory: apk-runner
         run: |
           start=$(date +%s)
-          for i in $(seq 1 10); do
+          for i in $(seq 1 4); do
             set +e
             python3 apkrun android boot --wait 240
             rc=$?
@@ -105,7 +105,7 @@ jobs:
             if [ $rc -eq 0 ]; then echo "boot took $(( $(date +%s) - start )) s"; exit 0; fi
             if [ $rc -ne 3 ]; then echo "boot failed (exit $rc)"; exit $rc; fi
           done
-          echo "not booted after 10 tries"; exit 1
+          echo "not booted after 4 tries"; exit 1
 
       - name: apkrun android status
         working-directory: apk-runner
@@ -118,6 +118,18 @@ jobs:
       - name: Run gestures.apk with --explore (long press, drag, swipes)
         working-directory: apk-runner
         run: python3 apkrun android run samples/gestures.apk --explore 8 --tap-wait 4 --explore-minutes 15
+
+      - name: Diagnostics when the emulator fails
+        if: failure()
+        run: |
+          ADB=~/android-sdk/platform-tools/adb
+          mkdir -p apk-runner/apkrun-report
+          $ADB shell getprop > apk-runner/apkrun-report/getprop.txt 2>&1 || true
+          $ADB logcat -d > apk-runner/apkrun-report/emulator-logcat.txt 2>&1 || true
+          $ADB logcat -d -b crash > apk-runner/apkrun-report/emulator-logcat-crash.txt 2>&1 || true
+          echo "--- crash buffer"; tail -n 80 apk-runner/apkrun-report/emulator-logcat-crash.txt || true
+          echo "--- zygote / runtime / guard"; grep -E "zygote|AndroidRuntime|FATAL|Watchdog|system_server|init:" apk-runner/apkrun-report/emulator-logcat.txt | tail -n 120 || true
+          echo "--- props"; grep -E "init.svc|boot|start_count" apk-runner/apkrun-report/getprop.txt | head -n 60 || true
 
       - name: Emulator log tail
         if: always()
