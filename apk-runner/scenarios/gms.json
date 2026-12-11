@@ -1,0 +1,5 @@
+{"scenarios":[
+ {"name":"Play services check answers SUCCESS (simulated Play services 24.39)","steps":[
+   {"op":"launch","activity":"com.example.gms.MainActivity"},
+   {"op":"assert_exists","text":"Play services ready 243934000"}]}
+]}
