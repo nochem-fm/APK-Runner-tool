@@ -281,6 +281,15 @@ def _run(a):
     if a.explore and a.tap_wait > 4:
         log(f"tip: animations are off, so --tap-wait 4 is usually enough (now {a.tap_wait} s); a slow app may need the default 8")
     home_before = adb("shell", "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1", timeout=60)[1].strip()
+    if "ResolverActivity" in home_before:
+        # a launcher installed by an earlier test left HOME without a default: HOME then opens a "Use X as Home" chooser
+        # that explore took for a dialog of the app under test (iRobot 2026-12-11, after the Nova run: 0 taps)
+        q = adb("shell", "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.HOME", timeout=60)[1]
+        sysl = [l.strip() for l in q.splitlines() if re.match(r"\s*[\w.]+/[\w.$]+$", l) and "FallbackHome" not in l]
+        sysl = [c for c in sysl if "nexuslauncher" in c or "launcher3" in c.lower()] or sysl
+        if sysl:
+            adb("shell", "cmd", "package", "set-home-activity", sysl[0], timeout=60); home_before = sysl[0]
+            add("default home app", "PASS", f"HOME had no default (a chooser opened, probably left by an earlier test); {sysl[0]} set as default")
     splits = []
     import bundle
     if bundle.is_bundle(apk):
@@ -439,9 +448,9 @@ def _run(a):
         adb("shell", "cmd", "role", "remove-role-holder", f"android.app.role.{role}", pkg, timeout=60)
     # on Android 11 removing the HOME role holder leaves the preferred home activity in place: set the old one back
     home_now = adb("shell", "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1", timeout=60)[1].strip()
-    if home_now.startswith(pkg + "/") and "/" in home_before and not home_before.startswith(("android/", pkg + "/")):
+    if (home_now.startswith(pkg + "/") or "ResolverActivity" in home_now) and "/" in home_before and not home_before.startswith(("android/", pkg + "/")):
         adb("shell", "cmd", "package", "set-home-activity", home_before, timeout=60)
-        add("default home app restored", "PASS", f"the app had become the default home app during the test; {home_before} set back so later tests start clean")
+        add("default home app restored", "PASS", f"the app had become the default home app (or left HOME without a default) during the test; {home_before} set back so later tests start clean")
     rc, o = adb("shell", "su", "0", "id", timeout=15)
     add("root shell (su 0 id)", "PASS" if "uid=0" in o else "WARN", o.strip()[:120] + ("" if "uid=0" in o else "   (userdebug image should allow `adb root`; not available -> root-only features untestable)"))
     if a.uninstall: adb("uninstall", pkg)
@@ -745,7 +754,7 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
     Stops after max_taps, after `minutes`, or when the app is gone. An ANR dialog is reported and answered with Wait."""
     done, out, i, nodes, backs, t_end, anrs = set(), [], start_i, ui_nodes() or [], 0, time.time() + minutes * 60, 0
     exhausted = False   # the last screen inside the app had nothing new to tap
-    dialogs = 0; DIALOGS_SEEN.clear()
+    dialogs = 0; DIALOGS_SEEN.clear(); relaunches = 0
     waited_sigs = set()  # screens without anything to touch that were already waited on (progress screens)
     while len(out) < max_taps and time.time() < t_end:
         if anr_dialog(nodes):
@@ -761,6 +770,15 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
             dialogs += 1; nodes = ui_nodes() or []; continue
         if nodes and pkg not in {n["pkg"] for n in nodes} or not nodes:
             backs += 1
+            if backs > 3 and not exhausted and relaunches < 2 and time.time() < t_end:
+                # iRobot 2026-12-11: after an ANR the app was behind a system screen and explore gave up with 0 taps.
+                # A user would open the app again from its icon.
+                relaunches += 1; backs = 0
+                adb("shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1", timeout=120)
+                time.sleep(max(10, wait)); nodes = ui_nodes() or []
+                add(f"explore: app opened again before tap {i}", "PASS" if pkg in {n["pkg"] for n in nodes} else "WARN",
+                    "BACK did not lead back into the app, so it was opened again from its launcher icon, as a user would")
+                continue
             if backs > 3:
                 if exhausted: add("explore finished", "PASS", f"every element found was tried ({len(out)} taps and gestures); BACK then left the app")
                 else: add("explore stopped", "WARN", "could not get back into the app with BACK (it is in the background or its screen could not be read)")
