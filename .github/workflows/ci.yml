@@ -233,7 +233,14 @@ jobs:
         with:
           gradle-version: "8.10.2"
       - name: gradle assembleDebug
-        run: gradle -p apk-runner/samples/src/compose assembleDebug --no-daemon
+        # Maven Central sometimes answers 429 (too many requests) to shared runners; what was already
+        # downloaded stays in the Gradle cache, so a retry after a pause only fetches the rest.
+        run: |
+          for try in 1 2 3; do
+            gradle -p apk-runner/samples/src/compose assembleDebug --no-daemon && exit 0
+            [ $try = 3 ] || { echo "::warning::gradle failed (try $try), retrying in $((try * 60)) s"; sleep $((try * 60)); }
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: compose-sample
