@@ -11,7 +11,12 @@ import hashlib, json, os, re, shutil, subprocess, sys, tarfile, time, urllib.req
 
 RELEASE = os.environ.get("APKRUN_ANDROID_RELEASE", "https://github.com/nochem-fm/APK-Runner-tool/releases/download/android-v1")
 SDK = os.environ.get("APKRUN_ANDROID_SDK", os.path.expanduser("~/android-sdk"))
-AVD_NAME = "apkrun"
+# Android version of the emulator: 30 (Android 11, the default; its SDK comes from this project's release, so it works in
+# a sandbox) or 34 (Android 14; installed with the Android SDK's sdkmanager, as on GitHub runners, and needs KVM).
+API = int(os.environ.get("APKRUN_EMU_API", "30"))
+ANDROID_NAME = {30: "Android 11", 31: "Android 12", 33: "Android 13", 34: "Android 14", 35: "Android 15"}.get(API, f"API {API}")
+AVD_NAME = "apkrun" if API == 30 else f"apkrun{API}"
+RAM = "2048" if API == 30 else "3072"   # Android 14 swaps itself to death in 2 GB
 AVD_DIR = os.path.expanduser(f"~/.android/avd/{AVD_NAME}.avd")
 STATE = os.path.expanduser("~/.apkrun-android.json")
 ADB = os.path.join(SDK, "platform-tools", "adb")
@@ -23,7 +28,7 @@ GUARD_JAR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file
 GUARD_LOG = "/data/local/tmp/wdguard.log"
 SHIM_DIR = os.path.expanduser("~/.apkrun-shim")
 SHIM_SO = os.path.join(SHIM_DIR, "libncpu.so")
-IMG = "system-images/android-30/google_apis/x86_64"
+IMG = f"system-images/android-{API}/google_apis/x86_64"
 APT_LIBS = "libpulse0 libnss3 libx11-6 libxcb1 libgl1 libasound2t64 libxkbcommon0 libxdamage1 libxcomposite1 libxrandr2 libxfixes3 libxext6 libdbus-1-3 libtcmalloc-minimal4t64 libbsd0"
 
 SHIM_C = r'''#define _GNU_SOURCE
@@ -35,7 +40,7 @@ int get_nprocs(void){return 2;} int get_nprocs_conf(void){return 2;}
 '''
 
 NOT_TESTED = ["real GPU/video performance (software rendering, ~10-50x slower than a phone)", "real speed of arm64/armv7 native code (image is x86_64: ARM .so files run through Android's ARM translation, on top of software emulation)",
-              "real telephony/Bluetooth/NFC hardware", "Google Play Store (google_apis image, no Play Store)", "anything the app does only on a different Android version than API 30"]
+              "real telephony/Bluetooth/NFC hardware", "Google Play Store (google_apis image, no Play Store)", f"anything the app does only on a different Android version than API {API}"]
 
 def log(*a): print(*a, file=sys.stderr, flush=True)
 def sh(cmd, timeout=60, env=None, shell=False):
@@ -78,8 +83,31 @@ def fetch(name, dest):
             log(f"  retry {name}: {e}"); time.sleep(3)
     sys.exit(f"download failed: {name} (network blocked? give the user the release link to upload)")
 
+def sdkmanager():
+    for d in (SDK, os.environ.get("ANDROID_HOME", ""), os.environ.get("ANDROID_SDK_ROOT", "")):
+        for sub in ("cmdline-tools/latest/bin/sdkmanager", "tools/bin/sdkmanager"):
+            if d and os.path.exists(os.path.join(d, sub)): return os.path.join(d, sub)
+    return shutil.which("sdkmanager")
+
+def setup_sdkmanager():
+    """API other than 30: the image comes from Google through the Android SDK's own sdkmanager (GitHub runners have it,
+    with the SDK licences already accepted by the runner image). apkrun does not accept licences for you."""
+    sm = sdkmanager()
+    if not sm:
+        sys.exit(f"APKRUN_EMU_API={API} needs the Android SDK's sdkmanager (GitHub runners have it; set APKRUN_ANDROID_SDK="
+                 "$ANDROID_HOME). In a sandbox without it, use the default Android 11 (API 30), which comes from this project's release.")
+    pk = ["platform-tools", "emulator", IMG.replace("/", ";")]
+    log("sdkmanager", " ".join(pk))
+    rc, out = sh([sm, f"--sdk_root={SDK}", "--install"] + pk, timeout=1500)
+    if rc or not os.path.isdir(os.path.join(SDK, IMG)):
+        sys.exit("sdkmanager could not install " + " ".join(pk) + (" (are the SDK licences accepted on this machine?)" if "licen" in out.lower() else "")
+                 + ":\n" + out[-1500:])
+
 def setup(a=None):
     h = host_report(); log("host:", h)
+    if API != 30 and not (os.path.exists(EMU) and os.path.isdir(os.path.join(SDK, IMG))):
+        if not h["kvm"]: log(f"WARNING: {ANDROID_NAME} (API {API}) is only practical with KVM; without it the boot can take hours.")
+        setup_sdkmanager()
     if os.path.exists(EMU) and os.path.exists(ADB) and os.path.isdir(os.path.join(SDK, IMG)):
         log("SDK already present:", SDK)
     else:
@@ -112,9 +140,9 @@ def setup(a=None):
 
 def make_avd():
     os.makedirs(AVD_DIR, exist_ok=True)
-    open(os.path.expanduser(f"~/.android/avd/{AVD_NAME}.ini"), "w").write(f"avd.ini.encoding=UTF-8\npath={AVD_DIR}\ntarget=android-30\n")
+    open(os.path.expanduser(f"~/.android/avd/{AVD_NAME}.ini"), "w").write(f"avd.ini.encoding=UTF-8\npath={AVD_DIR}\ntarget=android-{API}\n")
     open(os.path.join(AVD_DIR, "config.ini"), "w").write(
-        "AvdId=apkrun\nPlayStore.enabled=false\nabi.type=x86_64\navd.ini.encoding=UTF-8\nhw.cpu.arch=x86_64\nhw.cpu.ncore=2\nhw.ramSize=2048\n"
+        f"AvdId={AVD_NAME}\nPlayStore.enabled=false\nabi.type=x86_64\navd.ini.encoding=UTF-8\nhw.cpu.arch=x86_64\nhw.cpu.ncore=2\nhw.ramSize={RAM}\n"
         "hw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\nhw.gpu.enabled=yes\nhw.gpu.mode=swiftshader_indirect\nhw.keyboard=yes\nhw.sdCard=no\n"
         f"disk.dataPartition.size=6442450944\nimage.sysdir.1={IMG}/\ntag.id=google_apis\ntag.display=Google APIs\nshowDeviceFrame=no\n")
     reset_userdata()
@@ -123,6 +151,10 @@ def kvm_usable():
     return os.access("/dev/kvm", os.R_OK | os.W_OK)
 
 def emulator_makes_userdata():
+    if API != 30: return True   # the pre-made /data image below is only known to work on Android 11
+    return _makes_userdata_30()
+
+def _makes_userdata_30():
     """With KVM and enough disk the emulator builds /data itself on the first boot (-wipe-data), as Android Studio does.
     The pre-made ext4 image below does NOT work with KVM: Android 11 then takes the "mount existing /data" path, finds no
     metadata-encryption key and never mounts /data (vold: "No key found", cryptfs mountFstab failed, zygote restart loop).
@@ -223,7 +255,7 @@ def boot(a):
         if getattr(a, "fresh", False) or not os.path.exists(os.path.join(AVD_DIR, "userdata-qemu.img")): reset_userdata()
         wipe = [] if os.path.exists(os.path.join(AVD_DIR, "userdata-qemu.img")) else ["-wipe-data"]   # KVM: the emulator makes /data
         cmd = [EMU, "-avd", AVD_NAME, "-no-window", "-no-audio", "-no-snapshot", "-no-metrics", "-gpu", "swiftshader_indirect",
-               "-no-boot-anim", "-memory", "2048", "-cores", "2"] + wipe + ([] if kvm_usable() else ["-accel", "off"])
+               "-no-boot-anim", "-memory", RAM, "-cores", "2"] + wipe + ([] if kvm_usable() else ["-accel", "off"])
         if wipe: log("KVM: the emulator creates /data itself on this first boot (-wipe-data)")
         logf = open(os.path.expanduser("~/apkrun-emulator.log"), "w")
         subprocess.Popen(cmd, env=env, stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -865,7 +897,7 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
 def finish(a, apk, pkg, res, out, t0):
     P = sum(r["status"] == "PASS" for r in res); F = sum(r["status"] == "FAIL" for r in res); W = sum(r["status"] == "WARN" for r in res)
     st = load_state(); h = host_report()
-    L = [f"APK: {os.path.basename(apk)}   package={pkg}   mode=android-emulator (REAL Android 11 / API 30 x86_64 google_apis, {'KVM' if kvm_usable() else 'software CPU emulation'})   apkrun {VERSION}",
+    L = [f"APK: {os.path.basename(apk)}   package={pkg}   mode=android-emulator (REAL {ANDROID_NAME} / API {API} x86_64 google_apis, {'KVM' if kvm_usable() else 'software CPU emulation'})   apkrun {VERSION}",
          f"host: {h}   boot_seconds={st.get('boot_seconds')}", ""]
     for r in res:
         L.append(f"[{r['status']}] {r['name']}")
@@ -887,7 +919,7 @@ def finish(a, apk, pkg, res, out, t0):
     L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn   wall {time.time()-t0:.1f}s", "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
     text = "\n".join(L); open(os.path.join(out, "report.txt"), "w").write(text + "\n")
     json.dump({"tool": "apkrun", "tool_version": VERSION, "schema_version": REPORT_SCHEMA,
-               "apk": apk, "package": pkg, "mode": "android-emulator", "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
+               "apk": apk, "package": pkg, "mode": "android-emulator", "android_api": API, "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
     import report_html
     report_html.write(out)
     print(text); print(f"\nreports: {out}/report.txt , report.json , report.html , logcat.txt , screen.png" + (" , screens/tap-*.png" if os.path.isdir(os.path.join(out, "screens")) else ""))
@@ -895,7 +927,7 @@ def finish(a, apk, pkg, res, out, t0):
 
 def status(a=None):
     up = emu_pid() is not None
-    info = {"host": host_report(), "sdk_present": os.path.exists(EMU), "emulator_running": up, "booted": booted() if up else False, "state": load_state()}
+    info = {"host": host_report(), "android": f"{ANDROID_NAME} (API {API})", "sdk_present": os.path.exists(EMU) and os.path.isdir(os.path.join(SDK, IMG)), "emulator_running": up, "booted": booted() if up else False, "state": load_state()}
     if up:
         info["guard_running"] = guard_running()
         info["watchdog_deferred"] = guard_log().count("WATCHDOG_DEFERRED")

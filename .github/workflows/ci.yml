@@ -335,3 +335,14 @@ jobs:
       explore: 0
       report-name: compose
       tool-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  # The same reusable workflow on Android 14 (API 34): the image comes from the runner's own sdkmanager.
+  android14:
+    name: Android 14 emulator
+    uses: ./.github/workflows/apk-test.yml
+    with:
+      apk: apk-runner/samples/good.apk
+      backend: emulator
+      emulator-api: 34
+      report-name: android14
+      tool-ref: ${{ github.event.pull_request.head.sha || github.sha }}

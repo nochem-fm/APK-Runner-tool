@@ -47,6 +47,10 @@ on:
         description: Emulator, time limit for explore
         type: number
         default: 10
+      emulator-api:
+        description: "Android version of the emulator: 30 (Android 11, default) or 34 (Android 14, image from Google's sdkmanager)"
+        type: number
+        default: 30
       report-name:
         description: Prefix of the artifact names (change it when a workflow calls this one more than once)
         type: string
@@ -175,7 +179,7 @@ jobs:
           if [ "$rc" != "0" ]; then echo "::error::Robolectric reported a failure (exit $rc); see the report above"; exit 1; fi
 
   emulator:
-    name: Emulator (Android 11, KVM)
+    name: Emulator (${{ inputs.emulator-api == 34 && 'Android 14' || 'Android 11' }}, KVM)
     needs: robolectric
     if: >-
       always() && (inputs.backend == 'emulator' || inputs.backend == 'both' ||
@@ -190,7 +194,12 @@ jobs:
       EXPLORE: ${{ inputs.explore }}
       EXPLORE_MINUTES: ${{ inputs.explore-minutes }}
       OUT: ${{ github.workspace }}/apkrun-report/emulator
+      APKRUN_EMU_API: ${{ inputs.emulator-api }}
     steps:
+      - name: Android SDK of the runner (Android 14 image)
+        if: inputs.emulator-api != 30
+        run: echo "APKRUN_ANDROID_SDK=$ANDROID_HOME" >> "$GITHUB_ENV"
+
       - name: Get the calling repository (the app, scenario files)
         uses: actions/checkout@v4
         with:

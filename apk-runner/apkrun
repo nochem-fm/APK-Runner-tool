@@ -8,7 +8,7 @@ Commands:
   apkrun run app.apk scen.json [--api N]  run your own JSON scenarios
   apkrun selftest                         prove the harness passes a good app AND fails a broken one
   apkrun env                              FIRST COMMAND OF EVERY SESSION: checks the sandbox, picks Robolectric or emulator, prints the sentence to tell the user
-  apkrun android setup|boot|status|run|stop   SECOND WAY: real Android 11 in the Google emulator (slow, no KVM needed)
+  apkrun android setup|boot|status|run|stop   SECOND WAY: real Android 11 in the Google emulator (slow, no KVM needed; --api 34 = Android 14 on KVM runners)
 
 Everything the tool executes is reported; nothing is claimed "tested" that did not run.
 """
@@ -1251,11 +1251,15 @@ def main():
     t = sp.add_parser("selftest"); t.add_argument("--api", type=int, default=34)
     ev = sp.add_parser("env", help="check sandbox strength and choose the tool"); ev.add_argument("--json", action="store_true")
     an = sp.add_parser("android", help="real Android emulator backend"); asp = an.add_subparsers(dest="acmd", required=True)
-    asp.add_parser("setup"); asp.add_parser("status"); asp.add_parser("stop")
-    ab = asp.add_parser("boot"); ab.add_argument("--wait", type=int, default=240, help="seconds to wait per call (tool calls die at 300s; call again until BOOTED)"); ab.add_argument("--fresh", action="store_true", help="wipe /data first")
+    av = argparse.ArgumentParser(add_help=False)
+    av.add_argument("--api", type=int, default=None, choices=(30, 34), help="Android version of the emulator: 30 = Android 11 "
+                    "(default; works in a sandbox) or 34 = Android 14 (needs the Android SDK's sdkmanager and KVM, as on GitHub "
+                    "runners). Same as APKRUN_EMU_API; give the same value to setup, boot and run.")
+    asp.add_parser("setup", parents=[av]); asp.add_parser("status", parents=[av]); asp.add_parser("stop", parents=[av])
+    ab = asp.add_parser("boot", parents=[av]); ab.add_argument("--wait", type=int, default=240, help="seconds to wait per call (tool calls die at 300s; call again until BOOTED)"); ab.add_argument("--fresh", action="store_true", help="wipe /data first")
     ab.add_argument("--full", action="store_true", help="keep all Google apps (default: disable the ones not needed for testing, to save CPU)")
     ab.add_argument("--no-gms", action="store_true", help="also disable Google Play services (faster; apps that need Play services will fail)")
-    ar = asp.add_parser("run"); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=20)
+    ar = asp.add_parser("run", parents=[av]); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=20)
     ar.add_argument("--tap", action="append", help="after launch, in order (repeatable): 'x,y' or 'text:<visible text>'; screenshot after each")
     ar.add_argument("--explore", type=int, default=0, metavar="N", help="tap up to N clickable elements, screen by screen (Compose too), screenshot after each")
     ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow; default 8, 4 is recommended: run turns animations off)")
@@ -1268,6 +1272,7 @@ def main():
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
         return E.env(a)
     if a.cmd == "android":
+        if a.api: os.environ["APKRUN_EMU_API"] = str(a.api)
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
         return {"setup": E.setup, "boot": E.boot, "status": E.status, "run": E.run, "stop": E.stop}[a.acmd](a)
     if a.cmd == "setup": setup(a.api); return 0

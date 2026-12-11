@@ -4,6 +4,13 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.9 (2026-12-11)
+
+- **Android 14 emulator**: `apkrun android setup|boot|run --api 34` (or `APKRUN_EMU_API=34`) runs the app on Android 14
+  (API 34, x86_64 google_apis, 3 GB RAM). Its image is installed by the Android SDK's own `sdkmanager`, as found on
+  GitHub runners (licences accepted by the runner image, not by apkrun), and it needs KVM. The default stays Android 11,
+  which also works in a sandbox. The reusable workflow and the template take `emulator-api: 34`; CI runs good.apk on it.
+
 ## 1.1.8 (2026-12-11)
 
 - **Robolectric failures checked on the real device**: when the reusable workflow (`apk-test.yml`) runs the emulator

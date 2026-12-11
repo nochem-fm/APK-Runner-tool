@@ -22,6 +22,9 @@ on:
       locale:
         description: Optional locale, e.g. he
         default: ""
+      emulator-api:
+        description: Emulator Android version, 30 (Android 11) or 34 (Android 14)
+        default: "30"
 
 jobs:
   test:
@@ -31,3 +34,4 @@ jobs:
       backend: ${{ inputs.backend || 'auto' }}
       scenarios: ${{ inputs.scenarios || '' }}
       locale: ${{ inputs.locale || '' }}
+      emulator-api: ${{ fromJSON(inputs.emulator-api || '30') }}
