@@ -383,12 +383,25 @@ def _run(a):
     rc, log_all = adb(*logcat_args, timeout=120)
     open(os.path.join(out, "logcat.txt"), "w").write(log_all)
     # did the app's own activities finish themselves? (Android 11: wm_finish_activity ... ,app-request)
-    fin = sorted({m.group(1) for m in re.finditer(r"wm_finish_activity: \[[^\]]*?(" + re.escape(pkg) + r"/[^,\]]+),app-request", log_all)})
+    # A splash/router screen that opens the next screen of the app and then finishes is normal, not a protection check
+    # (File Manager Pro 2026-12-11: MainActivity -> FirstLaunchOnboardingActivity, then finish; it was reported as
+    # "closed its own activity ... do not bypass", while the app went on running for 25 taps).
+    ev = [(m.group(1), m.group(2)) for m in re.finditer(r"(wm_create_activity|wm_finish_activity): \[[^\]]*?(" + re.escape(pkg) + r"/[^,\]]+)", log_all)]
+    fin, handed = [], []
+    for k, (kind, act) in enumerate(ev):
+        if kind != "wm_finish_activity" or not re.search(r"wm_finish_activity: \[[^\]]*?" + re.escape(act) + r",app-request", log_all): continue
+        born = max([j for j in range(k) if ev[j] == ("wm_create_activity", act)], default=-1)
+        nxt = [a for kd, a in ev[born + 1:k] if kd == "wm_create_activity" and a != act]   # opened by this screen before it closed
+        (handed if nxt else fin).append(act + (f" -> {nxt[-1].split('/')[-1]}" if nxt else ""))
+    fin, handed = sorted(set(fin)), sorted(set(handed))
     resumed = re.search(r"wm_on_resume_called: \[[^\]]*" + re.escape(pkg), log_all)
+    if handed and not fin:
+        add("app activity handed over", "PASS", "a screen of the app opened the next one and then closed itself (splash/router "
+            "pattern, normal): " + ", ".join(handed))
     if fin:
         add("app activity stayed open", "WARN", "the app closed its own activity right after launch (finish(), reason app-request): " + ", ".join(fin)
             + ". This is the app's decision (e.g. a device/protection check), not an emulator crash; the screenshot then shows something else. Do not bypass it.")
-    elif resumed:
+    elif resumed and not handed:
         add("app activity resumed", "PASS", "wm_on_resume_called for " + pkg)
     fatal = [l for l in log_all.splitlines() if "FATAL EXCEPTION" in l or ("ANR in " + pkg) in l or (" E AndroidRuntime" in l and pkg in l)]
     if fatal:

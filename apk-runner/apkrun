@@ -674,16 +674,32 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     abis = (meta.get("native_libs") or {}).get("abis") or []
     # --add-opens java.util: R8 desugaring's j$.util.DesugarCollections reads Collections$SynchronizedCollection.mutex by
     # reflection (Android allows it); Java 17+ modules refused -> 78 of VLC's screens could not open (2026-12-11)
+    STALLED = [False]
     def jvm(scen_file):
         cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-Djava.security.manager=allow", "--add-opens", "java.base/java.util=ALL-UNNAMED", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true",
                f"-XX:ErrorFile={os.path.join(run_dir, 'hs_err_%p.log')}",
                f"-Drobolectric.dependency.dir={os.path.join(DEPS, 'android-all')}", f"-Dapkrun.scenarios={scen_file}", f"-Dapkrun.outdir={res_dir}",
                "-cp", ":".join(cp), "org.junit.runner.JUnitCore", "apkrun.Harness"]
-        try:
-            rc, o = sh(cmd, timeout=timeout, env=env)
-            return rc, o, False
-        except subprocess.TimeoutExpired as e:
-            return -9, (e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")), True
+        # VLC 2026-12-11: VideoPlayerActivity never returned; the whole run waited out the 900 s timeout and the 66 scenarios
+        # after it were lost. Now a JVM that writes no new result for APKRUN_SCENARIO_STALL s (default 180, counted from its
+        # first result: start-up of a big app can be slow) is stopped; that scenario is reported as hung, the rest run again.
+        stall = float(os.environ.get("APKRUN_SCENARIO_STALL", "180"))
+        logf = os.path.join(run_dir, "jvm-current.log")
+        def nres(): return len(glob.glob(os.path.join(res_dir, "result-*.json")))
+        with open(logf, "w") as lf:
+            p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env)
+            start = last = time.time(); seen = nres(); first = None; why = None
+            while p.poll() is None:
+                time.sleep(2)
+                n = nres()
+                if n != seen: seen, last = n, time.time(); first = first or last
+                if time.time() - start > timeout: why = "timeout"
+                elif first and time.time() - last > stall: why = "stall"
+                if why: p.kill(); p.wait(); break
+        o = open(logf, errors="replace").read()
+        STALLED[0] = (why == "stall")
+        if why == "stall": o += f"\nAPKRUN_STALL no new result for {stall:.0f} s: the scenario that was running did not return (hang)\n"
+        return (p.returncode if why is None else -9), o, why == "timeout"
     for f in glob.glob(os.path.join(run_dir, "hs_err_*.log")): os.remove(f)
     t0 = time.time()
     rc, out, timed_out = jvm(scen_p)
@@ -697,7 +713,7 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         errs = sorted(glob.glob(os.path.join(run_dir, "hs_err_*.log")), key=os.path.getmtime)
         # an app thread's stack that mentions callApplicationOnCreate is no proof that onCreate threw: when the JVM itself
         # aborted (hs_err file; Nova 2026-12-11, GC oop map of a converted method) all 339 scenarios were labeled app_start
-        if not missing or ("callApplicationOnCreate" in out and not errs): break
+        if not missing or ("callApplicationOnCreate" in out and not errs and not STALLED[0]): break
         info = ""
         if errs:
             txt = open(errs[-1], errors="replace").read()
@@ -718,6 +734,18 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
             info = f"The JVM {how} with no crash report" + (" (an exit code means some code called System.exit/Runtime.halt)" if 0 <= rc <= 128 else
                     " (SIGKILL usually = the kernel's out-of-memory killer)" if rc in (-9, 137) else "")
         i0 = missing[0]
+        if STALLED[0]:
+            crashed[i0] = (f"HANG: this scenario did not return for {os.environ.get('APKRUN_SCENARIO_STALL', '180')} s, so the JVM "
+                           "was stopped and the scenarios after it ran in a new JVM. A screen that waits forever here (native player, "
+                           "network, a lock): check it in the emulator.")
+            rest = missing[1:]
+            if not rest: break
+            log(f"scenario {i0} ({scenarios[i0]['name']}) hung; re-running {len(rest)} scenario(s) in a new JVM")
+            sub = os.path.join(run_dir, f"scenarios-rerun{attempt}.json")
+            json.dump({"package": meta["package"], "scenarios": [dict(scenarios[i], _index=i) for i in rest]}, open(sub, "w"), ensure_ascii=False, indent=1)
+            rc, o2, timed_out = jvm(sub)
+            out += "\n\n===== re-run after a hung scenario =====\n" + o2
+            continue
         if i0 not in first_crash:
             first_crash[i0] = (info or clean(out)[-1500:]); rest = missing
         else:
@@ -770,6 +798,8 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                 r.setdefault("notes", []).append("the JVM aborted the first time this scenario ran (a timing-dependent rejection of a "
                     "converted method, not app behaviour); this result is from the retry in a new JVM")
             results.append(r)
+        elif i in crashed and crashed[i].startswith("HANG:"):
+            results.append({"name": s["name"], "status": "WARN", "category": "hang", "stack": crashed[i]})
         elif i in crashed and crashed[i].startswith("The app called System.exit"):
             native = re.search(r"loadLibrar|LibraryLoader|SoLoader|NativeLoader|System\.load", crashed[i])
             results.append({"name": s["name"], "status": "SKIP" if native else "WARN", "category": "native" if native else "app-exit",
