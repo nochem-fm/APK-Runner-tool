@@ -471,6 +471,10 @@ def ui_nodes():
         for k in ("text", "content-desc"):
             if x.get(k): x.set(k, x.get(k).translate(bidi))
     def texts(n): return [t for t in (x.get("text") or x.get("content-desc") for x in n.iter("node")) if t]
+    # rows of a ListView-based popup/dropdown (VLC "Group by name | Group by folder", 2026-12-11) are not clickable
+    # themselves: the list handles the tap. Direct children of a list are tap targets.
+    in_list = {id(c) for p in root.iter("node") if re.search(r"(ListView|GridView|Spinner)$", p.get("class") or "")
+               for c in p.findall("node")}
     res = []
     for n in root.iter("node"):
         m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds") or "")
@@ -480,7 +484,7 @@ def ui_nodes():
         # rows of a single/multi-choice dialog (CheckedTextView in a ListView) and bare switches are checkable but not
         # clickable: the list handles the tap. OgenPlay 2026-12-11 "איזה סינון יש במכשיר?": 6 options, explore saw
         # "no buttons", waited 52 s and pressed BACK. A user taps them, so they count as tappable.
-        res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true" or (n.get("checkable") == "true" and n.get("enabled") != "false"), "enabled": n.get("enabled") != "false", "text": n.get("text") or "",
+        res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true" or ((n.get("checkable") == "true" or id(n) in in_list) and n.get("enabled") != "false"), "enabled": n.get("enabled") != "false", "text": n.get("text") or "",
                     "desc": n.get("content-desc") or "", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
                     "bounds": n.get("bounds"), "long": n.get("long-clickable") == "true", "checkable": n.get("checkable") == "true", "checked": n.get("checked") == "true", "scroll": n.get("scrollable") == "true",
                     "rect": (x1, y1, x2, y2)})
