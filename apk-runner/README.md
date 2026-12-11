@@ -46,6 +46,13 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 | fail | `message` (forces a failure) |
 | explore | `activity`, optional `max` (12): taps every clickable view once, each on a fresh launch; records started activity / toast / dialog / finish / crash per tap (`smoke --explore` adds one per activity) |
 
+Jetpack Compose: `click`, `set_text`, `assert_text` and `assert_exists` also find Compose elements, through the semantics
+tree: `text` (contained in the node's text), `desc` (content description) or `id` (the `testTag`). A Compose click runs
+the node's OnClick action and `set_text` its SetText action, as compose-ui-test does. `samples/src/compose` and
+`scenarios/compose.json` show it (CI builds that app; it needs Google Maven).
+
+The same file runs on the emulator: `apkrun android run app.apk --scenarios file.json` (see below).
+
 Smoke mode generates: Application start; per Activity launch + view tree + rotate + full lifecycle; per Service start/stop;
 per Receiver deliver each declared action; per Provider create. Internal (non-exported) activities may legitimately need
 extras - read the failure before assuming a bug.
@@ -257,6 +264,30 @@ a different signing key is reported and the old copy uninstalled), HOME, monkey 
 process-alive check, **did the app close its own activity** (`wm_finish_activity ... app-request` -> WARN), logcat crash/ANR scan
 (main, system, crash, events buffers), tap steps, screenshot, `su 0 id` check. Pass `--package` (from `apkrun inspect`): it makes
 repeated runs fast. Use a tool-call timeout of 600 s: a first install + launch took 5-7 min. Report format as above (`report.txt`, `report.json`, `logcat.txt`, `screen.png`).
+
+### Scenarios on the emulator (`--scenarios file.json`)
+`apkrun android run app.apk --scenarios file.json` runs the scenario format above on the real device, after the launch
+check: each scenario starts with the app stopped, steps wait for the screen (or the device state) instead of a fixed
+sleep, and the first failing step ends the scenario with a screenshot. Supported: `launch_main`, `launch`, `click`,
+`long_click`, `set_text` (any language: pasted through the clipboard by `android/SetClip.java`), `assert_text`
+(`equals`, `contains`, `regex` = whole text, `matches` = part), `assert_exists`, `assert_gone`,
+`assert_activity_started`, `assert_log`, `start_service`, `broadcast`, `deliver_receiver`, `grant`, `back`, `home`,
+`wait`, `screenshot`, `dump`, `rotate`, `fail`, and device simulation:
+
+| op | fields | how | checked |
+|---|---|---|---|
+| sim_call | `number`, `action` ring / accept / end | emulator console `gsm call/accept/cancel` | telephony state RINGING / OFFHOOK / IDLE |
+| sim_sms | `from`, `text` | console `sms send` | console answer |
+| sim_network | `connected`, `wifi`, `mobile` | `svc wifi/data` | `dumpsys connectivity` active network |
+| sim_location | `lat`, `lon` | console `geo fix` | console answer |
+| sim_battery | `level`, `charging` | `dumpsys battery set/unplug` (reset after the run) | `dumpsys battery` |
+| sim_telephony | `call_state`, `incoming_number` | the Robolectric step, mapped to sim_call | as sim_call |
+
+Differences from Robolectric: the emulator reads what is on the screen, so after a click opens a new screen, check the
+new screen (Robolectric can still read the old one). `call`, `assert_shell`, `assert_toast` and the lifecycle steps
+do not run on the emulator: they are listed as NOT RUN and make the scenario a WARN. The file's `locale` is not applied
+(the emulator keeps English). `start_service` reaches exported services only (adb runs as the shell user).
+`scenarios/good_emulator.json` is the example CI runs.
 
 ### Workarounds baked in (needed in 1-CPU and 4-CPU sandboxes without KVM)
 - Emulator refuses <2 host CPUs -> tiny LD_PRELOAD shim (`~/.apkrun-shim/libncpu.so`, needs gcc) reports 2 CPUs.

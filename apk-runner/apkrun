@@ -997,8 +997,10 @@ def finish(args, meta, results, dur, mode, api, locale, jvm_out):
         shutil.copytree(src_s, os.path.join(out, "screens"), dirs_exist_ok=True)
         text += "\nSCREENSHOTS (real rendering, " + os.path.join(out, "screens") + "): " + ", ".join(sorted(os.listdir(src_s)))
         open(os.path.join(out, "report.txt"), "w").write(text + "\n")
+    sys.path.insert(0, os.path.join(ROOT, "py")); import report_html
+    report_html.write(out)
     print(text)
-    print(f"\nreports: {out}/report.txt , report.json , jvm-output.txt")
+    print(f"\nreports: {out}/report.txt , report.json , report.html (one page with the screenshots) , jvm-output.txt")
     return 1 if F else 0
 
 # ------------------------------------------------------------------ commands
@@ -1122,6 +1124,7 @@ def main():
     ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow; default 8, 4 is recommended: run turns animations off)")
     ar.add_argument("--a11y", action="store_true", help="enable the app's accessibility service(s) as Settings does and run a gesture battery, compared with a control run with the service off");
     ar.add_argument("--ime", action="store_true", help="keyboard apps: enable and select the app's keyboard, open a text field, tap its keys, check the text, restore the old keyboard")
+    ar.add_argument("--scenarios", default=None, metavar="FILE.json", help="run a scenario file (same format as `apkrun run`) on the real device after launch: clicks, text, asserts, simulated call/SMS/network/location/battery")
     ar.add_argument("--explore-minutes", type=int, default=20, help="time limit for --explore"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "env":

@@ -444,6 +444,12 @@ def _run(a):
     if a.tap or a.explore:
         os.makedirs(shots, exist_ok=True)
         for f in os.listdir(shots): os.remove(os.path.join(shots, f))
+    if getattr(a, "scenarios", None):
+        import emu_scenarios
+        os.makedirs(shots, exist_ok=True)
+        for f in os.listdir(shots):
+            if f.startswith("scen"): os.remove(os.path.join(shots, f))
+        emu_scenarios.run_all(pkg, os.path.abspath(a.scenarios), shots, min(a.tap_wait, 4), add)
     for i, step in enumerate(a.tap or [], 1):
         taps.append(tap_step(pkg, step, i, shots, a.tap_wait, add))
     global APP_LABEL
@@ -518,7 +524,7 @@ def ui_nodes():
         # clickable: the list handles the tap. OgenPlay 2026-12-11 "איזה סינון יש במכשיר?": 6 options, explore saw
         # "no buttons", waited 52 s and pressed BACK. A user taps them, so they count as tappable.
         res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true" or ((n.get("checkable") == "true" or id(n) in in_list) and n.get("enabled") != "false"), "enabled": n.get("enabled") != "false", "text": n.get("text") or "",
-                    "desc": n.get("content-desc") or "", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
+                    "desc": n.get("content-desc") or "", "rid": n.get("resource-id") or "", "focused": n.get("focused") == "true", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
                     "bounds": n.get("bounds"), "long": n.get("long-clickable") == "true", "checkable": n.get("checkable") == "true", "checked": n.get("checked") == "true", "cls": n.get("class") or "", "scroll": n.get("scrollable") == "true",
                     "rect": (x1, y1, x2, y2)})
     return res
@@ -680,11 +686,15 @@ POSITIVE = re.compile(r"(?i)^(allow|allow all the time|while using the app|only 
 APP_LABEL = None   # set by run() from the APK (aapt2), used to pick the app in "choose an app" dialogs
 
 def apk_package(apk):
-    """package name from the APK's manifest (aapt2 badging), or None"""
+    """package name from the APK's manifest (aapt2 badging; without aapt2 the binary manifest is read directly), or None.
+    The emulator job of CI has no Robolectric deps, so no aapt2: a second `run` of the same APK (a reinstall adds no new
+    package) ended in "detect package FAIL" (2026-12-11)."""
     try:
         import a11y
         a = a11y.aapt2()
-        if not a: return None
+        if not a:
+            import axml
+            return axml.package_name(apk)
         o = subprocess.run([a, "dump", "badging", apk], capture_output=True, text=True, timeout=120, errors="replace").stdout
         m = re.search(r"^package: name='([^']+)'", o, re.M)
         return m.group(1) if m else None
@@ -878,7 +888,9 @@ def finish(a, apk, pkg, res, out, t0):
     text = "\n".join(L); open(os.path.join(out, "report.txt"), "w").write(text + "\n")
     json.dump({"tool": "apkrun", "tool_version": VERSION, "schema_version": REPORT_SCHEMA,
                "apk": apk, "package": pkg, "mode": "android-emulator", "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
-    print(text); print(f"\nreports: {out}/report.txt , report.json , logcat.txt , screen.png" + (" , screens/tap-*.png" if os.path.isdir(os.path.join(out, "screens")) else ""))
+    import report_html
+    report_html.write(out)
+    print(text); print(f"\nreports: {out}/report.txt , report.json , report.html , logcat.txt , screen.png" + (" , screens/tap-*.png" if os.path.isdir(os.path.join(out, "screens")) else ""))
     return 1 if F else 0
 
 def status(a=None):

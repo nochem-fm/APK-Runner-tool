@@ -1,0 +1,32 @@
+{"scenarios": [
+ {"name": "main flow on the device: type Hebrew, tap Go, the second screen shows it", "steps": [
+   {"op": "launch_main"},
+   {"op": "assert_text", "id": "title", "equals": "Hello"},
+   {"op": "set_text", "id": "input", "value": "נוחעם"},
+   {"op": "click", "id": "go"},
+   {"op": "assert_activity_started", "activity": ".SecondActivity"},
+   {"op": "assert_text", "contains": "2nd:נוחעם"},
+   {"op": "assert_log", "contains": "clicked with נוחעם"},
+   {"op": "back"},
+   {"op": "assert_text", "id": "title", "equals": "Hi נוחעם"}
+ ]},
+ {"name": "broadcast reaches the app's receiver", "steps": [
+   {"op": "deliver_receiver", "receiver": ".MyReceiver", "action": "com.example.good.PING"},
+   {"op": "assert_log", "contains": "received com.example.good.PING"}
+ ]},
+ {"name": "device simulation: offline, low battery, GPS fix, SMS, incoming call, back online", "steps": [
+   {"op": "launch_main"},
+   {"op": "sim_network", "connected": false},
+   {"op": "sim_battery", "level": 5, "charging": false},
+   {"op": "sim_location", "lat": 31.7683, "lon": 35.2137},
+   {"op": "sim_sms", "from": "+972501234567", "text": "hello"},
+   {"op": "sim_call", "number": "0501112222"},
+   {"op": "sim_call", "number": "0501112222", "action": "end"},
+   {"op": "sim_network", "connected": true},
+   {"op": "screenshot", "name": "after-simulation"}
+ ]},
+ {"name": "MUST FAIL: wrong text on the device", "steps": [
+   {"op": "launch_main"},
+   {"op": "assert_text", "id": "title", "equals": "Bonjour", "timeout": 5}
+ ]}
+]}

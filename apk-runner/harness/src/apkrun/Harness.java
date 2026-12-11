@@ -337,21 +337,37 @@ public class Harness {
                 break;
             }
             case "click": {
-                View v = find(st);
+                View v = findOrNull(st);
+                if (v == null) {   // a Jetpack Compose element: run its semantics OnClick, as compose-ui-test does
+                    SemHit h = composeFind(st, "OnClick");
+                    if (h == null) throw new AssertionError("view not found (Views and Compose): " + st + "\n" + dumpTree());
+                    semAction(h.cfg.get("OnClick"));
+                    idle(); frames(10);
+                    events.add("clicked compose " + h.label());
+                    break;
+                }
                 if (!v.performClick()) events.add("click: view has no click handler: " + describe(v));
                 idle();
                 events.add("clicked " + describe(v));
                 break;
             }
             case "set_text": {
-                View v = find(st);
+                View v = findOrNull(st);
+                if (v == null) {   // a Compose TextField: its semantics SetText action, as performTextReplacement does
+                    SemHit h = composeFind(st, "SetText");
+                    if (h == null) throw new AssertionError("text field not found (Views and Compose): " + st + "\n" + dumpTree());
+                    semAction(h.cfg.get("SetText"), annotated(str(st, "value")));
+                    idle(); frames(10);
+                    events.add("set text on compose " + h.label());
+                    break;
+                }
                 if (!(v instanceof TextView)) throw new AssertionError("set_text: not a TextView: " + describe(v));
                 ((TextView) v).setText(str(st, "value"));
                 events.add("set text on " + describe(v));
                 break;
             }
             case "assert_text": assertText(st); break;
-            case "assert_exists": find(st); break;
+            case "assert_exists": if (findOrNull(st) == null && composeFind(st, null) == null) find(st); break;
             case "assert_activity_started": {
                 String want = component(str(st, "activity"));
                 collect();
@@ -1101,10 +1117,14 @@ public class Harness {
     private void assertText(JsonObject st) {
         String actual;
         if (st.has("id") || st.has("text") || st.has("desc")) {
-            View v = find(st);
-            actual = v instanceof TextView ? String.valueOf(((TextView) v).getText()) : String.valueOf(v.getContentDescription());
+            View v = findOrNull(st);
+            SemHit h = v == null ? composeFind(st, null) : null;
+            if (v == null && h == null) v = find(st);   // throws with the tree
+            actual = h != null ? h.text() : v instanceof TextView ? String.valueOf(((TextView) v).getText()) : String.valueOf(v.getContentDescription());
         } else {
-            actual = allText(root());
+            layoutRoot();
+            List<String> t = new ArrayList<>(); composeWalk(root(), null, t);
+            actual = allText(root()) + (t.isEmpty() ? "" : "\n" + String.join("\n", t));
         }
         if (st.has("equals") && !actual.equals(str(st, "equals")))
             throw new AssertionError("text is '" + actual + "', expected equals '" + str(st, "equals") + "'");
@@ -1127,6 +1147,104 @@ public class Harness {
         }
         if (found == null) throw new AssertionError("view not found: " + st + "\n" + dumpTree());
         return found;
+    }
+
+    private View findOrNull(JsonObject st) {
+        try { return find(st); } catch (AssertionError e) { return null; } catch (RuntimeException e) { return null; }
+    }
+
+    /** a Jetpack Compose semantics node that a scenario step names: text (contained in its Text or EditableText),
+     *  desc (ContentDescription) or id (its testTag, which is also its resource id on a device when
+     *  testTagsAsResourceId is on). The merged tree is searched, so a Button carries the text of its label and is
+     *  found before the label itself. need = a semantics action the node must have (OnClick, SetText) or null. */
+    private static final class SemHit {
+        View host; java.util.Map<String, Object> cfg = new java.util.LinkedHashMap<>(); List<String> texts = new ArrayList<>(); String tag;
+        String text() { return String.join(" ", texts); }
+        String label() { return "\"" + (texts.isEmpty() ? (tag != null ? "tag " + tag : "?") : text()) + "\""; }
+    }
+
+    private SemHit composeFind(JsonObject st, String need) {
+        layoutRoot();
+        List<SemHit> all = new ArrayList<>();
+        composeNodes(root(), all);
+        for (SemHit h : all) {
+            if (need != null && !h.cfg.containsKey(need)) continue;
+            if (st.has("id") && !str(st, "id").replace("@+id/", "").replace("@id/", "").equals(h.tag)) continue;
+            if (st.has("text") && !h.text().contains(str(st, "text"))) continue;
+            if (st.has("desc")) {
+                Object d = h.cfg.get("ContentDescription");
+                if (d == null || !String.valueOf(d).contains(str(st, "desc"))) continue;
+            }
+            if (st.has("id") || st.has("text") || st.has("desc")) return h;
+        }
+        return null;
+    }
+
+    private void composeNodes(View v, List<SemHit> out) {
+        if (v.getVisibility() != View.VISIBLE) return;
+        if (v.getClass().getName().equals("androidx.compose.ui.platform.AndroidComposeView")) {
+            try {
+                Object owner = v.getClass().getMethod("getSemanticsOwner").invoke(v);
+                semCollect(v, owner.getClass().getMethod("getRootSemanticsNode").invoke(owner), out, 0);
+            } catch (Throwable t) { notes.add("scenario: could not read the Compose semantics tree: " + rootCause(t)); }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) composeNodes(g.getChildAt(i), out);
+        }
+    }
+
+    private void semCollect(View host, Object node, List<SemHit> out, int depth) throws Exception {
+        if (depth > 80) return;
+        SemHit h = new SemHit(); h.host = host;
+        for (Object e : (Iterable<?>) node.getClass().getMethod("getConfig").invoke(node)) {
+            java.util.Map.Entry<?, ?> en = (java.util.Map.Entry<?, ?>) e;
+            String key = String.valueOf(en.getKey().getClass().getMethod("getName").invoke(en.getKey()));
+            Object val = en.getValue();
+            h.cfg.put(key, val);
+            if (key.equals("TestTag")) h.tag = String.valueOf(val);
+            if (key.equals("Text") || key.equals("EditableText")) {
+                if (val instanceof Iterable) { for (Object x : (Iterable<?>) val) if (x != null) h.texts.add(x.toString()); }
+                else if (val != null) h.texts.add(val.toString());
+            }
+        }
+        if (!h.cfg.isEmpty()) out.add(h);
+        for (Object c : (List<?>) node.getClass().getMethod("getChildren").invoke(node)) semCollect(host, c, out, depth + 1);
+    }
+
+    /** run a semantics AccessibilityAction (its `action` is a Kotlin function) with the given arguments */
+    private void semAction(Object accessibilityAction, Object... args) throws Exception {
+        Object fn = accessibilityAction.getClass().getMethod("getAction").invoke(accessibilityAction);
+        if (fn == null) throw new AssertionError("the Compose element has no action to run");
+        for (java.lang.reflect.Method m : fn.getClass().getMethods()) {
+            if (!m.getName().equals("invoke") || m.getParameterCount() != args.length) continue;
+            m.setAccessible(true);
+            try { m.invoke(fn, args); return; }
+            catch (java.lang.reflect.InvocationTargetException e) { throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e; }
+        }
+        throw new AssertionError("the Compose action takes another number of arguments than " + args.length);
+    }
+
+    /** androidx.compose.ui.text.AnnotatedString(text) by reflection: its constructors differ between Compose versions */
+    private Object annotated(String text) throws Exception {
+        Class<?> c = Class.forName("androidx.compose.ui.text.AnnotatedString", true, activity().getClassLoader());
+        for (java.lang.reflect.Constructor<?> k : c.getConstructors()) {
+            Class<?>[] p = k.getParameterTypes();
+            if (p.length == 1 && p[0] == String.class) return k.newInstance(text);
+        }
+        for (java.lang.reflect.Constructor<?> k : c.getDeclaredConstructors()) {
+            Class<?>[] p = k.getParameterTypes();
+            if (p.length >= 1 && p[0] == String.class) {
+                Object[] a = new Object[p.length]; a[0] = text;
+                for (int i = 1; i < p.length; i++) {
+                    if (p[i] == List.class) a[i] = java.util.Collections.emptyList();
+                    else if (p[i] == int.class) a[i] = 0;   // Kotlin default-argument mask: none left to defaults (lists are given)
+                }
+                k.setAccessible(true);
+                try { return k.newInstance(a); } catch (Throwable t) { /* try the next */ }
+            }
+        }
+        throw new AssertionError("cannot build AnnotatedString for SetText");
     }
 
     private View search(View v, JsonObject st) {

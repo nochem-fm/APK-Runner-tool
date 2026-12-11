@@ -4,6 +4,18 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.0 (2026-12-11)
+
+- **Scenarios on the emulator:** `apkrun android run app.apk --scenarios file.json` runs the same scenario files as
+  Robolectric on the real device, with typing in any language and device simulation (incoming call, SMS, network
+  off and on, GPS fix, battery). Steps wait for the screen or the device instead of fixed sleeps.
+- **Compose in Robolectric scenarios:** `click`, `set_text`, `assert_text` and `assert_exists` find Jetpack Compose
+  elements by text, content description or testTag.
+- **GitHub Actions:** the reusable workflow runs scenario files on both backends, takes the APK from a build job's
+  artifact, and CI builds and tests a Compose sample app.
+- The emulator reads the package name from the APK itself when aapt2 is not there.
+- `report.html` next to every report: the counts, each result (failures open) and the screenshots on one page.
+
 ## 1.0.0 (2026-12-11)
 
 First numbered version. What it holds:

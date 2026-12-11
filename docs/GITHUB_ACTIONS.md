@@ -71,8 +71,8 @@ jobs:
       backend: both
 ```
 
-Inputs: `apk` (required), `apk-artifact`, `backend` (`auto`, `robolectric`, `emulator`, `both`), `scenarios`
-(Robolectric scenario JSON), `api` (28 to 36), `locale`, `explore` (emulator taps, 0 = launch only),
+Inputs: `apk` (required), `apk-artifact`, `report-name` (artifact name prefix), `backend` (`auto`, `robolectric`, `emulator`, `both`), `scenarios`
+(scenario JSON, run on both backends), `api` (28 to 36), `locale`, `explore` (emulator taps, 0 = launch only),
 `explore-minutes`, `tool-ref` (branch, tag or commit of this repository). Outputs: `robolectric` and `emulator`, the
 one-line counts.
 
@@ -83,5 +83,5 @@ one-line counts.
   (4 CPU): boot 32 to 40 s. A private repository's runner has less disk; if the emulator does not boot there, open an issue.
 - **Minutes:** free and unlimited on public repositories. Private repositories use the account's Actions minutes; a run
   with both backends takes about 6 to 10 minutes.
-- The emulator backend explores (taps, gestures, system dialogs); scenario JSON files run on Robolectric only for now.
+- Scenario JSON files run on both backends; the emulator also explores (taps, gestures, system dialogs).
 - The app and its reports stay in your repository's run; artifacts are kept 14 days.

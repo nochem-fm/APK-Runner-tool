@@ -1,0 +1,12 @@
+{"scenarios": [
+ {"name": "Compose: type Hebrew into a TextField, tap Go, the greeting shows it", "steps": [
+   {"op": "launch_main"},
+   {"op": "assert_text", "id": "title", "equals": "Hello Compose"},
+   {"op": "set_text", "id": "input", "value": "נוחעם"},
+   {"op": "click", "id": "go"},
+   {"op": "assert_text", "id": "greeting", "equals": "Hi נוחעם"},
+   {"op": "assert_log", "contains": "clicked with נוחעם"},
+   {"op": "click", "text": "Go"},
+   {"op": "assert_exists", "text": "Hi נוחעם"}
+ ]}
+]}

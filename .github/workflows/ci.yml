@@ -54,7 +54,7 @@ jobs:
         if: matrix.api == 34
         run: python3 .github/ci/check_samples.py
 
-      - name: wdguard.jar matches WatchdogGuard.java
+      - name: wdguard.jar matches android/*.java
         if: matrix.api == 34
         working-directory: apk-runner
         run: |
@@ -63,10 +63,10 @@ jobs:
           unzip -qo android/wdguard.jar -d /tmp/a
           unzip -qo /tmp/wdguard-built.jar -d /tmp/b
           if ! cmp /tmp/a/classes.dex /tmp/b/classes.dex; then
-            echo "::error::android/wdguard.jar is not the build of android/WatchdogGuard.java. Run: sh android/build_wdguard.sh"
+            echo "::error::android/wdguard.jar is not the build of android/*.java. Run: sh android/build_wdguard.sh"
             exit 1
           fi
-          echo "wdguard.jar is the build of its source"
+          echo "wdguard.jar is the build of its sources"
 
       - name: Report carries the tool version
         if: matrix.api == 34
@@ -151,6 +151,25 @@ jobs:
         working-directory: apk-runner
         run: python3 apkrun android run samples/gestures.apk --explore 8 --tap-wait 4 --explore-minutes 15
 
+      - name: Scenarios on the device (good.apk, scenarios/good_emulator.json)
+        working-directory: apk-runner
+        run: |
+          set +e
+          python3 apkrun android run samples/good.apk --scenarios scenarios/good_emulator.json --tap-wait 4 --out apkrun-report/good-emulator-scenarios
+          rc=$?
+          set -e
+          python3 - <<'PY'
+          import json
+          r = json.load(open("apkrun-report/good-emulator-scenarios/report.json"))
+          got = {x["name"]: x["status"] for x in r["results"] if x["name"].startswith("scenario: ")}
+          for k, v in got.items(): print(v, k)
+          want_fail = [k for k in got if "MUST FAIL" in k]
+          bad = [k for k, v in got.items() if v != ("FAIL" if "MUST FAIL" in k else "PASS")]
+          assert len(got) == 4 and len(want_fail) == 1 and not bad, f"unexpected scenario results: {bad or got}"
+          print("scenarios as expected: 3 PASS, the MUST FAIL one FAILED")
+          PY
+          test $rc -eq 1
+
       - name: Diagnostics when the emulator fails
         if: failure()
         run: |
@@ -187,4 +206,47 @@ jobs:
       apk: apk-runner/samples/good.apk
       backend: both
       locale: he
+      tool-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  # A Jetpack Compose app, built here because Google Maven is needed, then tested the way a user's build job would:
+  # the reusable workflow takes the APK artifact and runs scenarios/compose.json on Robolectric and on the emulator.
+  compose-sample:
+    name: Build the Compose sample app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: gradle assembleDebug
+        # Maven Central sometimes answers 429 (too many requests) to shared runners; what was already
+        # downloaded stays in the Gradle cache, so a retry after a pause only fetches the rest.
+        run: |
+          for try in 1 2 3; do
+            gradle -p apk-runner/samples/src/compose assembleDebug --no-daemon && exit 0
+            [ $try = 3 ] || { echo "::warning::gradle failed (try $try), retrying in $((try * 60)) s"; sleep $((try * 60)); }
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compose-sample
+          path: apk-runner/samples/src/compose/build/outputs/apk/debug/compose-debug.apk
+          retention-days: 7
+
+  compose-sample-test:
+    name: Compose sample
+    needs: compose-sample
+    uses: ./.github/workflows/apk-test.yml
+    with:
+      apk-artifact: compose-sample
+      apk: compose-debug.apk
+      backend: both
+      scenarios: apk-runner/scenarios/compose.json
+      explore: 0
+      report-name: compose
       tool-ref: ${{ github.event.pull_request.head.sha || github.sha }}

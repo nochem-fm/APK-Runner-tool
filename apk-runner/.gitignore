@@ -2,3 +2,5 @@
 __pycache__/
 apkrun-report/
 harness/classes/
+samples/src/compose/build/
+samples/src/compose/.gradle/
