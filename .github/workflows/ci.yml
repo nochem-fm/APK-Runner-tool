@@ -64,13 +64,9 @@ jobs:
           retention-days: 14
 
   emulator:
-    name: Emulator (real Android 11, ${{ matrix.variant }})
+    name: Emulator (real Android 11, KVM)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [kvm, kvm-noguard, tcg]
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -97,21 +93,7 @@ jobs:
         working-directory: apk-runner
         run: python3 apkrun android setup
 
-      - name: Userdata image facts
-        run: |
-          mke2fs -V 2>&1 | head -1
-          grep -A2 "ext4 = {" /etc/mke2fs.conf || true
-          AVD=~/.android/avd/apkrun.avd
-          ls -la $AVD ~/android-sdk/system-images/android-30/google_apis/x86_64/ || true
-          sudo dumpe2fs -h $AVD/userdata-qemu.img 2>/dev/null | grep -iE "features|state|block count" || true
-
-      # Experiments while the KVM boot is being fixed.
-      - name: Variant settings
-        run: |
-          if [ "${{ matrix.variant }}" = "kvm-noguard" ]; then echo "APKRUN_NO_GUARD=1" >> $GITHUB_ENV; fi
-          if [ "${{ matrix.variant }}" = "tcg" ]; then sudo rm -f /dev/kvm; fi
-          ls -l /dev/kvm || echo "no /dev/kvm: software CPU (TCG)"
-
+      # Kept for the failure diagnostics below: the early boot lines leave logcat's ring buffer quickly.
       - name: Record logcat from the start
         run: |
           nohup setsid bash -c '~/android-sdk/platform-tools/adb wait-for-device; ~/android-sdk/platform-tools/adb logcat -v time > ~/logcat-full.txt 2>&1' > /dev/null 2>&1 < /dev/null &
@@ -120,16 +102,15 @@ jobs:
         working-directory: apk-runner
         run: |
           start=$(date +%s)
-          for i in $(seq 1 4); do
+          for i in $(seq 1 3); do
             set +e
             python3 apkrun android boot --wait 240
             rc=$?
             set -e
             if [ $rc -eq 0 ]; then echo "boot took $(( $(date +%s) - start )) s"; exit 0; fi
-            grep -E "/(vold|vdc) *\(" ~/logcat-full.txt 2>/dev/null | grep -vE "LOOP_GET|Disk at|unmanaged" | tail -n 15 || true
             if [ $rc -ne 3 ]; then echo "boot failed (exit $rc)"; exit $rc; fi
           done
-          echo "not booted after 4 tries"; exit 1
+          echo "not booted after 3 tries"; exit 1
 
       - name: apkrun android status
         working-directory: apk-runner
@@ -147,19 +128,14 @@ jobs:
         if: failure()
         run: |
           ADB=~/android-sdk/platform-tools/adb
-          mkdir -p apk-runner/apkrun-report
-          $ADB shell getprop > apk-runner/apkrun-report/getprop.txt 2>&1 || true
-          $ADB logcat -d > apk-runner/apkrun-report/emulator-logcat.txt 2>&1 || true
-          $ADB logcat -d -b crash > apk-runner/apkrun-report/emulator-logcat-crash.txt 2>&1 || true
-          echo "--- crash buffer"; tail -n 80 apk-runner/apkrun-report/emulator-logcat-crash.txt || true
-          echo "--- zygote / runtime / guard"; grep -E "zygote|AndroidRuntime|FATAL|Watchdog|system_server|init:" apk-runner/apkrun-report/emulator-logcat.txt | tail -n 120 || true
-          echo "--- mounts"; $ADB shell mount 2>&1 | grep -E " /data| /metadata" || true
-          echo "--- dmesg"; $ADB shell dmesg 2>&1 | grep -iE "ext4|f2fs|userdata|fs_mgr|EXT4-fs|vdc|vold|e2fsck|mount" | tail -n 60 || true
-          echo "--- init mount log"; grep -iE "fs_mgr|userdata|e2fsck|mount|vold|metadata" apk-runner/apkrun-report/emulator-logcat.txt | head -n 60 || true
-          echo "--- vold / keystore / fs from the start"; grep -E "/(vold|vdc|keystore|keymaster|fs_mgr|e2fsck|init|apexd|credstore) *\(" ~/logcat-full.txt | grep -vE "LOOP_GET|Disk at|unmanaged|zygote|power/state" | head -n 150 || true
-          cp ~/logcat-full.txt apk-runner/apkrun-report/ 2>/dev/null || true
-          $ADB shell ls -laR /metadata/vold 2>&1 | head -n 30 || true
-          echo "--- props"; grep -E "init.svc|boot|start_count" apk-runner/apkrun-report/getprop.txt | head -n 60 || true
+          R=apk-runner/apkrun-report; mkdir -p $R
+          $ADB shell getprop > $R/getprop.txt 2>&1 || true
+          $ADB logcat -d -b crash > $R/emulator-logcat-crash.txt 2>&1 || true
+          cp ~/logcat-full.txt $R/ 2>/dev/null || true
+          echo "--- /data and /metadata mounts"; $ADB shell mount 2>&1 | grep -E " /data | /metadata " || true
+          echo "--- boot props"; grep -E "init.svc.zygote|sys.boot_completed|start_count" $R/getprop.txt || true
+          echo "--- storage, encryption, init errors"; grep -E "/(vold|vdc|keystore|fs_mgr|init) *\(" ~/logcat-full.txt | grep -E "^[0-9-]+ [0-9:.]+ (E|F|W)/|vold|vdc" | grep -vE "LOOP_GET|Disk at|unmanaged|power/state" | head -n 80 || true
+          echo "--- crash buffer (tail)"; tail -n 40 $R/emulator-logcat-crash.txt || true
 
       - name: Emulator log tail
         if: always()
@@ -171,7 +147,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: emulator-reports-${{ matrix.variant }}
+          name: emulator-reports
           path: apk-runner/apkrun-report/
           if-no-files-found: ignore
           retention-days: 14
