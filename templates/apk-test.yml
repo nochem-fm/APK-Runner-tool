@@ -1,0 +1,33 @@
+# Copy this file to .github/workflows/apk-test.yml in YOUR repository.
+# It tests an Android app with apkrun (nochem-fm/APK-Runner-tool) on GitHub's runners:
+#   - push an app to apk-test/app.apk (any branch) and the test starts by itself, or
+#   - start it by hand or from a Claude session (Actions > APK test > Run workflow, or the API, see the README).
+# Results: the run's summary page and job log show the report; report.json, screenshots and logcat are artifacts.
+name: APK test
+
+on:
+  push:
+    paths: ["apk-test/**"]
+  workflow_dispatch:
+    inputs:
+      apk:
+        description: Path of the app in this repository (.apk, .xapk, .apkm, .apks)
+        default: apk-test/app.apk
+      backend:
+        description: auto (Robolectric, then the emulator when needed), robolectric, emulator or both
+        default: auto
+      scenarios:
+        description: Optional Robolectric scenario JSON in this repository
+        default: ""
+      locale:
+        description: Optional locale, e.g. he
+        default: ""
+
+jobs:
+  test:
+    uses: nochem-fm/APK-Runner-tool/.github/workflows/apk-test.yml@main
+    with:
+      apk: ${{ inputs.apk || 'apk-test/app.apk' }}
+      backend: ${{ inputs.backend || 'auto' }}
+      scenarios: ${{ inputs.scenarios || '' }}
+      locale: ${{ inputs.locale || '' }}

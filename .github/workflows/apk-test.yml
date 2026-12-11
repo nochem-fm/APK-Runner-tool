@@ -1,0 +1,279 @@
+# Reusable workflow: test an Android app (APK, XAPK, APKM, APKS) with apkrun on GitHub's runners.
+#
+# Any repository can call it; templates/apk-test.yml is a ready caller to copy into .github/workflows/.
+# Two backends, chosen by `backend`:
+#   robolectric  the app runs on the JVM with the real Android framework (API 28 to 36); fast, no device
+#   emulator     a real Android 11 (API 30, x86_64) emulator with KVM; boots in about 40 s on GitHub's runners
+#   auto         Robolectric first; the emulator runs too when Robolectric reports a FAIL, a WARN (simulator limit)
+#                or a SKIP (native code it cannot run), so a real device confirms or clears it
+#   both         always both
+# Results: the report of each backend is in the run's summary page and in the job log (so a session that can read
+# logs but not download artifacts still sees it), and report.json, screenshots and logcat are in the artifacts.
+# A job is red when its backend reports a FAIL.
+name: APK test (apkrun)
+
+on:
+  workflow_call:
+    inputs:
+      apk:
+        description: Path of the app file in the calling repository (or inside apk-artifact, when that is set)
+        type: string
+        required: true
+      apk-artifact:
+        description: Name of an artifact of the same workflow run that holds the app (e.g. uploaded by a build job)
+        type: string
+        default: ""
+      backend:
+        description: auto, robolectric, emulator or both
+        type: string
+        default: auto
+      scenarios:
+        description: Robolectric scenario JSON in the calling repository (instead of the automatic smoke test)
+        type: string
+        default: ""
+      api:
+        description: Android API level for Robolectric (28 to 36)
+        type: number
+        default: 34
+      locale:
+        description: Locale for Robolectric, e.g. he for Hebrew (RTL)
+        type: string
+        default: ""
+      explore:
+        description: Emulator, number of elements to tap screen by screen (0 = launch and observe only)
+        type: number
+        default: 8
+      explore-minutes:
+        description: Emulator, time limit for explore
+        type: number
+        default: 10
+      tool-ref:
+        description: Branch, tag or commit of nochem-fm/APK-Runner-tool to use
+        type: string
+        default: main
+    outputs:
+      robolectric:
+        description: "Robolectric summary, e.g. pass=7 fail=0 warn=0 skip=0 (empty when it did not run)"
+        value: ${{ jobs.robolectric.outputs.summary }}
+      emulator:
+        description: "Emulator summary, e.g. pass=20 fail=0 warn=1 (empty when it did not run)"
+        value: ${{ jobs.emulator.outputs.summary }}
+
+permissions:
+  contents: read
+
+jobs:
+  robolectric:
+    name: Robolectric (API ${{ inputs.api }})
+    if: inputs.backend != 'emulator'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      summary: ${{ steps.result.outputs.summary }}
+      verify: ${{ steps.result.outputs.verify }}
+    env:
+      APKRUN_HOME: /home/runner/apkrun-home
+      APP: ${{ github.workspace }}/app/${{ inputs.apk }}
+      SCENARIOS: ${{ inputs.scenarios }}
+      API: ${{ inputs.api }}
+      LOCALE: ${{ inputs.locale }}
+      OUT: ${{ github.workspace }}/apkrun-report/robolectric
+    steps:
+      - name: Get the app (repository)
+        if: inputs.apk-artifact == ''
+        uses: actions/checkout@v4
+        with:
+          path: app
+          lfs: true
+
+      - name: Get the app (artifact)
+        if: inputs.apk-artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.apk-artifact }}
+          path: app
+
+      - name: Get apkrun
+        uses: actions/checkout@v4
+        with:
+          repository: nochem-fm/APK-Runner-tool
+          ref: ${{ inputs.tool-ref }}
+          path: tool
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache apkrun dependencies
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/apkrun-home/deps
+          key: apkrun-deps-api${{ inputs.api }}-${{ hashFiles('tool/apk-runner/apkrun') }}
+          restore-keys: apkrun-deps-api${{ inputs.api }}-
+
+      - name: Run apkrun (Robolectric)
+        id: run
+        working-directory: tool/apk-runner
+        run: |
+          test -f "$APP" || { echo "::error::app file not found: $APP"; exit 1; }
+          set +e
+          if [ -n "$SCENARIOS" ]; then
+            python3 apkrun run "$APP" "$GITHUB_WORKSPACE/app/$SCENARIOS" --api "$API" ${LOCALE:+--locale "$LOCALE"} --screens --out "$OUT"
+          else
+            python3 apkrun smoke "$APP" --api "$API" ${LOCALE:+--locale "$LOCALE"} --screens --explore --out "$OUT"
+          fi
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        id: result
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          out = os.environ["OUT"]
+          p = os.path.join(out, "report.json")
+          if not os.path.exists(p):
+              print("no report.json (apkrun stopped before the tests)"); raise SystemExit
+          s = json.load(open(p))["summary"]
+          line = " ".join(f"{k}={s.get(k, 0)}" for k in ("pass", "fail", "warn", "skip"))
+          verify = "true" if s.get("fail") or s.get("warn") or s.get("skip") else "false"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"summary={line}\nverify={verify}\n")
+          text = open(os.path.join(out, "report.txt"), encoding="utf-8").read()
+          if len(text) > 60000: text = text[:60000] + "\n... (cut; full report in the artifact)"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(f"## Robolectric: {line}\n\n```\n{text}\n```\n")
+          print(line)
+          PY
+
+      - name: Upload report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apkrun-robolectric
+          path: apkrun-report/robolectric/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Result
+        run: |
+          rc="${{ steps.run.outputs.rc }}"
+          if [ "$rc" != "0" ]; then echo "::error::Robolectric reported a failure (exit $rc); see the report above"; exit 1; fi
+
+  emulator:
+    name: Emulator (Android 11, KVM)
+    needs: robolectric
+    if: >-
+      always() && (inputs.backend == 'emulator' || inputs.backend == 'both' ||
+      (inputs.backend == 'auto' && (needs.robolectric.outputs.verify == 'true' || needs.robolectric.result == 'failure')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      summary: ${{ steps.result.outputs.summary }}
+    env:
+      APP: ${{ github.workspace }}/app/${{ inputs.apk }}
+      EXPLORE: ${{ inputs.explore }}
+      EXPLORE_MINUTES: ${{ inputs.explore-minutes }}
+      OUT: ${{ github.workspace }}/apkrun-report/emulator
+    steps:
+      - name: Get the app (repository)
+        if: inputs.apk-artifact == ''
+        uses: actions/checkout@v4
+        with:
+          path: app
+          lfs: true
+
+      - name: Get the app (artifact)
+        if: inputs.apk-artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.apk-artifact }}
+          path: app
+
+      - name: Get apkrun
+        uses: actions/checkout@v4
+        with:
+          repository: nochem-fm/APK-Runner-tool
+          ref: ${{ inputs.tool-ref }}
+          path: tool
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || echo "::warning::no /dev/kvm on this runner: the emulator falls back to software emulation (boot about 12 min)"
+
+      - name: Emulator system libraries
+        run: |
+          LIBS=$(python3 -c "import sys; sys.path.insert(0, 'tool/apk-runner/py'); import android_emu as E; print(E.APT_LIBS)")
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $LIBS e2fsprogs
+
+      - name: apkrun android setup
+        working-directory: tool/apk-runner
+        run: python3 apkrun android setup
+
+      - name: apkrun android boot
+        working-directory: tool/apk-runner
+        run: |
+          start=$(date +%s)
+          for i in $(seq 1 4); do
+            set +e
+            python3 apkrun android boot --wait 240
+            rc=$?
+            set -e
+            if [ $rc -eq 0 ]; then echo "boot took $(( $(date +%s) - start )) s"; exit 0; fi
+            if [ $rc -ne 3 ]; then echo "boot failed (exit $rc)"; exit $rc; fi
+          done
+          echo "::error::the emulator did not boot"; exit 1
+
+      - name: Run apkrun (emulator)
+        id: run
+        working-directory: tool/apk-runner
+        run: |
+          test -f "$APP" || { echo "::error::app file not found: $APP"; exit 1; }
+          set +e
+          if [ "$EXPLORE" -gt 0 ]; then
+            python3 apkrun android run "$APP" --explore "$EXPLORE" --tap-wait 4 --explore-minutes "$EXPLORE_MINUTES" --out "$OUT"
+          else
+            python3 apkrun android run "$APP" --out "$OUT"
+          fi
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        id: result
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          out = os.environ["OUT"]
+          p = os.path.join(out, "report.json")
+          if not os.path.exists(p):
+              print("no report.json (apkrun stopped before the tests)"); raise SystemExit
+          s = json.load(open(p))["summary"]
+          line = " ".join(f"{k}={s.get(k, 0)}" for k in ("pass", "fail", "warn"))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"summary={line}\n")
+          text = open(os.path.join(out, "report.txt"), encoding="utf-8").read()
+          if len(text) > 60000: text = text[:60000] + "\n... (cut; full report in the artifact)"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(f"## Emulator: {line}\n\n```\n{text}\n```\n")
+          print(line)
+          PY
+          cp ~/apkrun-emulator.log "$OUT/" 2>/dev/null || true
+
+      - name: Upload report, screenshots and logcat
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apkrun-emulator
+          path: apkrun-report/emulator/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Result
+        run: |
+          rc="${{ steps.run.outputs.rc }}"
+          if [ "$rc" != "0" ]; then echo "::error::the emulator run reported a failure (exit $rc); see the report above"; exit 1; fi
