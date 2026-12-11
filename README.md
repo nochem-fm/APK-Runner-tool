@@ -1,5 +1,7 @@
 # APK-Runner-tool
 
+[![CI](https://github.com/nochem-fm/APK-Runner-tool/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nochem-fm/APK-Runner-tool/actions/workflows/ci.yml)
+
 > **Claude: read `apk-runner/START_HERE.md` first. First command: `python3 apk-runner/apkrun env`.**
 
 כלי שמאפשר ל-Claude **להריץ באמת** אפליקציית אנדרואיד (קובץ APK) בתוך סביבת הענן שלו, ולא רק לקרוא את הקוד שלה.
@@ -132,6 +134,15 @@ PASS אומר "הקוד רץ בלי לקרוס בסימולציה הזו", לא 
 
 בדיקה עצמית (`apkrun selftest`): ALL OK.
 
+## בדיקות אוטומטיות (CI)
+כל שינוי בריפו (push ל-main וכל PR) עובר בדיקה אוטומטית ב-GitHub Actions, והתג בראש הדף מראה אם האחרונה עברה.
+- **Robolectric:** בדיקה עצמית על אפליקציות הדוגמה ב-API 28, 34 ו-36.
+- **אמולטור:** אנדרואיד 11 אמיתי עם KVM, כולל התרחישים (הקלדה בעברית, שיחה, SMS, רשת).
+- **בדיקות יחידה:** 21 בדיקות של חלקי הכלי עצמו, רצות בשנייה (`python3 -m unittest discover -s apk-runner/tests`).
+- **Compose ו-workflow:** בונה אפליקציית Jetpack Compose לדוגמה ומריץ עליה את ה-workflow של הדרך השלישית.
+
+ההגדרות ב-[`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
 ## מבנה
 ```
 apk-runner/
@@ -143,4 +154,8 @@ apk-runner/
   py/                  backend של האמולטור, תיקון עברית במשאבים
   shellsim/            פקודות root/shell מדומות (נרשמות, לא מורצות)
   samples/, scenarios/ אפליקציות ותרחישים לבדיקה עצמית (apkrun selftest)
+  tests/               בדיקות יחידה של הכלי
+.github/workflows/     ci.yml (הבדיקות של הריפו), apk-test.yml (הדרך השלישית)
+templates/apk-test.yml להעתקה לריפו שלכם
+docs/GITHUB_ACTIONS.md הסבר מלא על הדרך השלישית
 ```
