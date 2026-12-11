@@ -65,10 +65,14 @@ def parse(log_text):
     return out
 
 
-def gh(path):
+def gh(path, must=True):
     r = subprocess.run(["gh", "api", path], capture_output=True)
     if r.returncode != 0:
-        sys.exit(f"gh api {path} failed: {r.stderr.decode(errors='replace')[-400:]}")
+        msg = f"gh api {path} failed: {r.stderr.decode(errors='replace')[-400:]}"
+        if must:
+            sys.exit(msg)
+        print(msg.strip(), "(skipped; a job that has not finished has no log yet)")
+        return None
     return r.stdout
 
 
@@ -76,7 +80,10 @@ def fetch(repo, run_id, out_dir):
     jobs = json.loads(gh(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"))["jobs"]
     got = 0
     for j in jobs:
-        text = gh(f"repos/{repo}/actions/jobs/{j['id']}/logs").decode("utf-8", errors="replace")
+        raw = gh(f"repos/{repo}/actions/jobs/{j['id']}/logs", must=False)
+        if raw is None:
+            continue
+        text = raw.decode("utf-8", errors="replace")
         job = re.sub(r"[^A-Za-z0-9._-]+", "_", j["name"]).strip("_")   # two jobs may both print robolectric/1-Main.png
         for name, data in parse(text).items():
             p = os.path.join(out_dir, job, os.path.basename(name))
