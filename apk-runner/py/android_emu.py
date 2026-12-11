@@ -272,6 +272,14 @@ def _run(a):
     apk = os.path.abspath(a.apk); out = os.path.abspath(a.out or os.path.join("apkrun-report", os.path.splitext(os.path.basename(apk))[0] + "-android"))
     os.makedirs(out, exist_ok=True); res = []; t0 = time.time()
     def add(name, status, detail="", **kw): res.append({"name": name, "status": status, "detail": detail, **kw}); log(f"[{status}] {name}")
+    # Animations off, as UI test runners do: uiautomator dump waits for an idle UI, and every transition under TCG takes
+    # seconds. Measured 2026-12-11 (OgenPlay): `uiautomator dump --compressed` was NOT faster (8.09 s vs 8.08 s) and lost
+    # 6 of 10 clickable nodes, so the full dump stays. Persists in /data until `boot --fresh`; APKRUN_KEEP_ANIMATIONS=1 keeps them.
+    if not os.environ.get("APKRUN_KEEP_ANIMATIONS"):
+        adb("shell", "for k in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $k 0; done", timeout=60)
+        add("animations off", "PASS", "window/transition/animator scales = 0 (faster screen reads; an app that depends on animations may look different)")
+    if a.explore and a.tap_wait > 4:
+        log(f"tip: animations are off, so --tap-wait 4 is usually enough (now {a.tap_wait} s); a slow app may need the default 8")
     home_before = adb("shell", "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1", timeout=60)[1].strip()
     splits = []
     import bundle
