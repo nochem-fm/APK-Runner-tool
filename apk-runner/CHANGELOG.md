@@ -4,6 +4,18 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.4 (2026-12-11)
+
+- **File names in any language:** an APK named in Hebrew failed on a sandbox with an empty locale (the JVM read the
+  path as `?????` and Robolectric could not open `res.apk`). The work folder is now ASCII (`<name>-<hash>`), `apkrun`
+  runs Java with `LC_ALL=C.UTF-8` when the locale is not UTF-8, and prints its own output as UTF-8. When Robolectric
+  still cannot read the resources, the report says so under the FAIL.
+- **A hung screen costs once:** when launching an activity hangs, its `explore` scenario is skipped (WARN, category
+  `hang`, "SKIPPED") instead of hanging for another `APKRUN_SCENARIO_STALL` seconds.
+- **`Invalid ID 0x00000000.`** lines from the resource table are counted in one NOTE that says what they mean.
+- **START_HERE.md:** how to run on a weak sandbox (background + poll, stop by process group, no `/usr/bin/time`,
+  reading logs with `errors="replace"`).
+
 ## 1.1.3 (2026-12-11)
 
 - **Screenshots through the job log:** the reusable workflow prints the screenshots into the job log as base64
