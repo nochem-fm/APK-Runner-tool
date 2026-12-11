@@ -1,0 +1,7 @@
+{"scenarios":[
+ {"name":"home screen lists both launcher icons, by label","steps":[
+   {"op":"launch","activity":"com.example.launcher.Home"},
+   {"op":"assert_exists","text":"2 apps"},
+   {"op":"assert_exists","text":"Launcher settings (.Prefs)"},
+   {"op":"assert_exists","text":"Sample Launcher (.Home)"}]}
+]}

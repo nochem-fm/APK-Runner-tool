@@ -4,6 +4,12 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.1 (2026-12-11)
+
+- **Launchers in Robolectric:** `LauncherApps` now knows the installed apps (`getActivityList`, `resolveActivity`,
+  `isActivityEnabled`), so a home-screen app no longer fails on an empty app list (Nova Launcher). New sample
+  `samples/launcher.apk` + `scenarios/launcher.json`, checked in CI.
+
 ## 1.1.0 (2026-12-11)
 
 - **Unit tests:** `apk-runner/tests` (21 tests, about a second, no downloads); CI job "Unit tests".
