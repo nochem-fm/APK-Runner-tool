@@ -12,8 +12,20 @@ Commands:
 
 Everything the tool executes is reported; nothing is claimed "tested" that did not run.
 """
-import argparse, glob, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
+import argparse, collections, glob, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
 import xml.etree.ElementTree as ET
+
+def _utf8_locale():
+    """Free-tier sandboxes run with an empty (POSIX) locale. Java then decodes file names as ASCII, so an APK named in
+    Hebrew got a garbled work dir and res.apk failed to parse (2026-12-11, PackageParserException). Every child
+    (java, javac, apktool, the JVM) inherits a UTF-8 locale; our own output never fails on Hebrew."""
+    cur = os.environ.get("LC_ALL") or os.environ.get("LC_CTYPE") or os.environ.get("LANG") or ""
+    if "utf" not in cur.lower().replace("-", ""):
+        os.environ["LC_ALL"] = "C.UTF-8"
+    for st in (sys.stdout, sys.stderr):
+        try: st.reconfigure(encoding="utf-8", errors="replace")
+        except Exception: pass
+_utf8_locale()
 
 ROOT = os.path.dirname(os.path.realpath(__file__))
 HOME = os.environ.get("APKRUN_HOME", os.path.join(ROOT, ".apkrun"))      # deps + cache live here
@@ -301,12 +313,17 @@ def enjarify_dir(t):
     elif "apkrun patch" not in src: log("WARNING: could not patch enjarify's 31i sign extension (source changed)")
     return ej
 
+def workdir(apk):
+    """ASCII-only work dir: tools further down (aapt2, Robolectric's PackageParser) must never see a non-ASCII path"""
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.splitext(os.path.basename(apk))[0]).strip("_.")[:40] or "app"
+    return os.path.join(WORK, f"{slug}-{apk_hash(apk)}")
+
 def prepare(apk, args):
     """decode manifest/resources, convert dex->jar, build Robolectric config. Cached by APK hash."""
     apk = os.path.abspath(apk)
     if not os.path.exists(apk):
         sys.exit(f"no such file: {apk}")
-    wd = os.path.join(WORK, f"{os.path.basename(apk)[:-4]}-{apk_hash(apk)}")
+    wd = workdir(apk)
     os.makedirs(wd, exist_ok=True)
     meta_p = os.path.join(wd, "meta.json")
     t = os.path.join(DEPS, "tools")
@@ -775,6 +792,14 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                            "was stopped and the scenarios after it ran in a new JVM. A screen that waits forever here (native player, "
                            "network, a lock): check it in the emulator.")
             rest = missing[1:]
+            # explore of an activity whose launch already hung hangs again (irgunit 2026-12-11: 2 x 180 s more, 734 s on
+            # 1 CPU). Skip it and say why instead of paying the stall time twice.
+            hung_act = next((st.get("activity") for st in scenarios[i0]["steps"] if st.get("op") in ("launch", "explore")), None)
+            if hung_act:
+                for i in [i for i in rest if any(st.get("op") == "explore" and st.get("activity") == hung_act for st in scenarios[i]["steps"])]:
+                    crashed[i] = (f"SKIPPED: launching this activity hung in scenario '{scenarios[i0]['name']}', so explore "
+                                  "would hang the same way. Check the screen in the emulator.")
+                    rest.remove(i)
             if not rest: break
             log(f"scenario {i0} ({scenarios[i0]['name']}) hung; re-running {len(rest)} scenario(s) in a new JVM")
             sub = os.path.join(run_dir, f"scenarios-rerun{attempt}.json")
@@ -821,6 +846,13 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         BUNDLE_NOTES.append(f"the app called System.exit {len(blocked)} time(s) (first from {app}); the harness blocked it so the run "
                             "could go on (on a phone it ends the app's process)" + (": its native-library loader gave up because the .so "
                             "cannot run on the JVM (native code, not an app bug)" if native else ": check in the emulator whether the app closes itself"))
+    inv = re.findall(r"^Invalid ID (0x[0-9a-fA-F]{8})\.$", out, re.M)
+    if inv:
+        top = ", ".join(f"{k} x{v}" for k, v in collections.Counter(inv).most_common(3))
+        BUNDLE_NOTES.append(f"'Invalid ID ...' was printed {len(inv)} time(s) ({top}). It is the resource table's own message for a lookup "
+                            "with a resource id that does not exist; 0x00000000 means the app or a library asked for resource 0 "
+                            "(e.g. getString(0), or an optional attribute that the theme does not set). Android logs the same line; it is harmless "
+                            "unless a scenario also shows Resources$NotFoundException")
     dur = time.time() - t0
     try: meta["_shell_all"] = [l.rstrip("\n") for l in open(shell_log, encoding="utf-8", errors="replace") if l.strip()]
     except OSError: meta["_shell_all"] = []
@@ -834,6 +866,8 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                 r.setdefault("notes", []).append("the JVM aborted the first time this scenario ran (a timing-dependent rejection of a "
                     "converted method, not app behaviour); this result is from the retry in a new JVM")
             results.append(r)
+        elif i in crashed and crashed[i].startswith("SKIPPED:"):
+            results.append({"name": s["name"], "status": "WARN", "category": "hang", "stack": crashed[i]})
         elif i in crashed and crashed[i].startswith("HANG:"):
             results.append({"name": s["name"], "status": "WARN", "category": "hang", "stack": crashed[i]})
         elif i in crashed and crashed[i].startswith("The app called System.exit"):
@@ -956,6 +990,9 @@ def render(meta, results, api, locale, dur, mode):
             st = short_trace((r.get("stack") or "").strip().splitlines())
             for l in st[:16]: L.append("       " + l)
             if len(st) > 16: L.append(f"       ... ({len(st)-16} more lines; full trace in report.json)")
+            if "PackageParserException" in (r.get("stack") or ""):
+                L.append("       ^ the tool could not read the app's resources (res.apk), so no app code ran. If the path above shows garbled"
+                         " letters, Java ran without a UTF-8 locale: run with LC_ALL=C.UTF-8 (apkrun sets it itself since 1.1.4).")
         if r.get("status") == "WARN":
             L.append("       ^ probably a Robolectric limitation, not an app bug (no app code in the failing frame). Verify on a device before trusting or dismissing.")
         if r.get("shell_commands"):
@@ -992,7 +1029,7 @@ def finish(args, meta, results, dur, mode, api, locale, jvm_out):
                "apk": meta["apk"], "package": meta["package"], "mode": mode, "api": api, "locale": locale, "summary": {"pass": P, "fail": F, "skip": S, "warn": sum(r["status"] == "WARN" for r in results)},
                "not_tested": NOT_TESTED, "meta": meta, "results": results}, open(os.path.join(out, "report.json"), "w"), ensure_ascii=False, indent=1)
     open(os.path.join(out, "jvm-output.txt"), "w").write(jvm_out)
-    src_s = os.path.join(WORK, f"{os.path.basename(meta['apk'])[:-4]}-{apk_hash(meta['apk'])}", "run", "results", "screens")
+    src_s = os.path.join(workdir(meta['apk']), "run", "results", "screens")
     if os.path.isdir(src_s):
         shutil.copytree(src_s, os.path.join(out, "screens"), dirs_exist_ok=True)
         text += "\nSCREENSHOTS (real rendering, " + os.path.join(out, "screens") + "): " + ", ".join(sorted(os.listdir(src_s)))

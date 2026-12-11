@@ -53,6 +53,21 @@ before downloads, builds or tests. One or two sentences, include the real number
   would, and reports each with a screenshot. Tell the user which dialogs appeared and what was answered.
 - If the report has `SIMULATED ROOT/SHELL`, anything the app shows about root ("root: active") is the simulator's answer.
 
+## Weak sandbox (1 CPU, free tier): how to run without losing the session
+- One tool call is cut after about 300 s. On 1 CPU a smoke with `--explore` can take longer (a hung screen costs
+  `APKRUN_SCENARIO_STALL`, default 180 s). Start it in the background and poll:
+  `setsid nohup python3 apkrun smoke app.apk --explore > /tmp/smoke.out 2>&1 & echo $! > /tmp/smoke.pid` then check `report.txt` / `tail /tmp/smoke.out`
+  every minute or two. `APKRUN_SCENARIO_STALL=60` shortens the wait for a hung screen (a slow but healthy screen may then be cut).
+- An activity whose launch hung is not explored again (WARN "SKIPPED"), so a hang costs once, not twice.
+- `/usr/bin/time` may be missing: use the `wall` time in `report.txt` or bash's `time`.
+- Read logs with Python and `errors="replace"` (`jvm-output.txt`, `jvm-current.log`): an app's non-UTF-8 bytes can break the
+  bash tool's output. `apkrun` writes its own output as UTF-8 since 1.1.4.
+- To stop a run started that way: `kill -- -$(cat /tmp/smoke.pid)` (its whole process group, the JVM included).
+  Never `pkill -f apkrun`: it also matches the shell that runs the command and kills it.
+- File names in Hebrew or any other language work since 1.1.4 (the work folder is ASCII, Java runs with a UTF-8 locale).
+- `Invalid ID 0x00000000.` lines in the JVM log are the resource table's message for a lookup of resource 0; the report
+  counts them in a NOTE. Harmless unless a scenario shows `Resources$NotFoundException`.
+
 ## Final message to the user (Hebrew)
 Say what really ran and what was only simulated, e.g.: "הרצתי את הקוד של האפליקציה ב-Robolectric (סימולציה של אנדרואיד 14):
 X/Y עברו. פקודות root רק נרשמו ולא רצו באמת. לא נבדק: ...". Include the screenshots. Never call it "tested on a device".

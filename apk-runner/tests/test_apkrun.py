@@ -65,5 +65,17 @@ class VersionTest(unittest.TestCase):
         self.assertIn(f"## {A.VERSION} ", open(os.path.join(A.ROOT, "CHANGELOG.md")).read())
 
 
+class WorkdirTest(unittest.TestCase):
+    def test_non_ascii_name_gives_ascii_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("אפליקציה טובה.apk", "app (1).apk", "קריין.apk"):
+                p = os.path.join(d, name)
+                open(p, "wb").write(name.encode())
+                w = os.path.basename(A.workdir(p))
+                self.assertTrue(w.isascii(), w)
+                self.assertRegex(w, r"^[A-Za-z0-9._-]+$")
+            self.assertTrue(os.path.basename(A.workdir(os.path.join(d, "app (1).apk"))).startswith("app_1-"))
+
+
 if __name__ == "__main__":
     unittest.main()
