@@ -4,6 +4,12 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.3 (2026-12-11)
+
+- **Screenshots through the job log:** the reusable workflow prints the screenshots into the job log as base64
+  (input `screens-in-log`, KB per job, default 3000, 0 = off), and `py/log_screens.py fetch OWNER/REPO RUN_ID DIR`
+  writes them back as PNG files, checked by sha256. A Claude session can read job logs but not download artifacts.
+
 ## 1.1.2 (2026-12-11)
 
 - **Compose screenshots in Robolectric:** on Android 12+ (API 31+) the window is rendered the way the GPU draws it
