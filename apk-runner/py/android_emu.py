@@ -444,6 +444,12 @@ def _run(a):
     if a.tap or a.explore:
         os.makedirs(shots, exist_ok=True)
         for f in os.listdir(shots): os.remove(os.path.join(shots, f))
+    if getattr(a, "scenarios", None):
+        import emu_scenarios
+        os.makedirs(shots, exist_ok=True)
+        for f in os.listdir(shots):
+            if f.startswith("scen"): os.remove(os.path.join(shots, f))
+        emu_scenarios.run_all(pkg, os.path.abspath(a.scenarios), shots, min(a.tap_wait, 4), add)
     for i, step in enumerate(a.tap or [], 1):
         taps.append(tap_step(pkg, step, i, shots, a.tap_wait, add))
     global APP_LABEL
@@ -518,7 +524,7 @@ def ui_nodes():
         # clickable: the list handles the tap. OgenPlay 2026-12-11 "איזה סינון יש במכשיר?": 6 options, explore saw
         # "no buttons", waited 52 s and pressed BACK. A user taps them, so they count as tappable.
         res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true" or ((n.get("checkable") == "true" or id(n) in in_list) and n.get("enabled") != "false"), "enabled": n.get("enabled") != "false", "text": n.get("text") or "",
-                    "desc": n.get("content-desc") or "", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
+                    "desc": n.get("content-desc") or "", "rid": n.get("resource-id") or "", "focused": n.get("focused") == "true", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
                     "bounds": n.get("bounds"), "long": n.get("long-clickable") == "true", "checkable": n.get("checkable") == "true", "checked": n.get("checked") == "true", "cls": n.get("class") or "", "scroll": n.get("scrollable") == "true",
                     "rect": (x1, y1, x2, y2)})
     return res

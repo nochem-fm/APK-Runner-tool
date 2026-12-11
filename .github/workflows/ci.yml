@@ -54,7 +54,7 @@ jobs:
         if: matrix.api == 34
         run: python3 .github/ci/check_samples.py
 
-      - name: wdguard.jar matches WatchdogGuard.java
+      - name: wdguard.jar matches android/*.java
         if: matrix.api == 34
         working-directory: apk-runner
         run: |
@@ -63,10 +63,10 @@ jobs:
           unzip -qo android/wdguard.jar -d /tmp/a
           unzip -qo /tmp/wdguard-built.jar -d /tmp/b
           if ! cmp /tmp/a/classes.dex /tmp/b/classes.dex; then
-            echo "::error::android/wdguard.jar is not the build of android/WatchdogGuard.java. Run: sh android/build_wdguard.sh"
+            echo "::error::android/wdguard.jar is not the build of android/*.java. Run: sh android/build_wdguard.sh"
             exit 1
           fi
-          echo "wdguard.jar is the build of its source"
+          echo "wdguard.jar is the build of its sources"
 
       - name: Report carries the tool version
         if: matrix.api == 34
@@ -150,6 +150,25 @@ jobs:
       - name: Run gestures.apk with --explore (long press, drag, swipes)
         working-directory: apk-runner
         run: python3 apkrun android run samples/gestures.apk --explore 8 --tap-wait 4 --explore-minutes 15
+
+      - name: Scenarios on the device (good.apk, scenarios/good_emulator.json)
+        working-directory: apk-runner
+        run: |
+          set +e
+          python3 apkrun android run samples/good.apk --scenarios scenarios/good_emulator.json --tap-wait 4 --out apkrun-report/good-emulator-scenarios
+          rc=$?
+          set -e
+          python3 - <<'PY'
+          import json
+          r = json.load(open("apkrun-report/good-emulator-scenarios/report.json"))
+          got = {x["name"]: x["status"] for x in r["results"] if x["name"].startswith("scenario: ")}
+          for k, v in got.items(): print(v, k)
+          want_fail = [k for k in got if "MUST FAIL" in k]
+          bad = [k for k, v in got.items() if v != ("FAIL" if "MUST FAIL" in k else "PASS")]
+          assert len(got) == 4 and len(want_fail) == 1 and not bad, f"unexpected scenario results: {bad or got}"
+          print("scenarios as expected: 3 PASS, the MUST FAIL one FAILED")
+          PY
+          test $rc -eq 1
 
       - name: Diagnostics when the emulator fails
         if: failure()
