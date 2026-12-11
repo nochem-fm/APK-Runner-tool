@@ -29,7 +29,9 @@ before downloads, builds or tests. One or two sentences, include the real number
 - THE GOAL IS TO USE THE APP (taps, flows), NOT ONLY TO OPEN IT. A launch-only result is partial: say so.
   Robolectric: `smoke --explore` (View and Compose buttons, then long press / drag / swipes as real touch events, screen by screen, follows the app's own activities, BACK when done) or a scenario (`apkrun run app.apk scen.json`).
   Emulator: `apkrun android run app.apk --package <pkg> --explore 25` (sees Compose too, screenshot per tap in `screens/tap-NN.png`);
-  `--tap "text:<button text>"` for a specific flow (e.g. onboarding). Each tap costs ~30 s under emulation: run it in the background.
+  `--tap "text:<button text>"` for a specific flow (e.g. onboarding). Each tap costs ~12-30 s under emulation: run it in the background.
+  `run` turns animations off; add `--tap-wait 4` (recommended, default 8) for faster taps. Run apps ONE AFTER ANOTHER on the emulator
+  (a lock makes a 2nd run wait); Robolectric runs in parallel slow the emulator down.
 - `.xapk` / `.apkm` / `.apks` (split bundles from APKPure/APKMirror/SAI) and a `.zip` that holds one APK are accepted as is:
   pass the file. Robolectric runs the base APK only (the report says what that leaves out); the emulator installs base + splits.
   A zip with no APK (an .exe, a guide) is refused with the list of what it holds: tell the user it is not an Android app.

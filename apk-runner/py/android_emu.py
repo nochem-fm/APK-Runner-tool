@@ -281,6 +281,15 @@ def _run(a):
     if a.explore and a.tap_wait > 4:
         log(f"tip: animations are off, so --tap-wait 4 is usually enough (now {a.tap_wait} s); a slow app may need the default 8")
     home_before = adb("shell", "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1", timeout=60)[1].strip()
+    if "ResolverActivity" in home_before:
+        # a launcher installed by an earlier test left HOME without a default: HOME then opens a "Use X as Home" chooser
+        # that explore took for a dialog of the app under test (iRobot 2026-12-11, after the Nova run: 0 taps)
+        q = adb("shell", "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.HOME", timeout=60)[1]
+        sysl = [l.strip() for l in q.splitlines() if re.match(r"\s*[\w.]+/[\w.$]+$", l) and "FallbackHome" not in l]
+        sysl = [c for c in sysl if "nexuslauncher" in c or "launcher3" in c.lower()] or sysl
+        if sysl:
+            adb("shell", "cmd", "package", "set-home-activity", sysl[0], timeout=60); home_before = sysl[0]
+            add("default home app", "PASS", f"HOME had no default (a chooser opened, probably left by an earlier test); {sysl[0]} set as default")
     splits = []
     import bundle
     if bundle.is_bundle(apk):
@@ -383,15 +392,30 @@ def _run(a):
     rc, log_all = adb(*logcat_args, timeout=120)
     open(os.path.join(out, "logcat.txt"), "w").write(log_all)
     # did the app's own activities finish themselves? (Android 11: wm_finish_activity ... ,app-request)
-    fin = sorted({m.group(1) for m in re.finditer(r"wm_finish_activity: \[[^\]]*?(" + re.escape(pkg) + r"/[^,\]]+),app-request", log_all)})
+    # A splash/router screen that opens the next screen of the app and then finishes is normal, not a protection check
+    # (File Manager Pro 2026-12-11: MainActivity -> FirstLaunchOnboardingActivity, then finish; it was reported as
+    # "closed its own activity ... do not bypass", while the app went on running for 25 taps).
+    ev = [(m.group(1), m.group(2)) for m in re.finditer(r"(wm_create_activity|wm_finish_activity): \[[^\]]*?(" + re.escape(pkg) + r"/[^,\]]+)", log_all)]
+    fin, handed = [], []
+    for k, (kind, act) in enumerate(ev):
+        if kind != "wm_finish_activity" or not re.search(r"wm_finish_activity: \[[^\]]*?" + re.escape(act) + r",app-request", log_all): continue
+        born = max([j for j in range(k) if ev[j] == ("wm_create_activity", act)], default=-1)
+        nxt = [a for kd, a in ev[born + 1:k] if kd == "wm_create_activity" and a != act]   # opened by this screen before it closed
+        (handed if nxt else fin).append(act + (f" -> {nxt[-1].split('/')[-1]}" if nxt else ""))
+    fin, handed = sorted(set(fin)), sorted(set(handed))
     resumed = re.search(r"wm_on_resume_called: \[[^\]]*" + re.escape(pkg), log_all)
+    if handed and not fin:
+        add("app activity handed over", "PASS", "a screen of the app opened the next one and then closed itself (splash/router "
+            "pattern, normal): " + ", ".join(handed))
     if fin:
         add("app activity stayed open", "WARN", "the app closed its own activity right after launch (finish(), reason app-request): " + ", ".join(fin)
             + ". This is the app's decision (e.g. a device/protection check), not an emulator crash; the screenshot then shows something else. Do not bypass it.")
-    elif resumed:
+    elif resumed and not handed:
         add("app activity resumed", "PASS", "wm_on_resume_called for " + pkg)
     fatal = [l for l in log_all.splitlines() if "FATAL EXCEPTION" in l or ("ANR in " + pkg) in l or (" E AndroidRuntime" in l and pkg in l)]
-    if fatal:
+    if fatal and not crash_lines(log_all, pkg):
+        add("no crash / ANR in logcat", "WARN", ANR_ONLY + "\n" + anr_reasons(log_all, pkg))
+    elif fatal:
         i = log_all.find("FATAL EXCEPTION"); add("no crash / ANR in logcat", "FAIL", log_all[i:i + 1800] if i >= 0 else "\n".join(fatal[:10]))
     else: add("no crash / ANR in logcat", "PASS", "no FATAL EXCEPTION / ANR for this package")
     shot = os.path.join(out, "screen.png")
@@ -411,7 +435,11 @@ def _run(a):
         rc, log2 = adb(*logcat_args, timeout=120)
         open(os.path.join(out, "logcat.txt"), "w").write(log2)
         f2 = [l for l in log2.splitlines() if ("Process: " + pkg + ",") in l or ("ANR in " + pkg) in l]   # AndroidRuntime prints "Process: <pkg>, PID: n" under FATAL EXCEPTION
-        if f2 and not fatal:
+        if f2 and not fatal and not crash_lines(log2, pkg):
+            # iRobot 2026-12-11: the same ANR (Firebase SessionLifecycleService, "executing service", load 3.7-5.1) was a WARN
+            # with the emulation caveat at the tap and a FAIL here. An ANR alone is a WARN in both places; a crash stays FAIL.
+            add("no crash / ANR during taps", "WARN", ANR_ONLY + "\n" + anr_reasons(log2, pkg))
+        elif f2 and not fatal:
             i = log2.find("FATAL EXCEPTION"); add("no crash / ANR during taps", "FAIL", log2[i:i + 1800] if i >= 0 else "\n".join(f2[:10]))
         elif not fatal: add("no crash / ANR during taps", "PASS", f"{len(taps)} tap(s)")
     if getattr(a, "a11y", False):
@@ -426,9 +454,9 @@ def _run(a):
         adb("shell", "cmd", "role", "remove-role-holder", f"android.app.role.{role}", pkg, timeout=60)
     # on Android 11 removing the HOME role holder leaves the preferred home activity in place: set the old one back
     home_now = adb("shell", "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1", timeout=60)[1].strip()
-    if home_now.startswith(pkg + "/") and "/" in home_before and not home_before.startswith(("android/", pkg + "/")):
+    if (home_now.startswith(pkg + "/") or "ResolverActivity" in home_now) and "/" in home_before and not home_before.startswith(("android/", pkg + "/")):
         adb("shell", "cmd", "package", "set-home-activity", home_before, timeout=60)
-        add("default home app restored", "PASS", f"the app had become the default home app during the test; {home_before} set back so later tests start clean")
+        add("default home app restored", "PASS", f"the app had become the default home app (or left HOME without a default) during the test; {home_before} set back so later tests start clean")
     rc, o = adb("shell", "su", "0", "id", timeout=15)
     add("root shell (su 0 id)", "PASS" if "uid=0" in o else "WARN", o.strip()[:120] + ("" if "uid=0" in o else "   (userdebug image should allow `adb root`; not available -> root-only features untestable)"))
     if a.uninstall: adb("uninstall", pkg)
@@ -458,15 +486,22 @@ def ui_nodes():
         for k in ("text", "content-desc"):
             if x.get(k): x.set(k, x.get(k).translate(bidi))
     def texts(n): return [t for t in (x.get("text") or x.get("content-desc") for x in n.iter("node")) if t]
+    # rows of a ListView-based popup/dropdown (VLC "Group by name | Group by folder", 2026-12-11) are not clickable
+    # themselves: the list handles the tap. Direct children of a list are tap targets.
+    in_list = {id(c) for p in root.iter("node") if re.search(r"(ListView|GridView|Spinner)$", p.get("class") or "")
+               for c in p.findall("node")}
     res = []
     for n in root.iter("node"):
         m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds") or "")
         if not m: continue
         x1, y1, x2, y2 = map(int, m.groups())
         if x2 <= x1 or y2 <= y1: continue
-        res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true", "enabled": n.get("enabled") != "false", "text": n.get("text") or "",
+        # rows of a single/multi-choice dialog (CheckedTextView in a ListView) and bare switches are checkable but not
+        # clickable: the list handles the tap. OgenPlay 2026-12-11 "איזה סינון יש במכשיר?": 6 options, explore saw
+        # "no buttons", waited 52 s and pressed BACK. A user taps them, so they count as tappable.
+        res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true" or ((n.get("checkable") == "true" or id(n) in in_list) and n.get("enabled") != "false"), "enabled": n.get("enabled") != "false", "text": n.get("text") or "",
                     "desc": n.get("content-desc") or "", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
-                    "bounds": n.get("bounds"), "long": n.get("long-clickable") == "true", "checkable": n.get("checkable") == "true", "checked": n.get("checked") == "true", "scroll": n.get("scrollable") == "true",
+                    "bounds": n.get("bounds"), "long": n.get("long-clickable") == "true", "checkable": n.get("checkable") == "true", "checked": n.get("checked") == "true", "cls": n.get("class") or "", "scroll": n.get("scrollable") == "true",
                     "rect": (x1, y1, x2, y2)})
     return res
 
@@ -556,6 +591,18 @@ def anr_dialog(nodes):
     for n in nodes:
         if n["pkg"] == "android" and re.search(r"isn.t responding|לא מגיב", n["text"]): return n["text"]
     return None
+
+ANR_ONLY = ("no crash, but the app had ANR(s) (not responding). Under software emulation (10-50x slower than a phone) the 5 s input / "
+            "20 s service timeouts are easy to hit: check on a real phone before calling it an app bug.")
+
+def crash_lines(log, pkg):
+    """lines of a real crash of pkg (FATAL EXCEPTION block naming the process), not ANRs"""
+    return [l for l in log.splitlines() if ("Process: " + pkg + ",") in l]
+
+def anr_reasons(log, pkg):
+    ls = log.splitlines()
+    return "\n".join(sorted({ls[k + 2].split("ActivityManager: ", 1)[-1] for k, l in enumerate(ls)
+                             if ("ANR in " + pkg) in l and k + 2 < len(ls) and "Reason:" in ls[k + 2]}))[:600]
 
 def dismiss_anr(nodes, pkg, add, i, tag):
     """report an ANR dialog of the app under test and press Wait (keeps the session going)"""
@@ -659,7 +706,13 @@ def system_dialog(nodes, pkg, i, shots, wait, add):
     DIALOGS_SEEN[key] = 1
     shot = os.path.join(shots, f"dialog-{i:02d}-{len(DIALOGS_SEEN)}.png"); shot = shot if screencap(shot) else ""
     picked = ""
-    if APP_LABEL:
+    # a Settings page with a switch ("Install unknown apps: Allow from this source", "Display over other apps"): the app's
+    # name is only a header there; tapping it (the chooser rule below) did nothing and the switch stayed off (OgenPlay 2026-12-11)
+    # only real switches: the role dialog "Set Nova Launcher as your default home app?" has RADIO rows (checkable too);
+    # treating them as a switch pressed BACK instead of "Set as default" (Nova 2026-12-11)
+    is_sw = lambda n: n["checkable"] and not n["checked"] and n.get("enabled", True) and re.search(r"(Switch|Toggle)", n.get("cls", ""))
+    has_switch = any(is_sw(n) for n in nodes)
+    if APP_LABEL and not has_switch:
         # the option rows of a role/chooser dialog are often not marked clickable; tapping the label selects the row
         row = [n for n in nodes if n["clickable"] and APP_LABEL in n["label"]] or \
               [n for n in nodes if (n["text"] or "").strip() == APP_LABEL]
@@ -667,15 +720,14 @@ def system_dialog(nodes, pkg, i, shots, wait, add):
             adb("shell", "input", "tap", str(row[0]["x"]), str(row[0]["y"])); time.sleep(max(6, wait)); picked = f"picked '{APP_LABEL}', "
             nodes = ui_nodes() or nodes
     pos = [n for n in nodes if n["clickable"] and n.get("enabled", True) and POSITIVE.match((n["text"] or n["label"] or "").strip())]
-    # a Settings page with a switch ("Install unknown apps: Allow from this source", "Display over other apps"): turn it on
-    sw = [n for n in nodes if n["checkable"] and not n["checked"] and n.get("enabled", True)]
-    if pos:
-        adb("shell", "input", "tap", str(pos[0]["x"]), str(pos[0]["y"])); act = picked + f"tapped '{(pos[0]['text'] or pos[0]['label']).strip()}'"
-    elif sw:
+    sw = [n for n in nodes if is_sw(n)]
+    if sw and not pos:
         row = next((n for n in nodes if n["clickable"] and n["rect"][1] <= sw[0]["y"] <= n["rect"][3] and n["label"]), sw[0])
         adb("shell", "input", "tap", str(sw[0]["x"]), str(sw[0]["y"])); time.sleep(max(4, wait))
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         act = picked + f"turned on the switch '{(row['label'] or 'switch').strip()}', then BACK to the app"
+    elif pos:
+        adb("shell", "input", "tap", str(pos[0]["x"]), str(pos[0]["y"])); act = picked + f"tapped '{(pos[0]['text'] or pos[0]['label']).strip()}'"
     else:
         adb("shell", "input", "keyevent", "KEYCODE_BACK"); act = picked + "no confirm button found: pressed BACK"
     add(f"system dialog before tap {i}", "PASS", f"the app opened a system screen ({', '.join(sorted(fg))}): " + " | ".join(texts)[:220]
@@ -720,7 +772,7 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
     Stops after max_taps, after `minutes`, or when the app is gone. An ANR dialog is reported and answered with Wait."""
     done, out, i, nodes, backs, t_end, anrs = set(), [], start_i, ui_nodes() or [], 0, time.time() + minutes * 60, 0
     exhausted = False   # the last screen inside the app had nothing new to tap
-    dialogs = 0; DIALOGS_SEEN.clear()
+    dialogs = 0; DIALOGS_SEEN.clear(); relaunches = 0
     waited_sigs = set()  # screens without anything to touch that were already waited on (progress screens)
     while len(out) < max_taps and time.time() < t_end:
         if anr_dialog(nodes):
@@ -736,6 +788,15 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
             dialogs += 1; nodes = ui_nodes() or []; continue
         if nodes and pkg not in {n["pkg"] for n in nodes} or not nodes:
             backs += 1
+            if backs > 3 and not exhausted and relaunches < 2 and time.time() < t_end:
+                # iRobot 2026-12-11: after an ANR the app was behind a system screen and explore gave up with 0 taps.
+                # A user would open the app again from its icon.
+                relaunches += 1; backs = 0
+                adb("shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1", timeout=120)
+                time.sleep(max(10, wait)); nodes = ui_nodes() or []
+                add(f"explore: app opened again before tap {i}", "PASS" if pkg in {n["pkg"] for n in nodes} else "WARN",
+                    "BACK did not lead back into the app, so it was opened again from its launcher icon, as a user would")
+                continue
             if backs > 3:
                 if exhausted: add("explore finished", "PASS", f"every element found was tried ({len(out)} taps and gestures); BACK then left the app")
                 else: add("explore stopped", "WARN", "could not get back into the app with BACK (it is in the background or its screen could not be read)")
