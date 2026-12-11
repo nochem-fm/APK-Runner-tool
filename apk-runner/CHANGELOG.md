@@ -4,6 +4,15 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.11 (2026-12-11)
+
+- **System services a phone has**: Robolectric answered `getSystemService()` with null for 13 services that a phone
+  gives every app (text services/spell checker, MIDI, consumer IR, hardware properties, people, game, domain
+  verification, media metrics, lights, network stats, ethernet, Health Connect, grammatical inflection), so an app
+  crashed on its first call and it read as an app bug. They now get an empty stub (every call answers 0, false or null,
+  like a phone with nothing to report). `APKRUN_NO_SERVICE_STUBS=1` turns it off; `APKRUN_PROBE_SERVICES=1` writes the
+  services still missing as a NOTE. CI checks it on API 28, 34 and 36.
+
 ## 1.1.10 (2026-12-11)
 
 - **Native-engine apps go straight to the emulator**: `py/engine.py` looks at the library names inside the package

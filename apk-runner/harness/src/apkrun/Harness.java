@@ -203,6 +203,65 @@ public class Harness {
         events.add("NOTE: simulated device ABIs " + String.join(",", all) + " (the APK's native code is " + p + ")");
     }
 
+    /** Which Context.*_SERVICE names give null or throw in Robolectric. With APKRUN_PROBE_SERVICES=1 the list is
+     *  written as a NOTE, to see which services an app may miss here (a real phone answers all of them). */
+    static List<String> missingServices(Application app) {
+        List<String> miss = new ArrayList<>();
+        for (java.lang.reflect.Field f : Context.class.getFields()) {
+            if (!f.getName().endsWith("_SERVICE") || f.getType() != String.class
+                    || !java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+            String name;
+            try { name = (String) f.get(null); } catch (Throwable t) { continue; }
+            try {
+                if (app.getSystemService(name) == null) miss.add(name + "=null");
+            } catch (Throwable t) {
+                miss.add(name + "=" + rootCause(t).getClass().getSimpleName());
+            }
+        }
+        return miss;
+    }
+
+    /** Services a phone gives every app but Robolectric answers with null (probed on API 34 with APKRUN_PROBE_SERVICES=1):
+     *  getSystemService() then returns null and the app crashes on its first call, which reads as an app bug. Each gets a
+     *  binder whose methods answer defaults (0, false, null), so the real manager object exists, as on a phone with
+     *  nothing to report. Off with APKRUN_NO_SERVICE_STUBS=1. Not here: services a phone app cannot get either (recovery,
+     *  netd, ...), and ones whose manager needs native code here (performance_hint, dream; a stub left them null). */
+    static final String[][] SERVICE_STUBS = {
+            {"textservices", "com.android.internal.textservice.ITextServicesManager"},
+            {"midi", "android.media.midi.IMidiManager"},
+            {"consumer_ir", "android.hardware.IConsumerIrService"},
+            {"hardware_properties", "android.os.IHardwarePropertiesManager"},
+            {"people", "android.app.people.IPeopleManager"},
+            {"game", "android.app.IGameManagerService"},
+            {"domain_verification", "android.content.pm.verify.domain.IDomainVerificationManager"},
+            {"media_metrics", "android.media.metrics.IMediaMetricsManager"},
+            {"lights", "android.hardware.lights.ILightsManager"},
+            {"netstats", "android.net.INetworkStatsService"},
+            {"ethernet", "android.net.IEthernetManager"},
+            {"healthconnect", "android.health.connect.aidl.IHealthConnectService"},
+            {"grammatical_inflection", "android.app.IGrammaticalInflectionManager"},
+    };
+
+    static List<String> stubServices() {
+        List<String> added = new ArrayList<>();
+        if (System.getenv("APKRUN_NO_SERVICE_STUBS") != null) return added;
+        try {
+            Class<?> ssm = org.robolectric.shadows.ShadowServiceManager.class;
+            java.lang.reflect.Field mf = ssm.getDeclaredField("binderServices"); mf.setAccessible(true);
+            @SuppressWarnings("unchecked") Map<String, Object> map = (Map<String, Object>) mf.get(null);
+            java.lang.reflect.Method add = ssm.getDeclaredMethod("addBinderServiceIfClassExists", Map.class, String.class, String.class);
+            add.setAccessible(true);
+            for (String[] sv : SERVICE_STUBS) {
+                if (map.containsKey(sv[0])) continue;
+                add.invoke(null, map, sv[0], sv[1]);
+                if (map.containsKey(sv[0])) added.add(sv[0]);
+            }
+        } catch (Throwable t) {
+            added.add("(could not add: " + t + ")");
+        }
+        return added;
+    }
+
     @Test
     public void run() throws Throwable {
         long t0 = System.currentTimeMillis();
@@ -221,6 +280,9 @@ public class Harness {
             for (String r : StartupProviders.REPORT) events.add("NOTE: " + r);
             phoneFeatures(app);
             deviceAbis();
+            List<String> stubs = stubServices();
+            if (System.getenv("APKRUN_PROBE_SERVICES") != null) events.add("NOTE: services added as empty stubs: " + stubs);
+            if (System.getenv("APKRUN_PROBE_SERVICES") != null) events.add("NOTE: services missing here: " + String.join(", ", missingServices(app)));
             // a phone always has primary shared storage (/sdcard); Robolectric has none, so Environment.isExternalStorageManager()
             // threw ArrayIndexOutOfBounds inside android.os.Environment (VLC 2026-12-11, SecondaryActivity: a tool limit read as a crash)
             try {

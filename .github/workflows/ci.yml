@@ -63,6 +63,20 @@ jobs:
         if: matrix.api == 34
         run: python3 .github/ci/check_samples.py
 
+      - name: System services a phone has are not null (Harness.SERVICE_STUBS)
+        working-directory: apk-runner
+        run: |
+          APKRUN_PROBE_SERVICES=1 python3 apkrun smoke samples/good.apk --api ${{ matrix.api }} --out /tmp/svc > /tmp/svc.log 2>&1 || { tail -20 /tmp/svc.log; exit 1; }
+          python3 - <<'PY'
+          import json
+          ev = [e for x in json.load(open("/tmp/svc/report.json"))["results"] for e in x.get("events", []) if isinstance(e, str)]
+          miss = next(e for e in ev if e.startswith("NOTE: services missing here"))
+          print(next(e for e in ev if e.startswith("NOTE: services added")))
+          print(miss[:600])
+          for s in ("textservices=", "midi=", "consumer_ir=", "people=", "lights="):
+              assert " " + s not in miss, s + " is still missing"
+          PY
+
       - name: wdguard.jar matches android/*.java
         if: matrix.api == 34
         working-directory: apk-runner
