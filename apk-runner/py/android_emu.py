@@ -905,8 +905,9 @@ def choose():
     why = []
     if not (kvm_ok or soft_ok): why.append("אין מספיק מעבד (צריך KVM או לפחות 4 ליבות ו-6GB זיכרון)")
     if not disk_ok: why.append("אין מספיק מקום בדיסק (צריך 7GB פנויים)")
-    return ("robolectric", f"הסביבה חלשה ({facts}): " + " ו".join(why) + ". באמולטור אמיתי הבוט איטי מאוד והמערכת קורסת בלולאה, לכן אשתמש בכלי המהיר Robolectric (apkrun smoke/run) ולא באמולטור.",
-            f"Environment is weak ({facts}): " + "; ".join(why) + ". Using the fast Robolectric path (apkrun smoke/run), NOT the emulator.", h)
+    return ("robolectric", f"הסביבה חלשה ({facts}): " + " ו".join(why) + ". באמולטור אמיתי הבוט איטי מאוד והמערכת קורסת בלולאה, לכן אשתמש בכלי המהיר Robolectric (apkrun smoke/run) ולא באמולטור. אם יידרש מכשיר אמיתי, אפשר להריץ אמולטור על השרתים של GitHub.",
+            f"Environment is weak ({facts}): " + "; ".join(why) + ". Using the fast Robolectric path (apkrun smoke/run), NOT the emulator. "
+            "If a real device is needed (Robolectric FAIL/WARN/SKIP), run the emulator on GitHub Actions: docs/GITHUB_ACTIONS.md.", h)
 
 def env(a=None):
     tool, he, en, h = choose()
