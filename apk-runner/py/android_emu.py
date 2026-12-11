@@ -486,7 +486,7 @@ def ui_nodes():
         # "no buttons", waited 52 s and pressed BACK. A user taps them, so they count as tappable.
         res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true" or ((n.get("checkable") == "true" or id(n) in in_list) and n.get("enabled") != "false"), "enabled": n.get("enabled") != "false", "text": n.get("text") or "",
                     "desc": n.get("content-desc") or "", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
-                    "bounds": n.get("bounds"), "long": n.get("long-clickable") == "true", "checkable": n.get("checkable") == "true", "checked": n.get("checked") == "true", "scroll": n.get("scrollable") == "true",
+                    "bounds": n.get("bounds"), "long": n.get("long-clickable") == "true", "checkable": n.get("checkable") == "true", "checked": n.get("checked") == "true", "cls": n.get("class") or "", "scroll": n.get("scrollable") == "true",
                     "rect": (x1, y1, x2, y2)})
     return res
 
@@ -681,7 +681,10 @@ def system_dialog(nodes, pkg, i, shots, wait, add):
     picked = ""
     # a Settings page with a switch ("Install unknown apps: Allow from this source", "Display over other apps"): the app's
     # name is only a header there; tapping it (the chooser rule below) did nothing and the switch stayed off (OgenPlay 2026-12-11)
-    has_switch = any(n["checkable"] and not n["checked"] and n.get("enabled", True) for n in nodes)
+    # only real switches: the role dialog "Set Nova Launcher as your default home app?" has RADIO rows (checkable too);
+    # treating them as a switch pressed BACK instead of "Set as default" (Nova 2026-12-11)
+    is_sw = lambda n: n["checkable"] and not n["checked"] and n.get("enabled", True) and re.search(r"(Switch|Toggle)", n.get("cls", ""))
+    has_switch = any(is_sw(n) for n in nodes)
     if APP_LABEL and not has_switch:
         # the option rows of a role/chooser dialog are often not marked clickable; tapping the label selects the row
         row = [n for n in nodes if n["clickable"] and APP_LABEL in n["label"]] or \
@@ -690,14 +693,14 @@ def system_dialog(nodes, pkg, i, shots, wait, add):
             adb("shell", "input", "tap", str(row[0]["x"]), str(row[0]["y"])); time.sleep(max(6, wait)); picked = f"picked '{APP_LABEL}', "
             nodes = ui_nodes() or nodes
     pos = [n for n in nodes if n["clickable"] and n.get("enabled", True) and POSITIVE.match((n["text"] or n["label"] or "").strip())]
-    sw = [n for n in nodes if n["checkable"] and not n["checked"] and n.get("enabled", True)]
-    if pos:
-        adb("shell", "input", "tap", str(pos[0]["x"]), str(pos[0]["y"])); act = picked + f"tapped '{(pos[0]['text'] or pos[0]['label']).strip()}'"
-    elif sw:
+    sw = [n for n in nodes if is_sw(n)]
+    if sw and not pos:
         row = next((n for n in nodes if n["clickable"] and n["rect"][1] <= sw[0]["y"] <= n["rect"][3] and n["label"]), sw[0])
         adb("shell", "input", "tap", str(sw[0]["x"]), str(sw[0]["y"])); time.sleep(max(4, wait))
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         act = picked + f"turned on the switch '{(row['label'] or 'switch').strip()}', then BACK to the app"
+    elif pos:
+        adb("shell", "input", "tap", str(pos[0]["x"]), str(pos[0]["y"])); act = picked + f"tapped '{(pos[0]['text'] or pos[0]['label']).strip()}'"
     else:
         adb("shell", "input", "keyevent", "KEYCODE_BACK"); act = picked + "no confirm button found: pressed BACK"
     add(f"system dialog before tap {i}", "PASS", f"the app opened a system screen ({', '.join(sorted(fg))}): " + " | ".join(texts)[:220]

@@ -172,6 +172,20 @@ def test(pkg, apk, shots, wait, add, logcat_args):
     w, h = screen_size(); g = battery(w, h)
     prev = E.adb("shell", "settings", "get", "secure", "enabled_accessibility_services")[1].strip()
     prev_on = E.adb("shell", "settings", "get", "secure", "accessibility_enabled")[1].strip()
+    # HOME must reach a real home screen before every gesture. With two launchers and no default, HOME opened the
+    # "Use Pixel Launcher as Home / Just once / Always" chooser, and the battery swiped on that and on Chrome's welcome
+    # page: "98.5% different from the control" was noise (Nova 2026-12-11). For a launcher under test, it is made the
+    # default home (what its user wants) for the battery; the previous default is restored afterwards.
+    home_prev = E.adb("shell", "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1", timeout=60)[1].strip()
+    if "ResolverActivity" in home_prev: home_prev = ""   # no default: HOME opens the chooser
+    rc, q = E.adb("shell", "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.HOME", timeout=60)
+    mine = next((l.strip() for l in q.splitlines() if l.strip().startswith(pkg + "/")), None)
+    if mine:
+        E.adb("shell", "cmd", "package", "set-home-activity", mine, timeout=60)
+        add("default home for the battery", "PASS", f"{mine} set as the default home app so HOME is the same screen in every run (was: {home_prev or 'no default, HOME opened a chooser'}"
+            + ("; restored afterwards)" if home_prev else "; it stays the default, as a user who installs a launcher sets it)"))
+    elif not home_prev:
+        add("default home for the battery", "WARN", "HOME has no default (a chooser opens): gestures may start from the chooser, so differences are weak signals")
     E.adb("shell", "settings", "put", "secure", "enabled_accessibility_services", "''")
     control = run_battery("control", g, shots, wait)
     since = E.adb("shell", "date '+%m-%d %H:%M:%S.000'")[1].strip()
@@ -202,7 +216,11 @@ def test(pkg, apk, shots, wait, add, logcat_args):
         d = E.visual_change(c["shot"], s["shot"]) if c["shot"] and s["shot"] else None
         diff_top = c["top"] != s["top"]
         weak = "APP_SWITCH" in name and not diff_top
-        if d is not None and (d > 0.02 or diff_top) and weak:
+        start = E.visual_change(c["shot"].replace(".png", "-before.png"), s["shot"].replace(".png", "-before.png")) if c["shot"] and s["shot"] else None
+        if d is not None and (d > 0.02 or diff_top) and start is not None and start > 0.02:
+            what = (f"{d:.1%} of the screen differs, but the two runs did not start from the same screen ({start:.1%} differs before "
+                    "the gesture): not counted as an effect of the service")
+        elif d is not None and (d > 0.02 or diff_top) and weak:
             what = (f"{d:.1%} of the screen differs, but the recent-apps screen shows thumbnails that change between runs: weak "
                     "signal, not counted as an effect of the service")
         elif d is not None and (d > 0.02 or diff_top):
@@ -223,6 +241,7 @@ def test(pkg, apk, shots, wait, add, logcat_args):
         add("accessibility gestures: effect", "WARN", "no gesture behaved differently with the service on. Either the service reacts to "
             "something else (events in other apps, a notification, its own settings screen first), or its gesture needs multi-touch / "
             "fingerprint / the accessibility button, which `input` cannot send. Not proof that it does nothing.")
+    if mine and home_prev: E.adb("shell", "cmd", "package", "set-home-activity", home_prev, timeout=60)
     E.adb("shell", "settings", "put", "secure", "enabled_accessibility_services", prev if prev and prev != "null" else "''")
     E.adb("shell", "settings", "put", "secure", "accessibility_enabled", prev_on if prev_on in ("0", "1") else "0")
     E.adb("shell", "settings", "put", "secure", "touch_exploration_enabled", "0")
