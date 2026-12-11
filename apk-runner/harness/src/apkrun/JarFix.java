@@ -168,6 +168,69 @@ public class JarFix {
             } catch (Throwable t) { /* keep as is */ }
         }
         for (ZipFile z : rtZips) z.close();
+        // 6. R8 puts API-model outlines and other synthetics into whatever package it likes, also kotlin.*
+        //    (MemoraX 1.9.2: kotlin.io.path.PathTreeWalk$$ExternalSyntheticApiModelOutline0, called with an Activity).
+        //    Robolectric never loads kotlin.* inside its sandbox, so that class saw the plain android.app.Activity
+        //    while the app saw the sandbox's: "LinkageError: loader constraint violation" on every screen. Real
+        //    kotlin-stdlib never references android.*, so an app class under kotlin/ that does is moved to
+        //    apkrun_relocated/kotlin/... and every reference is rewritten. On a device it is one class loader: no effect.
+        Map<String, String> moved = new HashMap<>();
+        for (Map.Entry<String, byte[]> e : res.entrySet()) {
+            String n = e.getKey();
+            // only R8 synthetics ($$ExternalSynthetic..., $$Lambda...): real stdlib classes (kotlin/Pair) can contain the
+            // text "android/" after R8 merging, and moving them broke Nova Launcher (2026-12-10)
+            if (!n.startsWith("kotlin/") || !n.endsWith(".class") || !n.contains("$$")) continue;
+            if (new String(e.getValue(), java.nio.charset.StandardCharsets.ISO_8859_1).contains("android/")) {
+                String in = n.substring(0, n.length() - 6);
+                moved.put(in, "apkrun_relocated/" + in);
+            }
+        }
+        if (!moved.isEmpty()) {
+            org.objectweb.asm.commons.SimpleRemapper rm = new org.objectweb.asm.commons.SimpleRemapper(moved);
+            Map<String, byte[]> res2 = new LinkedHashMap<>();
+            for (Map.Entry<String, byte[]> e : res.entrySet()) {
+                String n = e.getKey(); byte[] b = e.getValue();
+                if (n.endsWith(".class")) {
+                    try {
+                        ClassReader cr = new ClassReader(b);
+                        ClassWriter w = new ClassWriter(0);
+                        cr.accept(new org.objectweb.asm.commons.ClassRemapper(w, rm), 0);
+                        b = w.toByteArray();
+                        String in = n.substring(0, n.length() - 6);
+                        if (moved.containsKey(in)) n = moved.get(in) + ".class";
+                    } catch (Throwable t) { /* keep as is */ }
+                }
+                res2.put(n, b);
+            }
+            res.clear(); res.putAll(res2);
+        }
+        // 7. max stack: dex2jar sometimes declares a max stack smaller than a block of the method needs (Compose's
+        //    DerivedSnapshotState.currentRecord: NEW, DUP + 3 args with maxStack=3). With -Xverify:none the JVM does
+        //    not reject the class but aborts the whole process later ("Internal Error (generateOopMap.cpp) Illegal
+        //    class file ... in method currentRecord"; 2 of 40 ogenplay.com apps, 2026-12-10). ASM's COMPUTE_MAXS
+        //    did not see that block, so each method is run through ASM's Analyzer and its max stack is raised until
+        //    the analysis passes (143 methods in one 24k-class app, ~4 s).
+        List<String> maxFixed = new ArrayList<>();
+        for (Map.Entry<String, byte[]> e : res.entrySet()) {
+            if (!e.getKey().endsWith(".class")) continue;
+            try {
+                ClassNode cn = node(e.getValue()); boolean changed = false;
+                for (MethodNode m : cn.methods) {
+                    if (m.instructions.size() == 0) continue;
+                    for (int k = 0; k < 64; k++) {
+                        try { new org.objectweb.asm.tree.analysis.Analyzer<>(new org.objectweb.asm.tree.analysis.BasicInterpreter()).analyze(cn.name, m); break; }
+                        catch (org.objectweb.asm.tree.analysis.AnalyzerException x) {
+                            if (x.getMessage() == null || !x.getMessage().contains("Insufficient maximum stack size")) break;
+                            m.maxStack++; changed = true;
+                        }
+                    }
+                }
+                if (changed) {
+                    ClassWriter w = new ClassWriter(0); cn.accept(w);
+                    e.setValue(w.toByteArray()); maxFixed.add(e.getKey());
+                }
+            } catch (Throwable t) { /* keep as is */ }
+        }
         try (ZipOutputStream z = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(out)))) {
             for (Map.Entry<String, byte[]> e : res.entrySet()) {
                 z.putNextEntry(new ZipEntry(e.getKey())); z.write(e.getValue()); z.closeEntry();
@@ -178,6 +241,8 @@ public class JarFix {
                 + ",\"dropped_runtime_duplicates\":" + dropped.size() + ",\"dropped_examples\":" + js(dropped)
                 + ",\"interface_call_fixed\":" + itfFixed.size() + ",\"interface_call_examples\":" + js(itfFixed)
                 + ",\"version_bumped\":" + versionBumped.size() + ",\"version_examples\":" + js(versionBumped)
+                + ",\"max_stack_fixed\":" + maxFixed.size() + ",\"max_stack_examples\":" + js(maxFixed)
+                + ",\"relocated_from_kotlin\":" + moved.size() + ",\"relocated_examples\":" + js(new ArrayList<>(moved.keySet()))
                 + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
     }
 }

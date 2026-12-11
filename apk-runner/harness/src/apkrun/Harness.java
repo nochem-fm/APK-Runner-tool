@@ -55,7 +55,7 @@ import java.util.Map;
  * Never throws out of a scenario: every outcome is written to the result file.
  */
 @RunWith(ParameterizedRobolectricTestRunner.class)
-@Config
+@Config(shadows = {StartupProviders.class})
 public class Harness {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
@@ -174,6 +174,7 @@ public class Harness {
         try {
             Application app = RuntimeEnvironment.getApplication();
             events.add("Application ready: " + app.getClass().getName());
+            for (String r : StartupProviders.REPORT) events.add("NOTE: " + r);
             phoneFeatures(app);
             deviceAbis();
             JsonArray steps = scenario.has("steps") ? scenario.getAsJsonArray("steps") : new JsonArray();
@@ -321,6 +322,7 @@ public class Harness {
                 break;
             }
             case "start_service": startService(st); break;
+            case "bind_system_service": bindSystemService(st); break;
             case "stop_services": for (ServiceController<? extends Service> s : services) s.destroy(); services.clear(); break;
             case "broadcast": broadcast(st); break;
             case "deliver_receiver": deliverReceiver(st); break;
@@ -370,6 +372,25 @@ public class Harness {
         activity = ctl.get();
         events.add("launching " + cls.getName());
         ctl.create();
+        if (activity.isFinishing() && redirect < 3) {
+            // Android skips onStart/onResume of an activity that called finish() in onCreate. Robolectric's controller
+            // went on to onResume, where the app touched views it never created: File Manager Pro's MainActivity opens
+            // its first-launch onboarding and finishes, then NPE in onResume (2026-12-10). Do what the device does, and
+            // follow the screen it opened when that screen is the app's own: that is what the user sees.
+            Intent next = Shadows.shadowOf(activity).peekNextStartedActivity();
+            ctl.destroy(); idle();
+            events.add(cls.getName() + " called finish() in onCreate: onStart/onResume skipped, as on a device");
+            if (next != null && next.getComponent() != null && pkg.equals(next.getComponent().getPackageName())) {
+                events.add("it opened " + next.getComponent().getClassName() + ": following it (that is the screen the user sees)");
+                notes.add("launch redirected: " + cls.getSimpleName() + " -> " + next.getComponent().getShortClassName()
+                        + " (first-launch / onboarding / login screen); the steps below ran on that screen");
+                redirect++;
+                JsonObject st2 = st.deepCopy();
+                st2.addProperty("activity", next.getComponent().getClassName());
+                launchIntent(st2, next);
+                return;
+            }
+        }
         ctl.start();
         ctl.postCreate(null);
         ctl.resume();
@@ -380,6 +401,20 @@ public class Harness {
             notes.add("activity called finish() during launch: it closed itself, so its screen is empty. This is the app's own "
                     + "decision (e.g. a device/protection check, missing permission, login or extra), not a simulator crash. "
                     + "Report it as such; do not bypass an app's protection checks.");
+    }
+
+    private int redirect = 0;
+
+    private void launchIntent(JsonObject st, Intent in) throws Throwable {
+        @SuppressWarnings("unchecked")
+        Class<? extends Activity> cls = this.<Activity>load(in.getComponent().getClassName());
+        ctl = Robolectric.buildActivity(cls, new Intent(in));
+        activity = ctl.get();
+        events.add("launching " + cls.getName());
+        ctl.create();
+        if (activity.isFinishing()) { ctl.destroy(); idle(); events.add(cls.getName() + " also finished in onCreate"); return; }
+        ctl.start(); ctl.postCreate(null); ctl.resume(); ctl.visible(); idle();
+        events.add("resumed " + cls.getName());
     }
 
     private void lifecycleFull() {
@@ -406,6 +441,79 @@ public class Harness {
         events.add("service started " + cls.getName());
     }
 
+    /**
+     * Services the SYSTEM binds, not the app starts: an AccessibilityService (after the user enables it in Settings)
+     * and an InputMethodService (a keyboard). Starting them like a normal service skipped their real entry points:
+     * GestureAccessibilityService registers a receiver in onServiceConnected, so onDestroy threw "Receiver not
+     * registered" (onelauncher, 2026-12-10), and a keyboard's view was never built. This does what the system does:
+     * create, then onServiceConnected + a few accessibility events, or onCreateInputView + onStartInputView
+     * (the keyboard is rendered to a PNG with --screens).
+     */
+    private void bindSystemService(JsonObject st) throws Throwable {
+        Class<? extends Service> cls = load(component(str(st, "service")));
+        String kind = str(st, "kind");
+        Intent in = new Intent(RuntimeEnvironment.getApplication(), cls);
+        ServiceController<? extends Service> sc = Robolectric.buildService(cls, in);
+        sc.create();
+        services.add(sc);
+        Service svc = sc.get();
+        if ("accessibility".equals(kind)) {
+            java.lang.reflect.Method m = android.accessibilityservice.AccessibilityService.class.getDeclaredMethod("onServiceConnected");
+            m.setAccessible(true);
+            m.invoke(svc);
+            idle();
+            events.add("accessibility service connected (onServiceConnected) " + cls.getName());
+            android.accessibilityservice.AccessibilityService as = (android.accessibilityservice.AccessibilityService) svc;
+            int[] types = {android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                    android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+                    android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED,
+                    android.view.accessibility.AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED};
+            String[][] where = {{"com.android.settings", "com.android.settings.Settings"}, {pkg, pkg + ".MainActivity"},
+                    {"com.google.android.apps.nexuslauncher", "com.android.launcher3.Launcher"}};
+            int n = 0;
+            for (String[] w : where) for (int t : types) {
+                android.view.accessibility.AccessibilityEvent e = android.view.accessibility.AccessibilityEvent.obtain(t);
+                e.setPackageName(w[0]); e.setClassName(w[1]);
+                as.onAccessibilityEvent(e); idle(); n++;
+            }
+            as.onInterrupt();
+            events.add(n + " accessibility events delivered (window state/content, click, notification; in Settings, this app, the launcher) + onInterrupt");
+            try {
+                List<Integer> g = Shadows.shadowOf(as).getGlobalActionsPerformed();
+                if (!g.isEmpty()) events.add("NOTE: the service performed global actions " + g + " (1 BACK, 2 HOME, 3 RECENTS, 4 NOTIFICATIONS ...)");
+            } catch (Throwable ignore) { }
+            notes.add("accessibility: getRootInActiveWindow() is null here (no real windows); the emulator (--a11y) runs the service against real screens");
+        } else if ("ime".equals(kind)) {
+            android.inputmethodservice.InputMethodService ime = (android.inputmethodservice.InputMethodService) svc;
+            View v = ime.onCreateInputView();
+            events.add("keyboard view created (onCreateInputView): " + (v == null ? "null" : v.getClass().getName()));
+            android.view.inputmethod.EditorInfo ei = new android.view.inputmethod.EditorInfo();
+            ei.inputType = android.text.InputType.TYPE_CLASS_TEXT; ei.packageName = "com.android.settings";
+            ime.onStartInputView(ei, false);
+            idle();
+            events.add("onStartInputView (text field)");
+            if (v != null && "true".equals(System.getProperty("apkrun.screens"))) {
+                int w = 720;
+                if (v.getParent() == null) {
+                    v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.AT_MOST));
+                    v.layout(0, 0, w, Math.max(1, v.getMeasuredHeight()));
+                }
+                int h = Math.max(1, v.getHeight());
+                android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+                c.drawColor(android.graphics.Color.WHITE);
+                v.draw(c);
+                File dir = new File(System.getProperty("apkrun.outdir"), "screens");
+                dir.mkdirs();
+                File f = new File(dir, index + "-keyboard.png");
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, o); }
+                screenshots.add(f.getName());
+                events.add("keyboard screenshot saved " + f.getName() + " (" + w + "x" + h + ")");
+            }
+            ime.onFinishInputView(false);
+        }
+    }
+
     private void broadcast(JsonObject st) {
         Intent in = new Intent(str(st, "action"));
         if (st.has("package")) in.setPackage(str(st, "package"));
@@ -421,6 +529,20 @@ public class Harness {
         Intent in = new Intent(st.has("action") ? str(st, "action") : null);
         applyExtras(in, st);
         BroadcastReceiver r = cls.getDeclaredConstructor().newInstance();
+        // the system always hands a receiver a PendingResult before onReceive; without it goAsync() returned null and
+        // setResultCode() threw (WorkManager RescheduleReceiver NPE, ProfileInstallReceiver "Call while result is not
+        // pending": OgenPlay 2026-12-10). "ordered": true for an ordered broadcast (setResultCode then counts).
+        try {
+            java.lang.reflect.Method c = org.robolectric.shadows.ShadowBroadcastPendingResult.class.getDeclaredMethod(
+                    "create", int.class, String.class, Bundle.class, boolean.class);
+            c.setAccessible(true);
+            Object pr = c.invoke(null, 0, null, null, st.has("ordered") && st.get("ordered").getAsBoolean());
+            java.lang.reflect.Method set = BroadcastReceiver.class.getDeclaredMethod("setPendingResult", BroadcastReceiver.PendingResult.class);
+            set.setAccessible(true);
+            set.invoke(r, pr);
+        } catch (Throwable t) {
+            events.add("NOTE: could not attach a PendingResult to the receiver (" + t + "); goAsync() returns null here");
+        }
         r.onReceive(RuntimeEnvironment.getApplication(), in);
         idle();
         events.add("receiver " + cls.getName() + " handled " + in.getAction());

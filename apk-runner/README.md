@@ -147,6 +147,55 @@ assertions held in this simulation", not "works on every device".
 * `Application.onCreate` exceptions are reported as category `app_start` with the app's own `Caused by`, instead of a
   generic "harness" failure.
 
+## Real apps from ogenplay.com (2026-12-10): 40 APKs + 3 split bundles, what broke and what was fixed
+Downloaded from an Israeli app site (kosher phones, Hebrew), the way users get them. Each fix below came from a real app:
+| Problem (app) | Before | Fix | After |
+|---|---|---|---|
+| Robolectric never starts the manifest's ContentProviders; Android starts them BEFORE `Application.onCreate`. `androidx.startup` (WorkManager, ProcessLifecycle, Emoji2) and Firebase were missing (OgenPlay 1.3: "WorkManager is not initialized properly") | 0/26 | `StartupProviders` shadow: providers by `initOrder`, then `onCreate`. A provider that throws is a NOTE | 24/26 (+ receivers fix: all receivers PASS) |
+| Receivers got no `PendingResult`: `goAsync()` returned null, `setResultCode()` threw (WorkManager RescheduleReceiver, ProfileInstallReceiver) | FAIL | the harness attaches one (`"ordered": true` for ordered broadcasts) | PASS |
+| dex2jar declares a too-small max stack in some methods; with verification off the JVM aborts later ("Internal Error (generateOopMap.cpp) Illegal class file ... in method currentRecord", Compose `DerivedSnapshotState`). ASM's COMPUTE_MAXS did not see the block | JVM abort (2 apps) | JarFix 7: ASM Analyzer per method, raise max stack until it passes (~100 classes per app, ~4 s) | 14/17, 7/7 |
+| R8 put an API-model outline into `kotlin.io.path` (MemoraX). Robolectric loads `kotlin.*` outside its sandbox: `LinkageError: loader constraint violation` | 8/10 | JarFix 6: app classes under `kotlin/` that reference `android/` move to `apkrun_relocated/kotlin/` | 10/10 |
+| App bundles an old guava; the runner needs guava 21+ (`ImmutableList.sortedCopyOf`) before any scenario (NY player) | 0/52 | the harness's guava goes first on the class path (NOTE in the report) | 44/52 |
+| App bundles bouncycastle; Robolectric registers its own provider and the app's copy broke it (VLC) | 0/101 | bcprov counts as runtime (app copy dropped, like conscrypt) | starts; 1 PASS, 34 WARN, 66 FAIL: VLC's widget receivers and native libvlc remain (use the emulator) |
+| Python 3.12+ refuses APKs with overlapping zip entries ("possible zip bomb"); Android installs them (com.android.dialer) | tool crash | entry read from its local header | runs |
+| Accessibility service / keyboard started like a normal service: `onServiceConnected` never ran, so `onDestroy` threw "Receiver not registered" (onelauncher); a keyboard's view was never built | FAIL | `bind_system_service`: onServiceConnected + 12 accessibility events + onInterrupt; keyboard: onCreateInputView + onStartInputView + PNG (`screens/N-keyboard.png`) | PASS, keyboard rendered |
+| Every activity is opened with an empty Intent: an internal screen that needs extras (btchat chat id) or a library's screen (FacebookActivity) crashed and counted as FAIL | FAIL | WARN `launched-out-of-context` / `library-out-of-context`, with the reason. Exported/launcher activities stay FAIL | WARN |
+| A system app from a phone maker's ROM (`com.sprd`) calls APIs stock Android lacks | unexplained FAIL | category `vendor-api` with the explanation | FAIL, explained |
+| React Native (Facebook SoLoader needs Android's dex class loader and Hermes) | 7 FAIL | WARN `react-native`: use the emulator | WARN |
+| `.xapk` / `.apkm` / `.apks` / a `.zip` with one APK inside (Waze, iRobot, EarFun, WeatherPro, VODOS) | refused | `py/bundle.py`. Robolectric runs the base APK (NOTE: splits not loaded); the emulator installs base + splits (`adb install-multiple`). Hebrew names in zips made on Windows are decoded | runs |
+
+| App bundles an old gson; the harness parses its scenarios with gson before the sandbox exists (Nova Launcher: `JsonReader.getStrictness`) | 0/200 | gson joins guava in `harness_first()` | gets to Application.onCreate |
+| A killed/timed-out enjarify left a 0-byte jar that was reused forever ("enjarify cross-check did not run (?)"), so R8 code threw InstantiationError | 0/339 | broken output discarded, written to `.part` and renamed on success; timeout reason reported (`APKRUN_ENJARIFY_TIMEOUT`) | enjarify runs again |
+| An activity that calls `finish()` in onCreate still got onStart/onResume (Android skips them): File Manager Pro opens its first-launch onboarding and finishes, then NPE in onResume | FAIL | skip them like Android; follow the app screen it opened (NOTE "launch redirected") | PASS, onboarding screenshot |
+
+OPEN: Nova Launcher 9.0.6 (re-upload) leaves the JVM during Application.onCreate without an exception after probing vendor
+classes (Huawei/MIUI/LG/OnePlus...): not solved. Waze (split .apkm, 94 MB base) and VLC are too heavy for Robolectric's JVM
+(crashes deep in their code); in the emulator Waze installs from its 28 splits, starts and stays alive with no crash.
+
+Apps that ran clean from the start: the small `com.ogen.*` apps (Compose: Robolectric only opens the screen, it cannot tap Compose
+buttons; use the emulator), Phone/Wallet/Minyanim, SwiftKey installer, עוזר אישי אופליין. WebView apps (עזרה ראשונה, מרכז התוכן)
+are WARN in Robolectric (no WebView there): check them in the emulator.
+
+### Emulator: accessibility services, keyboards, system dialogs
+* `--a11y`: finds the app's AccessibilityService (`cmd package query-services`; dumpsys is unusable once the watchdog guard has
+  deferred a kill), reads its config XML with aapt2 (event types, flags, can-perform-gestures, touch exploration, key filtering),
+  runs a 12-gesture battery (edge swipes from all sides, centre swipes, double tap, long press, BACK, RECENTS) with the service
+  OFF as a control, enables it exactly as Settings does (`enabled_accessibility_services` + `accessibility_enabled`), runs the same
+  battery again and reports per gesture whether the result DIFFERS from the control (screenshot difference, app on top from
+  `am stack list`). Only a difference is credited to the service. Then the previous settings are restored.
+  4 of 40 apps had one: home-screen launchers, an emergency light, an offline assistant, Nova launcher.
+  Measured on מסך הבית מתקדם (gesture launcher, emulator): 29/29 PASS. Its "set as default home app" dialog was answered
+  (before: 0 taps), the service was enabled and bound, 12 gestures ran with no crash; 11 behaved as without the service,
+  RECENTS differed only by thumbnails (reported as a weak signal, not an effect). Its config listens only to window events,
+  so its gestures are probably switched on in its own settings first: the report says "no effect" is not proof of nothing.
+* `--ime`: keyboard apps. Enables and selects the keyboard, opens Contacts' "new contact" field, screenshots the keyboard,
+  TAPS ITS KEYS (not `input text`, which bypasses the keyboard) and checks that text arrived in the field. Restores the old keyboard.
+* `--explore` answers system dialogs the app opens (runtime permission, "set as default home app"): picks the app in the list,
+  then confirms, as a user who wants to use the app would; reported with a screenshot. Before, explore saw "left the app",
+  pressed BACK 3x and stopped with 0 taps. Bidi marks (U+200E/202B...) around Hebrew names in English dialogs are stripped
+  from all uiautomator text. If the app became the default home app, the previous home app is set back at the end
+  (`cmd role remove-role-holder` alone does not do it on Android 11).
+
 ## Samples
 `samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`.
 

@@ -25,11 +25,26 @@ def patch_arsc(data):
     walk(0, len(b))
     return bytes(b), n
 
+def raw_read(f, it):
+    """read one entry straight from its local header, as Android's zip reader does. Python 3.12+ refuses entries
+    whose data overlap ("possible zip bomb"); some APKs are packed that way on purpose (com.android.dialer from
+    ogenplay.com, 2026-12-10: assets/0_rakp_0.zip) and Android installs them fine."""
+    import zlib
+    f.seek(it.header_offset)
+    h = f.read(30)
+    n, e = struct.unpack_from('<HH', h, 26)
+    f.seek(it.header_offset + 30 + n + e)
+    d = f.read(it.compress_size)
+    if it.compress_type == zipfile.ZIP_STORED: return d
+    if it.compress_type == zipfile.ZIP_DEFLATED: return zlib.decompressobj(-15).decompress(d)
+    raise zipfile.BadZipFile(f"unsupported compression {it.compress_type} in {it.filename}")
+
 def main(src, dst):
     total = 0
-    with zipfile.ZipFile(src) as zi, zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zo:
+    with zipfile.ZipFile(src) as zi, zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zo, open(src, 'rb') as raw:
         for it in zi.infolist():
-            d = zi.read(it.filename)
+            try: d = zi.read(it.filename)
+            except zipfile.BadZipFile: d = raw_read(raw, it)
             if it.filename == 'resources.arsc':
                 d, total = patch_arsc(d)
             zo.writestr(it, d)
