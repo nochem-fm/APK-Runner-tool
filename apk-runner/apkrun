@@ -414,6 +414,8 @@ def prepare(apk, args):
         man["target_sdk"] = int(tg.group(1)) if tg else None
         abis = sorted({n.split("/")[1] for n in libs})
         man["native_libs"] = {"abis": abis, "files": libs[:40], "count": len(libs)}
+        sys.path.insert(0, os.path.join(ROOT, "py")); import engine
+        man["device_first"] = engine.classify(libs)   # Flutter/Unity/React Native/... or ARM-only: the emulator tells more
         man["converter"] = conv
         man["prepare_seconds"] = round(time.time() - t0, 1)
         man["notes"] = notes
@@ -423,7 +425,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 19   # bump when prepare() output changes, so cached work dirs are rebuilt (18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 20   # bump when prepare() output changes, so cached work dirs are rebuilt (20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -1114,6 +1116,10 @@ def render(meta, results, api, locale, dur, mode):
     nl = meta.get("native_libs", {})
     if nl.get("count"):
         L.append(f"NOTE: app ships {nl['count']} native .so file(s) for ABIs {nl['abis']}; native code does not run here.")
+    df = meta.get("device_first") or {}
+    if df.get("device_first"):
+        L.append(f"NOTE: {df['reason']}. Test it on the real emulator first: apkrun android run APP "
+                 "(or backend: auto in the GitHub workflow, which goes straight to the emulator for such apps).")
     for n in meta.get("notes", []) + BUNDLE_NOTES: L.append("NOTE: " + n)
     return "\n".join(L), (P, F, S)
 
