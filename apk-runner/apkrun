@@ -705,13 +705,18 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
             for f in errs: os.rename(f, f + ".seen")
         # The abort is often timing-dependent (the JVM rejects a converted method only when the GC builds its oop map:
         # Windroid hit it in 2 of 6 identical runs, in different scenarios). Retry the scenario once in a new JVM.
+        if not errs:
+            # no hs_err file: the JVM did not abort by itself. Say how it ended (exit code / signal) instead of guessing
+            how = (f"killed by signal {-rc}" if rc < 0 else f"killed by signal {rc - 128}" if rc > 128 else f"exited with code {rc}")
+            info = f"The JVM {how} with no crash report" + (" (an exit code means some code called System.exit/Runtime.halt)" if 0 <= rc <= 128 else
+                    " (SIGKILL usually = the kernel's out-of-memory killer)" if rc in (-9, 137) else "")
         i0 = missing[0]
         if i0 not in first_crash:
             first_crash[i0] = (info or clean(out)[-1500:]); rest = missing
         else:
             crashed[i0] = first_crash[i0]; rest = missing[1:]
         if not rest: break
-        log(f"JVM died during scenario {i0} ({scenarios[i0]['name']}); re-running {len(rest)} scenario(s) in a new JVM"
+        log(f"JVM died during scenario {i0} ({scenarios[i0]['name']}; {info.splitlines()[0][:120] if info else '?'}); re-running {len(rest)} scenario(s) in a new JVM"
             + (" (this one once more)" if rest[0] == i0 else ""))
         sub = os.path.join(run_dir, f"scenarios-rerun{attempt}.json")
         json.dump({"package": meta["package"], "scenarios": [dict(scenarios[i], _index=i) for i in rest]}, open(sub, "w"), ensure_ascii=False, indent=1)
@@ -767,6 +772,14 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                 i = c_out.find("Caused by:", c_out.find("callApplicationOnCreate") - 6000)
                 results.append({"name": s["name"], "status": "FAIL", "category": "app_start",
                                 "stack": "Application.onCreate threw before the scenario could run (app code, or a dex->jar conversion problem: look at the first app frame).\n" + c_out[max(i, 0):][:2500]})
+                continue
+            if 0 in crashed and not timed_out:
+                # Nova 2026-12-11: the JVM aborts while the app starts (GC oop map of a converted method that a background
+                # thread runs from Application.onCreate), so every scenario dies the same way: one cause, said once per line
+                results.append({"name": s["name"], "status": "FAIL", "category": "harness",
+                                "stack": "Not run: the JVM itself aborts while this app starts (see app_start: a method the dex->jar "
+                                         "conversion translated in a way the JVM rejects). A tool limit, not an app bug: use the emulator "
+                                         "(apkrun android run ... --explore 25)."})
                 continue
             results.append({"name": s["name"], "status": "FAIL", "category": "harness",
                             "stack": "No result written - the JVM died or timed out before this scenario finished.\n" + ("TIMEOUT after %ds\n" % timeout if timed_out else "") + c_out[-2500:]})
