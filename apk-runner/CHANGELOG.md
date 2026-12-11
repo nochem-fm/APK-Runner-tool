@@ -4,6 +4,13 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.2 (2026-12-11)
+
+- **Compose screenshots in Robolectric:** on Android 12+ (API 31+) the window is rendered the way the GPU draws it
+  (Robolectric's hardware rendering), so Jetpack Compose screens are no longer white. Older APIs keep the software
+  Canvas. Every screenshot line says which path drew it, and a screenshot of one plain color gets a NOTE. CI job
+  "Compose screenshots are drawn" checks the Compose sample.
+
 ## 1.1.1 (2026-12-11)
 
 - **Launchers in Robolectric:** `LauncherApps` now knows the installed apps (`getActivityList`, `resolveActivity`,

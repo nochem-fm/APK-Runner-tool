@@ -670,17 +670,53 @@ public class Harness {
         int w = st.has("width") ? st.get("width").getAsInt() : 720, h = st.has("height") ? st.get("height").getAsInt() : 1280;
         v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
         v.layout(0, 0, w, h);
-        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
-        android.graphics.Canvas c = new android.graphics.Canvas(bmp);
-        c.drawColor(android.graphics.Color.WHITE);
-        v.draw(c);
+        android.graphics.Bitmap bmp = render(v, w, h);
         File dir = new File(System.getProperty("apkrun.outdir"), "screens");
         dir.mkdirs();
         String nm = str(st, "name", "shot" + screenshots.size()).replaceAll("[^A-Za-z0-9_.-]", "_");
         File f = new File(dir, index + "-" + nm + ".png");
         try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, o); }
         screenshots.add(f.getName());
-        events.add("screenshot saved " + f.getName());
+        events.add("screenshot saved " + f.getName() + " (" + lastRender + ")");
+        if (blank(bmp)) events.add("NOTE: screenshot " + f.getName() + " is one plain color: nothing was drawn (" + lastRender + ")");
+    }
+
+    private String lastRender = "software";
+
+    /** Jetpack Compose draws through RenderNodes, which a software Canvas skips: its screens came out white (K-tune,
+     *  HTransfer 2026-12-10). On Android 12+ Robolectric can render the window the way the GPU does
+     *  (HardwareRenderingScreenshot, with -Drobolectric.pixelCopyRenderMode=hardware); fall back to View.draw on a
+     *  software Canvas when that is not available or fails. */
+    private android.graphics.Bitmap render(View v, int w, int h) {
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            try {
+                Class<?> hw = Class.forName("org.robolectric.shadows.HardwareRenderingScreenshot");
+                java.lang.reflect.Method can = hw.getDeclaredMethod("canTakeScreenshot", View.class);
+                java.lang.reflect.Method take = hw.getDeclaredMethod("takeScreenshot", View.class, android.graphics.Bitmap.class);
+                can.setAccessible(true); take.setAccessible(true);
+                if ((Boolean) can.invoke(null, v)) {
+                    take.invoke(null, v, bmp);
+                    if (!blank(bmp)) { lastRender = "hardware"; return bmp; }
+                }
+            } catch (Throwable t) {
+                events.add("NOTE: hardware rendering failed, software screenshot instead: " + rootCause(t));
+            }
+        }
+        bmp.eraseColor(android.graphics.Color.WHITE);
+        android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+        v.draw(c);
+        lastRender = "software";
+        return bmp;
+    }
+
+    /** true when every sampled pixel has the same color */
+    static boolean blank(android.graphics.Bitmap b) {
+        int first = b.getPixel(0, 0);
+        for (int y = 0; y < b.getHeight(); y += 7)
+            for (int x = 0; x < b.getWidth(); x += 7)
+                if (b.getPixel(x, y) != first) return false;
+        return true;
     }
 
     /** clickable, visible, enabled views in traversal order */
