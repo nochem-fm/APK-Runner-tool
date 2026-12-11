@@ -681,7 +681,7 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                f"-Drobolectric.dependency.dir={os.path.join(DEPS, 'android-all')}", f"-Dapkrun.scenarios={scen_file}", f"-Dapkrun.outdir={res_dir}",
                "-cp", ":".join(cp), "org.junit.runner.JUnitCore", "apkrun.Harness"]
         # VLC 2026-12-11: VideoPlayerActivity never returned; the whole run waited out the 900 s timeout and the 66 scenarios
-        # after it were lost. Now a JVM that writes no new result for APKRUN_SCENARIO_STALL s (default 180, counted from its
+        # after it were lost. Now a JVM that writes no new result for APKRUN_SCENARIO_STALL s (default 180; 3x that before its
         # first result: start-up of a big app can be slow) is stopped; that scenario is reported as hung, the rest run again.
         stall = float(os.environ.get("APKRUN_SCENARIO_STALL", "180"))
         logf = os.path.join(run_dir, "jvm-current.log")
@@ -694,7 +694,7 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                 n = nres()
                 if n != seen: seen, last = n, time.time(); first = first or last
                 if time.time() - start > timeout: why = "timeout"
-                elif first and time.time() - last > stall: why = "stall"
+                elif time.time() - (last if first else start) > (stall if first else 3 * stall): why = "stall"   # start-up may be slow
                 if why: p.kill(); p.wait(); break
         o = open(logf, errors="replace").read()
         STALLED[0] = (why == "stall")

@@ -477,7 +477,10 @@ def ui_nodes():
         if not m: continue
         x1, y1, x2, y2 = map(int, m.groups())
         if x2 <= x1 or y2 <= y1: continue
-        res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true", "enabled": n.get("enabled") != "false", "text": n.get("text") or "",
+        # rows of a single/multi-choice dialog (CheckedTextView in a ListView) and bare switches are checkable but not
+        # clickable: the list handles the tap. OgenPlay 2026-12-11 "איזה סינון יש במכשיר?": 6 options, explore saw
+        # "no buttons", waited 52 s and pressed BACK. A user taps them, so they count as tappable.
+        res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true" or (n.get("checkable") == "true" and n.get("enabled") != "false"), "enabled": n.get("enabled") != "false", "text": n.get("text") or "",
                     "desc": n.get("content-desc") or "", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
                     "bounds": n.get("bounds"), "long": n.get("long-clickable") == "true", "checkable": n.get("checkable") == "true", "checked": n.get("checked") == "true", "scroll": n.get("scrollable") == "true",
                     "rect": (x1, y1, x2, y2)})
