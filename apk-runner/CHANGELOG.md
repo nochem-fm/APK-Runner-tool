@@ -6,6 +6,7 @@ changes meaning or is removed; new fields keep the number.
 
 ## 1.1.0 (2026-12-11)
 
+- **Unit tests:** `apk-runner/tests` (21 tests, about a second, no downloads); CI job "Unit tests".
 - **Scenarios on the emulator:** `apkrun android run app.apk --scenarios file.json` runs the same scenario files as
   Robolectric on the real device, with typing in any language and device simulation (incoming call, SMS, network
   off and on, GPS fix, battery). Steps wait for the screen or the device instead of fixed sleeps.
