@@ -12,7 +12,8 @@ Steps (fields in brackets are optional):
   launch {activity}                    open one activity (".Second" or the full class name), as `am start` does
   click / long_click {id|text|desc|x,y}  wait for the element (up to [timeout] s), tap it (long: 0.8 s press)
   set_text {id|text|desc} {value}      focus the field, clear it, paste the value (any language: through the clipboard)
-  assert_text [{id|text|desc}] {equals|contains|matches}   the element's text, or any text on the screen
+  assert_text [{id|text|desc}] {equals|contains|regex}   the element's text, or any text on the screen
+                                       (regex must match the whole text, as in Robolectric; matches: a part)
   assert_exists {id|text|desc}         the element is on the screen;  assert_gone: it is not
   assert_activity_started {activity}   the activity was created since the scenario started
   assert_log {contains} [tag]          logcat since the scenario started has the text
@@ -179,9 +180,9 @@ def step(pkg, st, ctx):
             texts = [n["text"] or n["desc"] for n in cand]
             for t in texts:
                 if ("equals" in st and t == st["equals"]) or ("contains" in st and st["contains"] in t) or \
-                   ("matches" in st and re.search(st["matches"], t)): return True, t
+                   ("matches" in st and re.search(st["matches"], t)) or ("regex" in st and re.fullmatch(st["regex"], t)): return True, t
             return False, " | ".join(t for t in texts if t)
-        want = st.get("equals", st.get("contains", st.get("matches")))
+        want = st.get("equals", st.get("contains", st.get("matches", st.get("regex"))))
         return "found " + repr(_poll(check, T, f"text {want!r} not shown" + (f" in {_what(st)}" if st.get("id") or st.get("desc") else "")))
     if op == "assert_exists":
         n, _ = _find(st); return f"{_what(st)} at {n['x']},{n['y']}"

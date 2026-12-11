@@ -686,11 +686,15 @@ POSITIVE = re.compile(r"(?i)^(allow|allow all the time|while using the app|only 
 APP_LABEL = None   # set by run() from the APK (aapt2), used to pick the app in "choose an app" dialogs
 
 def apk_package(apk):
-    """package name from the APK's manifest (aapt2 badging), or None"""
+    """package name from the APK's manifest (aapt2 badging; without aapt2 the binary manifest is read directly), or None.
+    The emulator job of CI has no Robolectric deps, so no aapt2: a second `run` of the same APK (a reinstall adds no new
+    package) ended in "detect package FAIL" (2026-12-11)."""
     try:
         import a11y
         a = a11y.aapt2()
-        if not a: return None
+        if not a:
+            import axml
+            return axml.package_name(apk)
         o = subprocess.run([a, "dump", "badging", apk], capture_output=True, text=True, timeout=120, errors="replace").stdout
         m = re.search(r"^package: name='([^']+)'", o, re.M)
         return m.group(1) if m else None
