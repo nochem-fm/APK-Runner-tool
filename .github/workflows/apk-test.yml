@@ -16,7 +16,7 @@ on:
   workflow_call:
     inputs:
       apk:
-        description: Path of the app file in the calling repository (or inside apk-artifact, when that is set)
+        description: Path of the app file in the calling repository, or inside apk-artifact when that is set
         type: string
         required: true
       apk-artifact:
@@ -28,7 +28,7 @@ on:
         type: string
         default: auto
       scenarios:
-        description: Robolectric scenario JSON in the calling repository (instead of the automatic smoke test)
+        description: Scenario JSON in the calling repository; Robolectric runs it instead of the smoke test, the emulator after launch
         type: string
         default: ""
       api:
@@ -47,6 +47,10 @@ on:
         description: Emulator, time limit for explore
         type: number
         default: 10
+      report-name:
+        description: Prefix of the artifact names (change it when a workflow calls this one more than once)
+        type: string
+        default: apkrun
       tool-ref:
         description: Branch, tag or commit of nochem-fm/APK-Runner-tool to use
         type: string
@@ -79,14 +83,13 @@ jobs:
       LOCALE: ${{ inputs.locale }}
       OUT: ${{ github.workspace }}/apkrun-report/robolectric
     steps:
-      - name: Get the app (repository)
-        if: inputs.apk-artifact == ''
+      - name: Get the calling repository (the app, scenario files)
         uses: actions/checkout@v4
         with:
           path: app
           lfs: true
 
-      - name: Get the app (artifact)
+      - name: Get the app from the build artifact
         if: inputs.apk-artifact != ''
         uses: actions/download-artifact@v4
         with:
@@ -151,7 +154,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: apkrun-robolectric
+          name: ${{ inputs.report-name }}-robolectric
           path: apkrun-report/robolectric/
           if-no-files-found: ignore
           retention-days: 14
@@ -173,18 +176,18 @@ jobs:
       summary: ${{ steps.result.outputs.summary }}
     env:
       APP: ${{ github.workspace }}/app/${{ inputs.apk }}
+      SCENARIOS: ${{ inputs.scenarios }}
       EXPLORE: ${{ inputs.explore }}
       EXPLORE_MINUTES: ${{ inputs.explore-minutes }}
       OUT: ${{ github.workspace }}/apkrun-report/emulator
     steps:
-      - name: Get the app (repository)
-        if: inputs.apk-artifact == ''
+      - name: Get the calling repository (the app, scenario files)
         uses: actions/checkout@v4
         with:
           path: app
           lfs: true
 
-      - name: Get the app (artifact)
+      - name: Get the app from the build artifact
         if: inputs.apk-artifact != ''
         uses: actions/download-artifact@v4
         with:
@@ -235,11 +238,10 @@ jobs:
         run: |
           test -f "$APP" || { echo "::error::app file not found: $APP"; exit 1; }
           set +e
-          if [ "$EXPLORE" -gt 0 ]; then
-            python3 apkrun android run "$APP" --explore "$EXPLORE" --tap-wait 4 --explore-minutes "$EXPLORE_MINUTES" --out "$OUT"
-          else
-            python3 apkrun android run "$APP" --out "$OUT"
-          fi
+          args=""
+          if [ -n "$SCENARIOS" ]; then args="--scenarios $GITHUB_WORKSPACE/app/$SCENARIOS"; fi
+          if [ "$EXPLORE" -gt 0 ]; then args="$args --explore $EXPLORE --explore-minutes $EXPLORE_MINUTES"; fi
+          python3 apkrun android run "$APP" $args --tap-wait 4 --out "$OUT"
           echo "rc=$?" >> "$GITHUB_OUTPUT"
 
       - name: Summary
@@ -268,7 +270,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: apkrun-emulator
+          name: ${{ inputs.report-name }}-emulator
           path: apkrun-report/emulator/
           if-no-files-found: ignore
           retention-days: 14

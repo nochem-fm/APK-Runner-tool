@@ -207,3 +207,39 @@ jobs:
       backend: both
       locale: he
       tool-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  # A Jetpack Compose app, built here because Google Maven is needed, then tested the way a user's build job would:
+  # the reusable workflow takes the APK artifact and runs scenarios/compose.json on Robolectric and on the emulator.
+  compose-sample:
+    name: Build the Compose sample app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - name: gradle assembleDebug
+        run: gradle -p apk-runner/samples/src/compose assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compose-sample
+          path: apk-runner/samples/src/compose/build/outputs/apk/debug/compose-debug.apk
+          retention-days: 7
+
+  compose-sample-test:
+    name: Compose sample
+    needs: compose-sample
+    uses: ./.github/workflows/apk-test.yml
+    with:
+      apk-artifact: compose-sample
+      apk: compose-debug.apk
+      backend: both
+      scenarios: apk-runner/scenarios/compose.json
+      explore: 0
+      report-name: compose
+      tool-ref: ${{ github.event.pull_request.head.sha || github.sha }}
