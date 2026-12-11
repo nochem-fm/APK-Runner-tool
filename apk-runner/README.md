@@ -225,6 +225,7 @@ Each row is a bug of the TOOL (not of the app), found on a real app, fixed, and 
 | ...and the answer was BACK: the screen's switch ("Allow from this source", "All files access") stayed off | switch off | an unchecked Switch/Toggle is turned on, then BACK (before the app-name chooser rule, which tapped the header) | OgenPlay `REQUEST_INSTALL_PACKAGES: allow` |
 | ...but radio rows are checkable too: "Set Nova Launcher as your default home app?" was answered with "turned on the switch, BACK" | default not set | only `Switch`/`Toggle` classes count as switches | (re-run) |
 | Rows of a choice dialog (CheckedTextView) and of a ListView popup ("Group by name") are not `clickable` in uiautomator: "screen without buttons", 52 s wait, BACK | 0 options tried | checkable rows and direct children of a ListView/GridView/Spinner are tap targets | OgenPlay: filter changed נטספארק -> נטפרי |
+| Robolectric's LauncherApps knows no app: `getActivityList()` empty, `resolveActivity()` null, so a home-screen app fails its own screens (Nova) | `samples/launcher.apk`: Home FAIL "getActivityList is empty" | `LauncherState` shadow: when no test added entries, answers from the PackageManager (launcher activities, enabled state, ApplicationInfo); builds `LauncherActivityInfo` for Android 9 to 16 | 3/3 PASS on API 28, 34, 36; scenario checks both labels |
 | A splash/router screen that opens the next screen and finishes was reported "the app closed its own activity... protection check, do not bypass" (File Manager, VLC, Nova) | WARN, misleading | per activity instance: opened another screen of the app before finishing = PASS `app activity handed over` | VLC/Nova: PASS |
 | A launcher test (Nova) left HOME with no default: HOME opened a "Use X as Home" chooser; the next app (iRobot) had it taken for its own dialog, BACK, "explore stopped" with 0 taps | 0 taps | at start a chooser HOME is set to the system launcher; at the end HOME is restored also when it became a chooser; explore opens the app again (2x) when BACK cannot get back | (re-run) |
 | `--a11y`: with no default home the battery swiped on the chooser and on Chrome's welcome page; "98.5% different from the control" was noise | false effects | a launcher under test is the default home for the battery (restored after); a difference counts only if both runs started from the same screen | (re-run) |
@@ -241,8 +242,10 @@ Emulator results (25 taps each, `--a11y` for Nova, the only one with an accessib
 | iRobot Home (.xapk) | 13 / 0 / 2 (ANR WARN; the app stops at "check your internet connection": no network in the sandbox) | 3 | 279 SKIP(native) |
 | EarFun Audio (.xapk) | 38 / 0 / 1 (20-min explore limit) | 23 (was 5) | 1 / 0 / 80 WARN (8 screens run alone) |
 
-OPEN: Nova's 10 Robolectric FAILs (`lateinit property appShortcutSearchManager has not been initialized` and a null
-LauncherActivityInfo: launcher state Robolectric does not build); VLC's 6 Robolectric FAILs are its exported TV and benchmark
+Nova's 10 Robolectric FAILs (`lateinit property appShortcutSearchManager has not been initialized` and a null
+LauncherActivityInfo) were the TOOL's: Robolectric's LauncherApps knew no app, so a launcher saw an empty app list and a
+null `resolveActivity()`. Since 1.1.1 `LauncherState` (a shadow) answers from the PackageManager; reproduced and fixed
+on `samples/launcher.apk` (API 28/34/36), NOT yet re-run on Nova itself (its APK is not in this repo). VLC's 6 Robolectric FAILs are its exported TV and benchmark
 screens crashing on an empty Intent (app behaviour, check with a real Intent); iRobot needs network (not testable here);
 `apkrun selftest`: ALL OK (2026-12-11).
 

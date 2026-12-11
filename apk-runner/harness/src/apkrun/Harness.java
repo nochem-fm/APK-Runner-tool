@@ -55,7 +55,7 @@ import java.util.Map;
  * Never throws out of a scenario: every outcome is written to the result file.
  */
 @RunWith(ParameterizedRobolectricTestRunner.class)
-@Config(shadows = {StartupProviders.class})
+@Config(shadows = {StartupProviders.class, LauncherState.class})
 public class Harness {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
