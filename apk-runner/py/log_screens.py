@@ -3,7 +3,8 @@
 artifacts (its network blocks the artifact storage host).
 
   emit  <report-dir> [--max-kb N]        print every PNG under <report-dir>/screens as base64 lines in the log
-  fetch <owner/repo> <run-id> <out-dir>  read that run's job logs with `gh api` and write the PNGs back
+  fetch <owner/repo> <run-id> <out-dir>  read that run's job logs with `gh api` and write the PNGs back,
+                                         one folder per job: <out-dir>/<job name>/<file>.png
 
 Each image becomes lines `APKRUN-SCREEN <job-tag>/<file> <part>/<parts> <base64>`; fetch joins the parts and checks
 the sha256 printed with the first part, so a cut log never produces a broken picture.
@@ -33,7 +34,7 @@ def emit(report_dir, max_kb=4000, job_tag=None):
         for i, p in enumerate(parts, 1):
             print(f"{TAG} {tag}/{n} {i}/{len(parts)} {p}")
         sent += 1
-    print(f"{TAG}-DONE {tag} sent={sent} skipped={skipped} (over the {max_kb} KB budget)")
+    print(f"{TAG}-DONE {tag} sent={sent}" + (f", {skipped} left out: over the {max_kb} KB budget" if skipped else ""))
     return sent
 
 
@@ -76,8 +77,9 @@ def fetch(repo, run_id, out_dir):
     got = 0
     for j in jobs:
         text = gh(f"repos/{repo}/actions/jobs/{j['id']}/logs").decode("utf-8", errors="replace")
+        job = re.sub(r"[^A-Za-z0-9._-]+", "_", j["name"]).strip("_")   # two jobs may both print robolectric/1-Main.png
         for name, data in parse(text).items():
-            p = os.path.join(out_dir, name)
+            p = os.path.join(out_dir, job, os.path.basename(name))
             os.makedirs(os.path.dirname(p), exist_ok=True)
             open(p, "wb").write(data)
             got += 1

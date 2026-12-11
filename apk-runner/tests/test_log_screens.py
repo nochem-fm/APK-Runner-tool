@@ -33,7 +33,7 @@ class LogScreensTest(unittest.TestCase):
     def test_budget(self):
         log = self.emit({"1-big.png": PNG, "2-small.png": b"x"}, kb=5)
         self.assertEqual(list(L.parse(log)), ["robolectric/2-small.png"])
-        self.assertIn("skipped=1", log)
+        self.assertIn("1 left out", log)
 
 
 if __name__ == "__main__":
