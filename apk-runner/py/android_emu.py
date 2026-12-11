@@ -16,6 +16,9 @@ AVD_DIR = os.path.expanduser(f"~/.android/avd/{AVD_NAME}.avd")
 STATE = os.path.expanduser("~/.apkrun-android.json")
 ADB = os.path.join(SDK, "platform-tools", "adb")
 EMU = os.path.join(SDK, "emulator", "emulator")
+_TOOL = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+VERSION = open(os.path.join(_TOOL, "VERSION")).read().strip()
+REPORT_SCHEMA = 1   # same report.json schema number as apkrun's Robolectric reports
 GUARD_JAR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "android", "wdguard.jar")
 GUARD_LOG = "/data/local/tmp/wdguard.log"
 SHIM_DIR = os.path.expanduser("~/.apkrun-shim")
@@ -852,7 +855,7 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
 def finish(a, apk, pkg, res, out, t0):
     P = sum(r["status"] == "PASS" for r in res); F = sum(r["status"] == "FAIL" for r in res); W = sum(r["status"] == "WARN" for r in res)
     st = load_state(); h = host_report()
-    L = [f"APK: {os.path.basename(apk)}   package={pkg}   mode=android-emulator (REAL Android 11 / API 30 x86_64 google_apis, software CPU emulation)",
+    L = [f"APK: {os.path.basename(apk)}   package={pkg}   mode=android-emulator (REAL Android 11 / API 30 x86_64 google_apis, {'KVM' if kvm_usable() else 'software CPU emulation'})   apkrun {VERSION}",
          f"host: {h}   boot_seconds={st.get('boot_seconds')}", ""]
     for r in res:
         L.append(f"[{r['status']}] {r['name']}")
@@ -873,7 +876,8 @@ def finish(a, apk, pkg, res, out, t0):
           + ("   <- the system was hung > 60 s at least once; on a real phone this would have rebooted the framework" if deferred else "")]
     L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn   wall {time.time()-t0:.1f}s", "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
     text = "\n".join(L); open(os.path.join(out, "report.txt"), "w").write(text + "\n")
-    json.dump({"apk": apk, "package": pkg, "mode": "android-emulator", "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
+    json.dump({"tool": "apkrun", "tool_version": VERSION, "schema_version": REPORT_SCHEMA,
+               "apk": apk, "package": pkg, "mode": "android-emulator", "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
     print(text); print(f"\nreports: {out}/report.txt , report.json , logcat.txt , screen.png" + (" , screens/tap-*.png" if os.path.isdir(os.path.join(out, "screens")) else ""))
     return 1 if F else 0
 
