@@ -14,6 +14,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  unit-tests:
+    name: Unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: python3 -m unittest
+        run: python3 -m unittest discover -s apk-runner/tests -v
+
   robolectric:
     name: Robolectric selftest (API ${{ matrix.api }})
     runs-on: ubuntu-24.04

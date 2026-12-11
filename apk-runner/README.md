@@ -179,8 +179,8 @@ OPEN: Nova Launcher 9.0.6 (re-upload) leaves the JVM during Application.onCreate
 classes (Huawei/MIUI/LG/OnePlus...): not solved. Waze (split .apkm, 94 MB base) and VLC are too heavy for Robolectric's JVM
 (crashes deep in their code); in the emulator Waze installs from its 28 splits, starts and stays alive with no crash.
 
-Apps that ran clean from the start: the small `com.ogen.*` apps (Compose: Robolectric only opens the screen, it cannot tap Compose
-buttons; use the emulator), Phone/Wallet/Minyanim, SwiftKey installer, עוזר אישי אופליין. WebView apps (עזרה ראשונה, מרכז התוכן)
+Apps that ran clean from the start: the small `com.ogen.*` apps (Compose: at the time Robolectric only opened the screen; since 1.1.0 it also taps Compose
+buttons and runs scenarios on them, see "Jetpack Compose" above), Phone/Wallet/Minyanim, SwiftKey installer, עוזר אישי אופליין. WebView apps (עזרה ראשונה, מרכז התוכן)
 are WARN in Robolectric (no WebView there): check them in the emulator.
 
 ### Emulator: accessibility services, keyboards, system dialogs
@@ -248,6 +248,12 @@ screens crashing on an empty Intent (app behaviour, check with a real Intent); i
 
 ## Samples
 `samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`.
+
+## Unit tests for the tool itself
+`python3 -m unittest discover -s apk-runner/tests` runs in about a second with no downloads, emulator or JVM: the manifest
+parser, the binary manifest reader (`py/axml.py`) on every sample, split bundles (`.xapk`/`.apks`/`.zip`), the `he`->`iw`
+resource patch, the sha256 check on downloads (a `file://` release stands in for GitHub), emulator scenario matching and
+`report.html`. CI runs them on every PR (job "Unit tests"). Add a test when you fix a bug in one of these parts.
 
 ## Second way: real Android in the Google emulator (`apkrun android ...`)
 Slow, optional. Robolectric stays the fast default. Needs ~6.5 GB free disk, ~4 GB RAM; works without KVM (software CPU, TCG).
