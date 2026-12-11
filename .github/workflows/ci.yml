@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [kvm]
+        variant: [kvm-empty, kvm-wipe]
     steps:
       - uses: actions/checkout@v4
 
@@ -59,6 +59,13 @@ jobs:
       # Experiments while the KVM boot is being fixed.
       - name: Variant settings
         run: |
+          AVD=~/.android/avd/apkrun.avd
+          if [ "${{ matrix.variant }}" = "kvm-empty" ]; then rm -f $AVD/userdata-qemu.img; truncate -s 6442450944 $AVD/userdata-qemu.img; fi
+          if [ "${{ matrix.variant }}" = "kvm-wipe" ]; then
+            rm -f $AVD/userdata-qemu.img
+            cd ~/android-sdk && ANDROID_SDK_ROOT=$PWD ANDROID_HOME=$PWD nohup setsid emulator/emulator -avd apkrun -no-window -no-audio -no-snapshot -no-metrics -gpu swiftshader_indirect -no-boot-anim -memory 2048 -cores 2 -wipe-data > ~/apkrun-emulator.log 2>&1 < /dev/null &
+            sleep 20; ls -la $AVD
+          fi
           if [ "${{ matrix.variant }}" = "kvm-noguard" ]; then echo "APKRUN_NO_GUARD=1" >> $GITHUB_ENV; fi
           cat /proc/cpuinfo | grep -m1 "model name"; ~/android-sdk/emulator/emulator -accel-check || true
           ~/android-sdk/emulator/emulator -version | head -1 || true
@@ -130,26 +137,3 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Control: Google's standard emulator setup for the same Android version, through the widely used action.
-  stock-emulator:
-    name: Stock emulator API 30 google_apis (KVM control)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          target: google_apis
-          arch: x86_64
-          emulator-boot-timeout: 900
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: |
-            adb shell getprop sys.boot_completed
-            adb shell getprop ro.build.fingerprint
-            adb shell mount | grep " /data " || true
-            $ANDROID_HOME/emulator/emulator -version | head -1
