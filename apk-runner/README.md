@@ -205,12 +205,15 @@ Each row is a bug of the TOOL (not of the app), found on a real app, fixed, and 
 | Robolectric builds the Application again for every scenario in ONE JVM; EarFun's `com.commond.Log.init` starts a static Thread -> `IllegalThreadStateException` the 2nd time | 1 PASS, 80 FAIL | app_start passed + later scenarios fail at start-up = WARN `harness-reentry`; the launcher/exported screens run alone in a new JVM (`APKRUN_REENTRY_MAX`, 8) | 0 FAIL; 8 screens really ran |
 | A missing `.so` in `Application.onCreate` (iRobot `libcore_jni`) then "Could not initialize class" everywhere | 0 PASS, 279 FAIL | `UnsatisfiedLinkError` / `no X in java.library.path` at app start = SKIP(native) for all, with the library name | 279 SKIP, explained |
 | The JVM itself aborted (Nova: GC oop map of converted `d80.a.run`), but an app thread's stack contained `callApplicationOnCreate`, so all scenarios were labeled "Application.onCreate threw" and the retry never ran | 339 FAIL `app_start` (wrong cause) | no break on that text when an `hs_err` file exists; when app_start itself aborts the JVM every scenario says so once | 3 `jvm_crash` + 336 `harness` with the true cause. OPEN: the converted method itself (passes ASM BasicVerifier) |
+| ...the cause: ASM's Analyzer counts a long/double as ONE stack entry, the JVM as TWO; Nova's `d80.a.run` declared stack 6, needs 8 | JVM abort at every start | JarFix 7 raises maxStack to the real depth in slots | no abort |
+| Nova's stdlib is obfuscated: `kotlin.LazyKt` (outside the sandbox) makes the renamed `d70.d`, so `d70.d` was loaded twice | 339 FAIL `loader constraint violation` | JarFix 6b: if a `kotlin/` class references an app class outside `kotlin/`, the whole `kotlin/` tree moves into the sandbox (`apkrun_relocated/kotlin`) | 86 PASS / 10 FAIL / 104 WARN |
+| A widget configure screen (VLC `MiniPlayerConfigureActivity`) was opened with an empty Intent: no widget id, it finished at once | FAIL | an activity with an `APPWIDGET_CONFIGURE` filter is launched with that action and `appWidgetId` | PASS |
 | VLC's `LibVLC.loadLibraries` calls `System.exit(1)` when libvlc cannot load, from a coroutine, at a random point: the JVM ended with no crash log, 72 times in one run | 1 PASS, 64 FAIL | (1) a shutdown hook prints the exit caller (`APKRUN_EXIT_CALLER`); (2) a SecurityManager (`-Djava.security.manager=allow`) refuses an app's `System.exit` and reports it (NOTE; WARN `app-exit` when its crash handler exits after an error) | 0 JVM deaths |
 | R8 desugaring's `j$.util.DesugarCollections` reads `Collections$SynchronizedCollection.mutex` by reflection; Java 17+ modules refuse | 78 screens could not open | `--add-opens java.base/java.util=ALL-UNNAMED` | opens |
 | A scenario that never returns (VLC `VideoPlayerActivity`) held the whole run until the 900 s timeout; all later scenarios lost | 66 FAIL `harness` | no new result for `APKRUN_SCENARIO_STALL` s (180; 3x before a JVM's first result) -> JVM stopped, WARN `hang`, the rest re-run | 3 hangs isolated, the rest ran |
 | No shared storage in Robolectric: `Environment.isExternalStorageManager()` -> `ArrayIndexOutOfBounds` inside android.os | FAIL | `ShadowEnvironment` mounted + `/sdcard` dir | PASS |
 | Robolectric calls `onServiceConnected(null, null)` for a bound service | FAIL | NPE "onServiceConnected ... parameter name/service" = `simulator-limit` | WARN |
-| VLC in Robolectric overall | 1 PASS / 64 FAIL | all of the above | 55 PASS / 16 FAIL / 30 WARN: remaining FAILs are VLC's exported TV screens crashing on an empty Intent, and the blocked crash-handler exits |
+| VLC in Robolectric overall | 1 PASS / 64 FAIL | all of the above | 59 PASS / 6 FAIL / 36 WARN: remaining FAILs are VLC's exported TV screens crashing on an empty Intent, and the blocked crash-handler exits |
 | Emulator `--explore`: the app re-opened the same Settings screen ("Install unknown apps") after every answer: 6 identical lines, nothing else tried | 6x PASS | a system screen is answered once; a repeat is one WARN + BACK | 1 PASS |
 | ...and the answer was BACK: the screen's switch ("Allow from this source", "All files access") stayed off | switch off | an unchecked Switch/Toggle is turned on, then BACK (before the app-name chooser rule, which tapped the header) | OgenPlay `REQUEST_INSTALL_PACKAGES: allow` |
 | ...but radio rows are checkable too: "Set Nova Launcher as your default home app?" was answered with "turned on the switch, BACK" | default not set | only `Switch`/`Toggle` classes count as switches | (re-run) |
@@ -226,14 +229,15 @@ Emulator results (25 taps each, `--a11y` for Nova, the only one with an accessib
 | OgenPlay 1.3 | 37 PASS / 0 FAIL / 0 WARN, 522 s | 25 | (not re-run; 24/26 on 2026-12-10) |
 | File Manager Pro 0.4.0 (kosher) | 35 / 0 / 0 | 25 | 17 / 0 / 28 |
 | Yiddish (React Native) | 38 / 0 / 0 | 25 | 0 / 0 / 7 WARN `react-native` (cannot run on the JVM: use the emulator) |
-| VLC | 36 / 0 / 1 (run before the popup fix) | 25 | 55 / 6 / 40 (was 1 / 64) |
-| Nova Launcher + `--a11y` | 54 / 0 / 1 (no gesture changed with the service: its config asks for no events) | 25 + 12 gestures | 0 / 339: the JVM aborts at app start (OPEN) |
+| VLC | 38 / 0 / 0 (`--tap-wait 4`; the "Group by" popup rows are tapped) | 25 | 59 / 6 / 36 (was 1 / 64) |
+| Nova Launcher + `--a11y` | 54 / 0 / 1 (no gesture changed with the service: its config asks for no events) | 25 + 12 gestures | 86 / 10 / 104 (was 0 / 339) |
 | iRobot Home (.xapk) | 13 / 0 / 2 (ANR WARN; the app stops at "check your internet connection": no network in the sandbox) | 3 | 279 SKIP(native) |
 | EarFun Audio (.xapk) | 38 / 0 / 1 (20-min explore limit) | 23 (was 5) | 1 / 0 / 80 WARN (8 screens run alone) |
 
-OPEN: Nova in Robolectric (converted `d80.a.run` passes ASM's BasicVerifier but HotSpot's GC oop map rejects it); VLC's 6
-Robolectric FAILs are its exported TV/widget screens crashing on an empty Intent (app behaviour, check with a real Intent);
-iRobot needs network (not testable here); `apkrun selftest`: ALL OK (2026-12-11).
+OPEN: Nova's 10 Robolectric FAILs (`lateinit property appShortcutSearchManager has not been initialized` and a null
+LauncherActivityInfo: launcher state Robolectric does not build); VLC's 6 Robolectric FAILs are its exported TV and benchmark
+screens crashing on an empty Intent (app behaviour, check with a real Intent); iRobot needs network (not testable here);
+`apkrun selftest`: ALL OK (2026-12-11).
 
 ## Samples
 `samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`.

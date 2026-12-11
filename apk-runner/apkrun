@@ -377,7 +377,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 17   # bump when prepare() output changes, so cached work dirs are rebuilt
+PREP_VERSION = 19   # bump when prepare() output changes, so cached work dirs are rebuilt (18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -614,13 +614,20 @@ def short(n, pkg):
 
 def smoke_scenarios(meta, only=None, screens=False, explore=False):
     pkg = meta["package"]; sc = [{"name": "app_start (Application.onCreate)", "steps": []}]
+    WIDGET_CFG = "android.appwidget.action.APPWIDGET_CONFIGURE"
+    def how(a):
+        # a widget's configure screen is opened by the launcher with APPWIDGET_CONFIGURE and the new widget's id, never
+        # empty (VLC MiniPlayerConfigureActivity: "lateinit property model" on an empty Intent was counted as an app FAIL)
+        if any(WIDGET_CFG in f["actions"] for f in a.get("filters", [])):
+            return {"action": WIDGET_CFG, "extras": {"appWidgetId": 1}}
+        return {}
     for a in meta["activities"]:
-        steps = [{"op": "launch", "activity": a["name"], "dump": True}] + ([{"op": "screenshot", "name": short(a["name"], pkg).strip(".")}] if screens else []) + [{"op": "rotate"}, {"op": "lifecycle_full"}]
+        steps = [{"op": "launch", "activity": a["name"], "dump": True, **how(a)}] + ([{"op": "screenshot", "name": short(a["name"], pkg).strip(".")}] if screens else []) + [{"op": "rotate"}, {"op": "lifecycle_full"}]
         flag = "exported" if a["exported"] else "internal"
         sc.append({"name": f"activity {short(a['name'], pkg)} ({flag}{', LAUNCHER' if a['name'] == meta['launcher'] else ''})", "steps": steps, "_internal": not a["exported"]})
     if explore:
         for a in meta["activities"]:
-            sc.append({"name": f"explore {short(a['name'], pkg)} (use every screen: taps and gestures)", "steps": [{"op": "explore", "activity": a["name"]}], "_internal": not a["exported"]})
+            sc.append({"name": f"explore {short(a['name'], pkg)} (use every screen: taps and gestures)", "steps": [{"op": "explore", "activity": a["name"], **how(a)}], "_internal": not a["exported"]})
     for s in meta["services"]:
         kind = {"android.permission.BIND_ACCESSIBILITY_SERVICE": "accessibility", "android.permission.BIND_INPUT_METHOD": "ime"}.get(s.get("permission"))
         if kind:   # bound by the system (Settings > Accessibility / keyboard), never started by the app
