@@ -1267,9 +1267,16 @@ public class Harness {
 
     /** native = depends on a .so / JNI that cannot run on the host JVM. */
     private static String classify(Throwable t) {
+        // checked first: explore wraps a crash in an AssertionError ("tapping X -> Y crashed the app")
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            if (c instanceof SecurityException && String.valueOf(c.getMessage()).startsWith("apkrun: System.exit")) return "app-exit";
+            // Robolectric's bindService calls onServiceConnected(null, null) unless a test sets them; a phone passes a real name and binder
+            // (VLC DebugLogService: "Parameter specified as non-null is null: method ...onServiceConnected, parameter service")
+            if (c instanceof NullPointerException && String.valueOf(c.getMessage()).matches("(?s).*onServiceConnected.*parameter (name|componentName|service|binder|iBinder).*"))
+                return "simulator-limit";
+        }
         for (Throwable c = t; c != null; c = c.getCause()) {
             if (c instanceof UnsatisfiedLinkError) return "native";
-            if (c instanceof SecurityException && String.valueOf(c.getMessage()).startsWith("apkrun: System.exit")) return "app-exit";
             String m = String.valueOf(c.getMessage());
             if (c instanceof AssertionError) return "assertion";
             if (c instanceof ClassNotFoundException || c instanceof NoClassDefFoundError) { if (m.contains("android/") || m.contains("androidx/")) continue; }
