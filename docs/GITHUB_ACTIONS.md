@@ -88,8 +88,9 @@ one-line counts.
 ## Limits and costs
 
 - **KVM:** GitHub gives hardware acceleration for the Android emulator on its standard Linux runners, including the
-  2-CPU runners of private repositories (GitHub changelog, 2024-04-02). Measured here only on a public repository
-  (4 CPU): boot 32 to 40 s. A private repository's runner has less disk; if the emulator does not boot there, open an issue.
+  2-CPU runners of private repositories (GitHub changelog, 2024-04-02). Measured: public repository (4 CPU) boot 32 to
+  40 s; private repository (2026-12-11: 2 CPU, 7.7 GB RAM, 12 GB free disk, `/dev/kvm` present) boot 55 to 62 s, the
+  sample app 20 pass / 1 warn, whole run (both backends) about 5 minutes.
 - **Minutes:** free and unlimited on public repositories. Private repositories use the account's Actions minutes; a run
   with both backends takes about 6 to 10 minutes.
 - Scenario JSON files run on both backends; the emulator also explores (taps, gestures, system dialogs).
