@@ -45,6 +45,14 @@ gh api repos/OWNER/REPO/actions/jobs/JOB_ID/logs | grep -E "\[(PASS|FAIL|WARN|SK
 - The **job log** prints the same report. A Claude session whose network cannot download artifacts can still read the
   job log through the API (above), so it gets the whole report.
 - The **artifacts** `apkrun-robolectric` and `apkrun-emulator` hold `report.json`, the screenshots (`screens/`) and logcat.
+- The **screenshots are also in the job log**, as base64 lines (step "Screenshots in the log"), so a Claude session
+  that cannot download artifacts still sees them:
+  ```
+  python3 apk-runner/py/log_screens.py fetch OWNER/REPO RUN_ID /tmp/screens
+  ```
+  writes `/tmp/screens/robolectric/*.png` and `/tmp/screens/emulator/*.png` (each picture is checked with its sha256;
+  a cut log drops that picture instead of giving a broken one). Up to 3000 KB per job by default; input
+  `screens-in-log` changes it, `0` turns it off.
 - A job is red when its backend reported a FAIL. In `auto`, a Robolectric FAIL starts the emulator: when the emulator
   passes, the Robolectric FAIL was most likely a simulator or conversion limit; look at the FAIL's category in the
   Robolectric report before deciding.
@@ -73,7 +81,8 @@ jobs:
 
 Inputs: `apk` (required), `apk-artifact`, `report-name` (artifact name prefix), `backend` (`auto`, `robolectric`, `emulator`, `both`), `scenarios`
 (scenario JSON, run on both backends), `api` (28 to 36), `locale`, `explore` (emulator taps, 0 = launch only),
-`explore-minutes`, `tool-ref` (branch, tag or commit of this repository). Outputs: `robolectric` and `emulator`, the
+`explore-minutes`, `screens-in-log` (KB of screenshots printed in the log, 0 = off), `tool-ref` (branch, tag or
+commit of this repository). Outputs: `robolectric` and `emulator`, the
 one-line counts.
 
 ## Limits and costs

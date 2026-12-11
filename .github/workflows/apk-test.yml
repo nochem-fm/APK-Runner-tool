@@ -51,6 +51,12 @@ on:
         description: Prefix of the artifact names (change it when a workflow calls this one more than once)
         type: string
         default: apkrun
+      screens-in-log:
+        description: >-
+          Also print the screenshots into the job log (base64), up to this many KB per job (0 = off). A Claude
+          session that cannot download artifacts reads them back with py/log_screens.py fetch.
+        type: number
+        default: 3000
       tool-ref:
         description: Branch, tag or commit of nochem-fm/APK-Runner-tool to use
         type: string
@@ -149,6 +155,10 @@ jobs:
               f.write(f"## Robolectric: {line}\n\n```\n{text}\n```\n")
           print(line)
           PY
+
+      - name: Screenshots in the log (read back with py/log_screens.py fetch)
+        if: always() && inputs.screens-in-log > 0
+        run: python3 tool/apk-runner/py/log_screens.py emit "$OUT" --max-kb ${{ inputs.screens-in-log }} --tag robolectric
 
       - name: Upload report and screenshots
         if: always()
@@ -265,6 +275,10 @@ jobs:
           print(line)
           PY
           cp ~/apkrun-emulator.log "$OUT/" 2>/dev/null || true
+
+      - name: Screenshots in the log (read back with py/log_screens.py fetch)
+        if: always() && inputs.screens-in-log > 0
+        run: python3 tool/apk-runner/py/log_screens.py emit "$OUT" --max-kb ${{ inputs.screens-in-log }} --tag emulator
 
       - name: Upload report, screenshots and logcat
         if: always()
