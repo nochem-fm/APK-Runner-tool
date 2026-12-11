@@ -64,13 +64,13 @@ jobs:
           retention-days: 14
 
   emulator:
-    name: Emulator (real Android 11, KVM, userdata=${{ matrix.userdata }})
+    name: Emulator (real Android 11, ${{ matrix.variant }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        userdata: [tool, stock]
+        variant: [kvm, kvm-noguard, tcg]
     steps:
       - uses: actions/checkout@v4
 
@@ -105,27 +105,31 @@ jobs:
           ls -la $AVD ~/android-sdk/system-images/android-30/google_apis/x86_64/ || true
           sudo dumpe2fs -h $AVD/userdata-qemu.img 2>/dev/null | grep -iE "features|state|block count" || true
 
-      # Experiment: let the emulator start from the system image's own userdata.img instead of the tool's mke2fs image.
-      - name: Use the stock userdata.img
-        if: matrix.userdata == 'stock'
+      # Experiments while the KVM boot is being fixed.
+      - name: Variant settings
         run: |
-          IMG=~/android-sdk/system-images/android-30/google_apis/x86_64/userdata.img
-          cp $IMG ~/.android/avd/apkrun.avd/userdata-qemu.img
-          sudo dumpe2fs -h ~/.android/avd/apkrun.avd/userdata-qemu.img 2>/dev/null | grep -iE "features|block count" || true
+          if [ "${{ matrix.variant }}" = "kvm-noguard" ]; then echo "APKRUN_NO_GUARD=1" >> $GITHUB_ENV; fi
+          if [ "${{ matrix.variant }}" = "tcg" ]; then sudo rm -f /dev/kvm; fi
+          ls -l /dev/kvm || echo "no /dev/kvm: software CPU (TCG)"
+
+      - name: Record logcat from the start
+        run: |
+          nohup setsid bash -c '~/android-sdk/platform-tools/adb wait-for-device; ~/android-sdk/platform-tools/adb logcat -v time > ~/logcat-full.txt 2>&1' > /dev/null 2>&1 < /dev/null &
 
       - name: apkrun android boot
         working-directory: apk-runner
         run: |
           start=$(date +%s)
-          for i in $(seq 1 2); do
+          for i in $(seq 1 4); do
             set +e
             python3 apkrun android boot --wait 240
             rc=$?
             set -e
             if [ $rc -eq 0 ]; then echo "boot took $(( $(date +%s) - start )) s"; exit 0; fi
+            grep -E "/(vold|vdc) *\(" ~/logcat-full.txt 2>/dev/null | grep -vE "LOOP_GET|Disk at|unmanaged" | tail -n 15 || true
             if [ $rc -ne 3 ]; then echo "boot failed (exit $rc)"; exit $rc; fi
           done
-          echo "not booted after 2 tries"; exit 1
+          echo "not booted after 4 tries"; exit 1
 
       - name: apkrun android status
         working-directory: apk-runner
@@ -152,6 +156,9 @@ jobs:
           echo "--- mounts"; $ADB shell mount 2>&1 | grep -E " /data| /metadata" || true
           echo "--- dmesg"; $ADB shell dmesg 2>&1 | grep -iE "ext4|f2fs|userdata|fs_mgr|EXT4-fs|vdc|vold|e2fsck|mount" | tail -n 60 || true
           echo "--- init mount log"; grep -iE "fs_mgr|userdata|e2fsck|mount|vold|metadata" apk-runner/apkrun-report/emulator-logcat.txt | head -n 60 || true
+          echo "--- vold / keystore / fs from the start"; grep -E "/(vold|vdc|keystore|keymaster|fs_mgr|e2fsck|init|apexd|credstore) *\(" ~/logcat-full.txt | grep -vE "LOOP_GET|Disk at|unmanaged|zygote|power/state" | head -n 150 || true
+          cp ~/logcat-full.txt apk-runner/apkrun-report/ 2>/dev/null || true
+          $ADB shell ls -laR /metadata/vold 2>&1 | head -n 30 || true
           echo "--- props"; grep -E "init.svc|boot|start_count" apk-runner/apkrun-report/getprop.txt | head -n 60 || true
 
       - name: Emulator log tail
@@ -164,7 +171,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: emulator-reports-${{ matrix.userdata }}
+          name: emulator-reports-${{ matrix.variant }}
           path: apk-runner/apkrun-report/
           if-no-files-found: ignore
           retention-days: 14
