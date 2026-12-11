@@ -116,11 +116,24 @@ def make_avd():
         f"disk.dataPartition.size=6442450944\nimage.sysdir.1={IMG}/\ntag.id=google_apis\ntag.display=Google APIs\nshowDeviceFrame=no\n")
     reset_userdata()
 
+def kvm_usable():
+    return os.access("/dev/kvm", os.R_OK | os.W_OK)
+
+def emulator_makes_userdata():
+    """With KVM and enough disk the emulator builds /data itself on the first boot (-wipe-data), as Android Studio does.
+    The pre-made ext4 image below does NOT work with KVM: Android 11 then takes the "mount existing /data" path, finds no
+    metadata-encryption key and never mounts /data (vold: "No key found", cryptfs mountFstab failed, zygote restart loop).
+    Measured on GitHub runners 2026-12-11: pre-made image + KVM never booted (16 min); -wipe-data + KVM booted in ~40 s.
+    Without KVM (software CPU) the pre-made image keeps working, and saves the 7.4 GB the emulator wants for its own."""
+    return kvm_usable() and shutil.disk_usage(os.path.expanduser("~")).free / 2**30 >= 8
+
 def reset_userdata():
     """Pre-made SPARSE 6 GB ext4 /data. The emulator would otherwise refuse to start with <7.4 GB free disk;
-    a raw 1 MB template has no filesystem and Android then never mounts /data (verified: system_server never started)."""
+    a raw 1 MB template has no filesystem and Android then never mounts /data (verified: system_server never started).
+    With KVM and enough disk no image is made: boot() passes -wipe-data instead (see emulator_makes_userdata)."""
     for n in os.listdir(AVD_DIR):
         if n.startswith(("userdata-qemu", "cache.img", "encryptionkey.img")) or n.endswith(".lock"): os.remove(os.path.join(AVD_DIR, n))
+    if emulator_makes_userdata(): return
     img = os.path.join(AVD_DIR, "userdata-qemu.img")
     with open(img, "wb") as f: f.truncate(6442450944)
     rc, out = sh(["mke2fs", "-t", "ext4", "-F", "-b", "4096", "-N", "65536", "-L", "userdata", "-O", "^has_journal", "-E", "lazy_itable_init=1", img])
@@ -205,8 +218,10 @@ def boot(a):
         env = dict(os.environ, ANDROID_SDK_ROOT=SDK, ANDROID_HOME=SDK, ANDROID_I_WANT_MY_TCG="yes")
         if (os.cpu_count() or 1) < 2 and os.path.exists(SHIM_SO): env["LD_PRELOAD"] = SHIM_SO
         if getattr(a, "fresh", False) or not os.path.exists(os.path.join(AVD_DIR, "userdata-qemu.img")): reset_userdata()
+        wipe = [] if os.path.exists(os.path.join(AVD_DIR, "userdata-qemu.img")) else ["-wipe-data"]   # KVM: the emulator makes /data
         cmd = [EMU, "-avd", AVD_NAME, "-no-window", "-no-audio", "-no-snapshot", "-no-metrics", "-gpu", "swiftshader_indirect",
-               "-no-boot-anim", "-memory", "2048", "-cores", "2"] + ([] if os.path.exists("/dev/kvm") else ["-accel", "off"])
+               "-no-boot-anim", "-memory", "2048", "-cores", "2"] + wipe + ([] if kvm_usable() else ["-accel", "off"])
+        if wipe: log("KVM: the emulator creates /data itself on this first boot (-wipe-data)")
         logf = open(os.path.expanduser("~/apkrun-emulator.log"), "w")
         subprocess.Popen(cmd, env=env, stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         st = {"started": time.time()}; save_state(st); log("emulator started (detached)")
