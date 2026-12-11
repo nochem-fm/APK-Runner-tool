@@ -244,7 +244,30 @@ def pkgs():
     rc, out = adb("shell", "pm", "list", "packages", "-3", timeout=60)
     return set(l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:"))
 
+RUN_LOCK = os.path.expanduser("~/.apkrun-android-run.lock")
+
 def run(a):
+    """One emulator, one screen: two `run`s at once tap into each other's app and mix screenshots and reports.
+    A second `run` waits for the first (APKRUN_RUN_LOCK_WAIT seconds, default 3600) instead of running over it."""
+    import fcntl
+    fd = open(RUN_LOCK, "a+")
+    try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fd.seek(0); who = fd.read().strip() or "?"
+        log(f"another `apkrun android run` is using the emulator ({who}); waiting for it (runs on one emulator cannot overlap)")
+        limit = time.time() + float(os.environ.get("APKRUN_RUN_LOCK_WAIT", "3600"))
+        while True:
+            time.sleep(5)
+            try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+            except OSError:
+                if time.time() > limit:
+                    print(f"emulator busy: another `apkrun android run` ({who}) still holds {RUN_LOCK}. Run apps one after another."); return 2
+    fd.seek(0); fd.truncate(); fd.write(f"pid {os.getpid()} {os.path.basename(a.apk)}"); fd.flush()
+    try: return _run(a)
+    finally:
+        fd.seek(0); fd.truncate(); fd.flush(); fcntl.flock(fd, fcntl.LOCK_UN); fd.close()
+
+def _run(a):
     if not booted(): print("emulator is not booted. Run `apkrun android boot --wait 240` until BOOTED."); return 2
     apk = os.path.abspath(a.apk); out = os.path.abspath(a.out or os.path.join("apkrun-report", os.path.splitext(os.path.basename(apk))[0] + "-android"))
     os.makedirs(out, exist_ok=True); res = []; t0 = time.time()
