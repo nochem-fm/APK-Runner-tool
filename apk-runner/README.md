@@ -220,7 +220,20 @@ Each row is a bug of the TOOL (not of the app), found on a real app, fixed, and 
 | `--a11y`: with no default home the battery swiped on the chooser and on Chrome's welcome page; "98.5% different from the control" was noise | false effects | a launcher under test is the default home for the battery (restored after); a difference counts only if both runs started from the same screen | (re-run) |
 | Speed: `uiautomator dump` waits for an idle UI | ~8 s per read | animations off in `run` (`APKRUN_KEEP_ANIMATIONS=1` keeps them), `--tap-wait 4` recommended (default stays 8). `--compressed` measured: same time, lost 6 of 10 buttons -> not used | OgenPlay 25 taps: 1511 s (with Robolectric in parallel) -> 673 s -> 522 s |
 
-Emulator results (25 taps each, `--a11y` for Nova, the only one with an accessibility service; none of the 7 is a keyboard, so `--ime` did not apply): RESULTS_TABLE
+Emulator results (25 taps each, `--a11y` for Nova, the only one with an accessibility service; none of the 7 is a keyboard, so `--ime` did not apply):
+| App | Emulator (last run) | Taps | Robolectric (final code) |
+|---|---|---|---|
+| OgenPlay 1.3 | 37 PASS / 0 FAIL / 0 WARN, 522 s | 25 | (not re-run; 24/26 on 2026-12-10) |
+| File Manager Pro 0.4.0 (kosher) | 35 / 0 / 0 | 25 | 17 / 0 / 28 |
+| Yiddish (React Native) | 38 / 0 / 0 | 25 | 0 / 0 / 7 WARN `react-native` (cannot run on the JVM: use the emulator) |
+| VLC | 36 / 0 / 1 (run before the popup fix) | 25 | 55 / 6 / 40 (was 1 / 64) |
+| Nova Launcher + `--a11y` | 54 / 0 / 1 (no gesture changed with the service: its config asks for no events) | 25 + 12 gestures | 0 / 339: the JVM aborts at app start (OPEN) |
+| iRobot Home (.xapk) | 13 / 0 / 2 (ANR WARN; the app stops at "check your internet connection": no network in the sandbox) | 3 | 279 SKIP(native) |
+| EarFun Audio (.xapk) | 38 / 0 / 1 (20-min explore limit) | 23 (was 5) | 1 / 0 / 80 WARN (8 screens run alone) |
+
+OPEN: Nova in Robolectric (converted `d80.a.run` passes ASM's BasicVerifier but HotSpot's GC oop map rejects it); VLC's 6
+Robolectric FAILs are its exported TV/widget screens crashing on an empty Intent (app behaviour, check with a real Intent);
+iRobot needs network (not testable here); `apkrun selftest`: ALL OK (2026-12-11).
 
 ## Samples
 `samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`.
