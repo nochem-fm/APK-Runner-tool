@@ -672,8 +672,10 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     open(shell_log, "w").close()   # one log per run; scenarios read their own part (see Harness.shellSince)
     env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log)
     abis = (meta.get("native_libs") or {}).get("abis") or []
+    # --add-opens java.util: R8 desugaring's j$.util.DesugarCollections reads Collections$SynchronizedCollection.mutex by
+    # reflection (Android allows it); Java 17+ modules refused -> 78 of VLC's screens could not open (2026-12-11)
     def jvm(scen_file):
-        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true",
+        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-Djava.security.manager=allow", "--add-opens", "java.base/java.util=ALL-UNNAMED", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true",
                f"-XX:ErrorFile={os.path.join(run_dir, 'hs_err_%p.log')}",
                f"-Drobolectric.dependency.dir={os.path.join(DEPS, 'android-all')}", f"-Dapkrun.scenarios={scen_file}", f"-Dapkrun.outdir={res_dir}",
                "-cp", ":".join(cp), "org.junit.runner.JUnitCore", "apkrun.Harness"]
@@ -705,7 +707,12 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
             for f in errs: os.rename(f, f + ".seen")
         # The abort is often timing-dependent (the JVM rejects a converted method only when the GC builds its oop map:
         # Windroid hit it in 2 of 6 identical runs, in different scenarios). Retry the scenario once in a new JVM.
-        if not errs:
+        ex = re.search(r"APKRUN_EXIT_CALLER[^\n]*\n((?:\s+at [^\n]+\n?){1,25})", out[-20000:])
+        if not errs and ex:
+            frames = [l.strip()[3:] for l in ex.group(1).splitlines() if l.strip().startswith("at ")]
+            app = next((f for f in frames if not f.startswith(("java.", "jdk.", "kotlin.", "org.robolectric.", "sun."))), frames[0] if frames else "?")
+            info = f"The app called System.exit (first non-JDK frame: {app}); the JVM ended. On a phone that ends only the app's process.\n" + "\n".join(frames[:12])
+        elif not errs:
             # no hs_err file: the JVM did not abort by itself. Say how it ended (exit code / signal) instead of guessing
             how = (f"killed by signal {-rc}" if rc < 0 else f"killed by signal {rc - 128}" if rc > 128 else f"exited with code {rc}")
             info = f"The JVM {how} with no crash report" + (" (an exit code means some code called System.exit/Runtime.halt)" if 0 <= rc <= 128 else
@@ -742,6 +749,14 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
             rc, o2, _ = jvm(sub)
             out += f"\n\n===== scenario {i} alone in a new JVM =====\n" + o2
         reentry = set(missing)
+    blocked = re.findall(r"APKRUN_EXIT_BLOCKED System\.exit\((-?\d+)\)[^\n]*\n((?:\s+at [^\n]+\n?)+)", out)
+    if blocked:
+        fr = [l.strip()[3:] for l in blocked[0][1].splitlines() if l.strip().startswith("at ")]
+        app = next((f for f in fr if not f.startswith(("java.", "jdk.", "kotlin.", "org.robolectric.", "sun.", "apkrun."))), "?")
+        native = any(re.search(r"loadLibrar|LibraryLoader|SoLoader|NativeLoader", f) for f in fr)
+        BUNDLE_NOTES.append(f"the app called System.exit {len(blocked)} time(s) (first from {app}); the harness blocked it so the run "
+                            "could go on (on a phone it ends the app's process)" + (": its native-library loader gave up because the .so "
+                            "cannot run on the JVM (native code, not an app bug)" if native else ": check in the emulator whether the app closes itself"))
     dur = time.time() - t0
     try: meta["_shell_all"] = [l.rstrip("\n") for l in open(shell_log, encoding="utf-8", errors="replace") if l.strip()]
     except OSError: meta["_shell_all"] = []
@@ -755,6 +770,14 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                 r.setdefault("notes", []).append("the JVM aborted the first time this scenario ran (a timing-dependent rejection of a "
                     "converted method, not app behaviour); this result is from the retry in a new JVM")
             results.append(r)
+        elif i in crashed and crashed[i].startswith("The app called System.exit"):
+            native = re.search(r"loadLibrar|LibraryLoader|SoLoader|NativeLoader|System\.load", crashed[i])
+            results.append({"name": s["name"], "status": "SKIP" if native else "WARN", "category": "native" if native else "app-exit",
+                            "stack": ("The app's native-library loader failed (its .so cannot run on the JVM) and the app then called "
+                                      "System.exit, as it does on a phone where its native code is missing. Native code: SKIP, not an app bug. "
+                                      "Use the emulator.\n" if native else
+                                      "The app called System.exit during this scenario, which ends the whole JVM here (on a phone only the "
+                                      "app's process). Check in the emulator whether the app really closes itself.\n") + crashed[i]})
         elif i in crashed:
             results.append({"name": s["name"], "status": "FAIL", "category": "jvm_crash",
                             "stack": "The JVM itself aborted during this scenario (not a Java exception). Usually a method the dex->jar "

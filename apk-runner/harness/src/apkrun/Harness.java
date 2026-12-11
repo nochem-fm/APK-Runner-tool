@@ -59,8 +59,52 @@ import java.util.Map;
 public class Harness {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
+    /** VLC 2026-12-11: LibVLC.loadLibraries calls System.exit(1) when its .so cannot load, from a background thread, at a
+     *  random point: the JVM died 72 times in one run and 60 scenarios were lost. On a phone System.exit ends only the app's
+     *  process; here it would end the test runner. The exit is refused (SecurityException in the app's thread) and printed
+     *  as APKRUN_EXIT_BLOCKED so the report says it. Needs -Djava.security.manager=allow (Java 18-23); a JDK without a
+     *  SecurityManager keeps the old behaviour (the exit-probe hook still names the caller). */
+    @SuppressWarnings("removal")
+    private static void blockAppExit() {
+        try {
+            System.setSecurityManager(new SecurityManager() {
+                @Override public void checkPermission(java.security.Permission p) { }
+                @Override public void checkPermission(java.security.Permission p, Object ctx) { }
+                @Override public void checkExit(int status) {
+                    for (StackTraceElement f : Thread.currentThread().getStackTrace())
+                        if (f.getClassName().equals("org.junit.runner.JUnitCore") && f.getMethodName().equals("main")) return;
+                    StringBuilder b = new StringBuilder("APKRUN_EXIT_BLOCKED System.exit(" + status + ") in thread \"" + Thread.currentThread().getName() + "\":\n");
+                    int n = 0;
+                    for (StackTraceElement f : Thread.currentThread().getStackTrace()) if (n++ < 20) b.append("\tat ").append(f).append('\n');
+                    System.err.print(b); System.err.flush();
+                    throw new SecurityException("apkrun: System.exit(" + status + ") by the app was blocked (on a phone it ends the app's process)");
+                }
+            });
+        } catch (Throwable t) {
+            System.err.println("apkrun: cannot block System.exit on this JDK (" + t + ")");
+        }
+    }
+
     @ParameterizedRobolectricTestRunner.Parameters(name = "{0}")
     public static Collection<Object[]> data() throws Exception {
+        // An app that calls System.exit/Runtime.exit ends the whole JVM with no crash report (VLC 2026-12-11: exit code 1
+        // in different scenarios each run). JUnitCore.main's own exit at the end is normal; any other caller is printed.
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            for (java.util.Map.Entry<Thread, StackTraceElement[]> t : Thread.getAllStackTraces().entrySet()) {
+                StackTraceElement[] st = t.getValue();
+                boolean exiting = false, junit = false;
+                for (StackTraceElement f : st) {
+                    if (f.getClassName().equals("java.lang.Runtime") && (f.getMethodName().equals("exit") || f.getMethodName().equals("halt"))) exiting = true;
+                    if (f.getClassName().equals("org.junit.runner.JUnitCore") && f.getMethodName().equals("main")) junit = true;
+                }
+                if (!exiting || junit) continue;
+                StringBuilder b = new StringBuilder("APKRUN_EXIT_CALLER thread \"" + t.getKey().getName() + "\" called System.exit/Runtime.exit:\n");
+                int n = 0;
+                for (StackTraceElement f : st) if (n++ < 25) b.append("\tat ").append(f).append('\n');
+                System.err.print(b); System.err.flush();
+            }
+        }, "apkrun-exit-probe"));
+        blockAppExit();
         String path = System.getProperty("apkrun.scenarios");
         JsonObject root = JsonParser.parseString(new String(Files.readAllBytes(new File(path).toPath()), StandardCharsets.UTF_8)).getAsJsonObject();
         List<Object[]> out = new ArrayList<>();

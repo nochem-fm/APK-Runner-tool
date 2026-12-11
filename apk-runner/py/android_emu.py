@@ -659,7 +659,10 @@ def system_dialog(nodes, pkg, i, shots, wait, add):
     DIALOGS_SEEN[key] = 1
     shot = os.path.join(shots, f"dialog-{i:02d}-{len(DIALOGS_SEEN)}.png"); shot = shot if screencap(shot) else ""
     picked = ""
-    if APP_LABEL:
+    # a Settings page with a switch ("Install unknown apps: Allow from this source", "Display over other apps"): the app's
+    # name is only a header there; tapping it (the chooser rule below) did nothing and the switch stayed off (OgenPlay 2026-12-11)
+    has_switch = any(n["checkable"] and not n["checked"] and n.get("enabled", True) for n in nodes)
+    if APP_LABEL and not has_switch:
         # the option rows of a role/chooser dialog are often not marked clickable; tapping the label selects the row
         row = [n for n in nodes if n["clickable"] and APP_LABEL in n["label"]] or \
               [n for n in nodes if (n["text"] or "").strip() == APP_LABEL]
@@ -667,7 +670,6 @@ def system_dialog(nodes, pkg, i, shots, wait, add):
             adb("shell", "input", "tap", str(row[0]["x"]), str(row[0]["y"])); time.sleep(max(6, wait)); picked = f"picked '{APP_LABEL}', "
             nodes = ui_nodes() or nodes
     pos = [n for n in nodes if n["clickable"] and n.get("enabled", True) and POSITIVE.match((n["text"] or n["label"] or "").strip())]
-    # a Settings page with a switch ("Install unknown apps: Allow from this source", "Display over other apps"): turn it on
     sw = [n for n in nodes if n["checkable"] and not n["checked"] and n.get("enabled", True)]
     if pos:
         adb("shell", "input", "tap", str(pos[0]["x"]), str(pos[0]["y"])); act = picked + f"tapped '{(pos[0]['text'] or pos[0]['label']).strip()}'"
