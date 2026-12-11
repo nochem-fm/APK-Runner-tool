@@ -196,6 +196,49 @@ are WARN in Robolectric (no WebView there): check them in the emulator.
   from all uiautomator text. If the app became the default home app, the previous home app is set back at the end
   (`cmd role remove-role-holder` alone does not do it on Android 11).
 
+## 7 apps on the emulator + Robolectric (2026-12-11): what broke in the tool and what was fixed
+Apps: Nova Launcher, VLC, iRobot Home (.xapk), EarFun Audio (.xapk), a Yiddish React Native app, OgenPlay, File Manager Pro (kosher).
+Each row is a bug of the TOOL (not of the app), found on a real app, fixed, and checked by running again.
+| Problem (app) | Before | Fix | After (verified) |
+|---|---|---|---|
+| Two `android run` at once on the one emulator: taps land in the other app, screenshots/reports mix | no guard | `flock` on `~/.apkrun-android-run.lock`; a 2nd run waits (`APKRUN_RUN_LOCK_WAIT`, 3600 s) then refuses | 2nd run waits, then exits 2 with a clear message |
+| Robolectric builds the Application again for every scenario in ONE JVM; EarFun's `com.commond.Log.init` starts a static Thread -> `IllegalThreadStateException` the 2nd time | 1 PASS, 80 FAIL | app_start passed + later scenarios fail at start-up = WARN `harness-reentry`; the launcher/exported screens run alone in a new JVM (`APKRUN_REENTRY_MAX`, 8) | 0 FAIL; 8 screens really ran |
+| A missing `.so` in `Application.onCreate` (iRobot `libcore_jni`) then "Could not initialize class" everywhere | 0 PASS, 279 FAIL | `UnsatisfiedLinkError` / `no X in java.library.path` at app start = SKIP(native) for all, with the library name | 279 SKIP, explained |
+| The JVM itself aborted (Nova: GC oop map of converted `d80.a.run`), but an app thread's stack contained `callApplicationOnCreate`, so all scenarios were labeled "Application.onCreate threw" and the retry never ran | 339 FAIL `app_start` (wrong cause) | no break on that text when an `hs_err` file exists; when app_start itself aborts the JVM every scenario says so once | 3 `jvm_crash` + 336 `harness` with the true cause. OPEN: the converted method itself (passes ASM BasicVerifier) |
+| ...the cause: ASM's Analyzer counts a long/double as ONE stack entry, the JVM as TWO; Nova's `d80.a.run` declared stack 6, needs 8 | JVM abort at every start | JarFix 7 raises maxStack to the real depth in slots | no abort |
+| Nova's stdlib is obfuscated: `kotlin.LazyKt` (outside the sandbox) makes the renamed `d70.d`, so `d70.d` was loaded twice | 339 FAIL `loader constraint violation` | JarFix 6b: if a `kotlin/` class references an app class outside `kotlin/`, the whole `kotlin/` tree moves into the sandbox (`apkrun_relocated/kotlin`) | 86 PASS / 10 FAIL / 104 WARN |
+| A widget configure screen (VLC `MiniPlayerConfigureActivity`) was opened with an empty Intent: no widget id, it finished at once | FAIL | an activity with an `APPWIDGET_CONFIGURE` filter is launched with that action and `appWidgetId` | PASS |
+| VLC's `LibVLC.loadLibraries` calls `System.exit(1)` when libvlc cannot load, from a coroutine, at a random point: the JVM ended with no crash log, 72 times in one run | 1 PASS, 64 FAIL | (1) a shutdown hook prints the exit caller (`APKRUN_EXIT_CALLER`); (2) a SecurityManager (`-Djava.security.manager=allow`) refuses an app's `System.exit` and reports it (NOTE; WARN `app-exit` when its crash handler exits after an error) | 0 JVM deaths |
+| R8 desugaring's `j$.util.DesugarCollections` reads `Collections$SynchronizedCollection.mutex` by reflection; Java 17+ modules refuse | 78 screens could not open | `--add-opens java.base/java.util=ALL-UNNAMED` | opens |
+| A scenario that never returns (VLC `VideoPlayerActivity`) held the whole run until the 900 s timeout; all later scenarios lost | 66 FAIL `harness` | no new result for `APKRUN_SCENARIO_STALL` s (180; 3x before a JVM's first result) -> JVM stopped, WARN `hang`, the rest re-run | 3 hangs isolated, the rest ran |
+| No shared storage in Robolectric: `Environment.isExternalStorageManager()` -> `ArrayIndexOutOfBounds` inside android.os | FAIL | `ShadowEnvironment` mounted + `/sdcard` dir | PASS |
+| Robolectric calls `onServiceConnected(null, null)` for a bound service | FAIL | NPE "onServiceConnected ... parameter name/service" = `simulator-limit` | WARN |
+| VLC in Robolectric overall | 1 PASS / 64 FAIL | all of the above | 59 PASS / 6 FAIL / 36 WARN: remaining FAILs are VLC's exported TV screens crashing on an empty Intent, and the blocked crash-handler exits |
+| Emulator `--explore`: the app re-opened the same Settings screen ("Install unknown apps") after every answer: 6 identical lines, nothing else tried | 6x PASS | a system screen is answered once; a repeat is one WARN + BACK | 1 PASS |
+| ...and the answer was BACK: the screen's switch ("Allow from this source", "All files access") stayed off | switch off | an unchecked Switch/Toggle is turned on, then BACK (before the app-name chooser rule, which tapped the header) | OgenPlay `REQUEST_INSTALL_PACKAGES: allow` |
+| ...but radio rows are checkable too: "Set Nova Launcher as your default home app?" was answered with "turned on the switch, BACK" | default not set | only `Switch`/`Toggle` classes count as switches | (re-run) |
+| Rows of a choice dialog (CheckedTextView) and of a ListView popup ("Group by name") are not `clickable` in uiautomator: "screen without buttons", 52 s wait, BACK | 0 options tried | checkable rows and direct children of a ListView/GridView/Spinner are tap targets | OgenPlay: filter changed נטספארק -> נטפרי |
+| A splash/router screen that opens the next screen and finishes was reported "the app closed its own activity... protection check, do not bypass" (File Manager, VLC, Nova) | WARN, misleading | per activity instance: opened another screen of the app before finishing = PASS `app activity handed over` | VLC/Nova: PASS |
+| A launcher test (Nova) left HOME with no default: HOME opened a "Use X as Home" chooser; the next app (iRobot) had it taken for its own dialog, BACK, "explore stopped" with 0 taps | 0 taps | at start a chooser HOME is set to the system launcher; at the end HOME is restored also when it became a chooser; explore opens the app again (2x) when BACK cannot get back | (re-run) |
+| `--a11y`: with no default home the battery swiped on the chooser and on Chrome's welcome page; "98.5% different from the control" was noise | false effects | a launcher under test is the default home for the battery (restored after); a difference counts only if both runs started from the same screen | (re-run) |
+| Speed: `uiautomator dump` waits for an idle UI | ~8 s per read | animations off in `run` (`APKRUN_KEEP_ANIMATIONS=1` keeps them), `--tap-wait 4` recommended (default stays 8). `--compressed` measured: same time, lost 6 of 10 buttons -> not used | OgenPlay 25 taps: 1511 s (with Robolectric in parallel) -> 673 s -> 522 s |
+
+Emulator results (25 taps each, `--a11y` for Nova, the only one with an accessibility service; none of the 7 is a keyboard, so `--ime` did not apply):
+| App | Emulator (last run) | Taps | Robolectric (final code) |
+|---|---|---|---|
+| OgenPlay 1.3 | 37 PASS / 0 FAIL / 0 WARN, 522 s | 25 | (not re-run; 24/26 on 2026-12-10) |
+| File Manager Pro 0.4.0 (kosher) | 35 / 0 / 0 | 25 | 17 / 0 / 28 |
+| Yiddish (React Native) | 38 / 0 / 0 | 25 | 0 / 0 / 7 WARN `react-native` (cannot run on the JVM: use the emulator) |
+| VLC | 38 / 0 / 0 (`--tap-wait 4`; the "Group by" popup rows are tapped) | 25 | 59 / 6 / 36 (was 1 / 64) |
+| Nova Launcher + `--a11y` | 54 / 0 / 1 (no gesture changed with the service: its config asks for no events) | 25 + 12 gestures | 86 / 10 / 104 (was 0 / 339) |
+| iRobot Home (.xapk) | 13 / 0 / 2 (ANR WARN; the app stops at "check your internet connection": no network in the sandbox) | 3 | 279 SKIP(native) |
+| EarFun Audio (.xapk) | 38 / 0 / 1 (20-min explore limit) | 23 (was 5) | 1 / 0 / 80 WARN (8 screens run alone) |
+
+OPEN: Nova's 10 Robolectric FAILs (`lateinit property appShortcutSearchManager has not been initialized` and a null
+LauncherActivityInfo: launcher state Robolectric does not build); VLC's 6 Robolectric FAILs are its exported TV and benchmark
+screens crashing on an empty Intent (app behaviour, check with a real Intent); iRobot needs network (not testable here);
+`apkrun selftest`: ALL OK (2026-12-11).
+
 ## Samples
 `samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`.
 

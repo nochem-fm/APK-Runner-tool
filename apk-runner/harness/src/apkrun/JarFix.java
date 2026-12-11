@@ -185,6 +185,31 @@ public class JarFix {
                 moved.put(in, "apkrun_relocated/" + in);
             }
         }
+        // 6b. With an obfuscated stdlib the same split appears without android/: kotlin.LazyKt (loaded outside the
+        //    sandbox) creates the renamed SynchronizedLazyImpl d70.d, so d70.d is loaded once outside and once inside
+        //    ("loader constraint violation ... d70.d", Nova Launcher 2026-12-11, every scenario failed). If a kotlin/
+        //    class references an app class outside kotlin/, the whole kotlin/ tree is moved into the sandbox.
+        final Set<String> outside = new HashSet<>();
+        for (Map.Entry<String, byte[]> e : res.entrySet()) {
+            String n = e.getKey();
+            if (!n.startsWith("kotlin/") || !n.endsWith(".class") || !outside.isEmpty()) continue;
+            try {
+                new ClassReader(e.getValue()).accept(new org.objectweb.asm.commons.ClassRemapper(new ClassWriter(0),
+                    new org.objectweb.asm.commons.Remapper() {
+                        @Override public String map(String t) {
+                            if (!t.startsWith("kotlin/") && !t.startsWith("java") && res.containsKey(t + ".class")) outside.add(t);
+                            return t;
+                        }
+                    }), 0);
+            } catch (Throwable t) { /* ignore */ }
+        }
+        if (!outside.isEmpty()) {
+            for (String n : res.keySet())
+                if (n.startsWith("kotlin/") && n.endsWith(".class")) {
+                    String in = n.substring(0, n.length() - 6);
+                    moved.put(in, "apkrun_relocated/" + in);
+                }
+        }
         if (!moved.isEmpty()) {
             org.objectweb.asm.commons.SimpleRemapper rm = new org.objectweb.asm.commons.SimpleRemapper(moved);
             Map<String, byte[]> res2 = new LinkedHashMap<>();
@@ -218,11 +243,25 @@ public class JarFix {
                 for (MethodNode m : cn.methods) {
                     if (m.instructions.size() == 0) continue;
                     for (int k = 0; k < 64; k++) {
-                        try { new org.objectweb.asm.tree.analysis.Analyzer<>(new org.objectweb.asm.tree.analysis.BasicInterpreter()).analyze(cn.name, m); break; }
+                        org.objectweb.asm.tree.analysis.Analyzer<org.objectweb.asm.tree.analysis.BasicValue> an =
+                            new org.objectweb.asm.tree.analysis.Analyzer<>(new org.objectweb.asm.tree.analysis.BasicInterpreter());
+                        try { an.analyze(cn.name, m); }
                         catch (org.objectweb.asm.tree.analysis.AnalyzerException x) {
                             if (x.getMessage() == null || !x.getMessage().contains("Insufficient maximum stack size")) break;
-                            m.maxStack++; changed = true;
+                            m.maxStack++; changed = true; continue;
                         }
+                        // ASM's Frame keeps a long/double in ONE stack entry, the JVM counts TWO slots: the analysis passed
+                        // with maxStack 6 while Nova's d80.a.run() needs 8 (2026-12-11: GC "Illegal class file ... in method
+                        // run", the JVM aborted at every app start). Raise maxStack to the real depth in slots.
+                        int need = 0;
+                        for (org.objectweb.asm.tree.analysis.Frame<org.objectweb.asm.tree.analysis.BasicValue> f : an.getFrames()) {
+                            if (f == null) continue;
+                            int d = 0;
+                            for (int j = 0; j < f.getStackSize(); j++) d += Math.max(1, f.getStack(j).getSize());
+                            need = Math.max(need, d);
+                        }
+                        if (need > m.maxStack) { m.maxStack = need; changed = true; }
+                        break;
                     }
                 }
                 if (changed) {
