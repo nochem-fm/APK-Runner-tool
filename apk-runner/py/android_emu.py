@@ -244,11 +244,42 @@ def pkgs():
     rc, out = adb("shell", "pm", "list", "packages", "-3", timeout=60)
     return set(l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:"))
 
+RUN_LOCK = os.path.expanduser("~/.apkrun-android-run.lock")
+
 def run(a):
+    """One emulator, one screen: two `run`s at once tap into each other's app and mix screenshots and reports.
+    A second `run` waits for the first (APKRUN_RUN_LOCK_WAIT seconds, default 3600) instead of running over it."""
+    import fcntl
+    fd = open(RUN_LOCK, "a+")
+    try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fd.seek(0); who = fd.read().strip() or "?"
+        log(f"another `apkrun android run` is using the emulator ({who}); waiting for it (runs on one emulator cannot overlap)")
+        limit = time.time() + float(os.environ.get("APKRUN_RUN_LOCK_WAIT", "3600"))
+        while True:
+            time.sleep(5)
+            try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+            except OSError:
+                if time.time() > limit:
+                    print(f"emulator busy: another `apkrun android run` ({who}) still holds {RUN_LOCK}. Run apps one after another."); return 2
+    fd.seek(0); fd.truncate(); fd.write(f"pid {os.getpid()} {os.path.basename(a.apk)}"); fd.flush()
+    try: return _run(a)
+    finally:
+        fd.seek(0); fd.truncate(); fd.flush(); fcntl.flock(fd, fcntl.LOCK_UN); fd.close()
+
+def _run(a):
     if not booted(): print("emulator is not booted. Run `apkrun android boot --wait 240` until BOOTED."); return 2
     apk = os.path.abspath(a.apk); out = os.path.abspath(a.out or os.path.join("apkrun-report", os.path.splitext(os.path.basename(apk))[0] + "-android"))
     os.makedirs(out, exist_ok=True); res = []; t0 = time.time()
     def add(name, status, detail="", **kw): res.append({"name": name, "status": status, "detail": detail, **kw}); log(f"[{status}] {name}")
+    # Animations off, as UI test runners do: uiautomator dump waits for an idle UI, and every transition under TCG takes
+    # seconds. Measured 2026-12-11 (OgenPlay): `uiautomator dump --compressed` was NOT faster (8.09 s vs 8.08 s) and lost
+    # 6 of 10 clickable nodes, so the full dump stays. Persists in /data until `boot --fresh`; APKRUN_KEEP_ANIMATIONS=1 keeps them.
+    if not os.environ.get("APKRUN_KEEP_ANIMATIONS"):
+        adb("shell", "for k in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $k 0; done", timeout=60)
+        add("animations off", "PASS", "window/transition/animator scales = 0 (faster screen reads; an app that depends on animations may look different)")
+    if a.explore and a.tap_wait > 4:
+        log(f"tip: animations are off, so --tap-wait 4 is usually enough (now {a.tap_wait} s); a slow app may need the default 8")
     home_before = adb("shell", "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1", timeout=60)[1].strip()
     splits = []
     import bundle
@@ -435,7 +466,7 @@ def ui_nodes():
         if x2 <= x1 or y2 <= y1: continue
         res.append({"pkg": n.get("package"), "clickable": n.get("clickable") == "true", "enabled": n.get("enabled") != "false", "text": n.get("text") or "",
                     "desc": n.get("content-desc") or "", "label": " / ".join(texts(n))[:80], "x": (x1 + x2) // 2, "y": (y1 + y2) // 2,
-                    "bounds": n.get("bounds"), "long": n.get("long-clickable") == "true", "scroll": n.get("scrollable") == "true",
+                    "bounds": n.get("bounds"), "long": n.get("long-clickable") == "true", "checkable": n.get("checkable") == "true", "checked": n.get("checked") == "true", "scroll": n.get("scrollable") == "true",
                     "rect": (x1, y1, x2, y2)})
     return res
 
@@ -606,6 +637,8 @@ def app_label(apk):
     except Exception:
         return None
 
+DIALOGS_SEEN = {}   # texts of a system screen -> times seen in this explore
+
 def system_dialog(nodes, pkg, i, shots, wait, add):
     """The app opened a system dialog (runtime permission, "set as default home/dialer/SMS app", Settings page).
     Before: explore saw "left the app", pressed BACK 3x and stopped with 0 taps (onelauncher, 2026-12-10).
@@ -613,7 +646,18 @@ def system_dialog(nodes, pkg, i, shots, wait, add):
     fg = {n["pkg"] for n in nodes if n["pkg"]}
     if not nodes or pkg in fg or not fg <= SYSTEM_DIALOG_PKGS or anr_dialog(nodes): return False
     texts = screen_texts(nodes)
-    shot = os.path.join(shots, f"dialog-{i:02d}.png"); shot = shot if screencap(shot) else ""
+    key = tuple(sorted(set(texts)))
+    if key in DIALOGS_SEEN:
+        # OgenPlay 2026-12-11: its downloads screen opened "Install unknown apps" again after every answer; explore answered
+        # the same screen 6 times in a row (6 identical lines) and tried nothing else. Answer a screen once; a repeat is a WARN.
+        DIALOGS_SEEN[key] += 1
+        if DIALOGS_SEEN[key] == 2:
+            add(f"system dialog repeats before tap {i}", "WARN", "the app opened the same system screen again right after it was "
+                "answered (" + " | ".join(texts)[:160] + "); not answered again: BACK")
+        adb("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(wait)
+        return DIALOGS_SEEN[key] <= 3
+    DIALOGS_SEEN[key] = 1
+    shot = os.path.join(shots, f"dialog-{i:02d}-{len(DIALOGS_SEEN)}.png"); shot = shot if screencap(shot) else ""
     picked = ""
     if APP_LABEL:
         # the option rows of a role/chooser dialog are often not marked clickable; tapping the label selects the row
@@ -623,8 +667,15 @@ def system_dialog(nodes, pkg, i, shots, wait, add):
             adb("shell", "input", "tap", str(row[0]["x"]), str(row[0]["y"])); time.sleep(max(6, wait)); picked = f"picked '{APP_LABEL}', "
             nodes = ui_nodes() or nodes
     pos = [n for n in nodes if n["clickable"] and n.get("enabled", True) and POSITIVE.match((n["text"] or n["label"] or "").strip())]
+    # a Settings page with a switch ("Install unknown apps: Allow from this source", "Display over other apps"): turn it on
+    sw = [n for n in nodes if n["checkable"] and not n["checked"] and n.get("enabled", True)]
     if pos:
         adb("shell", "input", "tap", str(pos[0]["x"]), str(pos[0]["y"])); act = picked + f"tapped '{(pos[0]['text'] or pos[0]['label']).strip()}'"
+    elif sw:
+        row = next((n for n in nodes if n["clickable"] and n["rect"][1] <= sw[0]["y"] <= n["rect"][3] and n["label"]), sw[0])
+        adb("shell", "input", "tap", str(sw[0]["x"]), str(sw[0]["y"])); time.sleep(max(4, wait))
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        act = picked + f"turned on the switch '{(row['label'] or 'switch').strip()}', then BACK to the app"
     else:
         adb("shell", "input", "keyevent", "KEYCODE_BACK"); act = picked + "no confirm button found: pressed BACK"
     add(f"system dialog before tap {i}", "PASS", f"the app opened a system screen ({', '.join(sorted(fg))}): " + " | ".join(texts)[:220]
@@ -669,7 +720,7 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
     Stops after max_taps, after `minutes`, or when the app is gone. An ANR dialog is reported and answered with Wait."""
     done, out, i, nodes, backs, t_end, anrs = set(), [], start_i, ui_nodes() or [], 0, time.time() + minutes * 60, 0
     exhausted = False   # the last screen inside the app had nothing new to tap
-    dialogs = 0
+    dialogs = 0; DIALOGS_SEEN.clear()
     waited_sigs = set()  # screens without anything to touch that were already waited on (progress screens)
     while len(out) < max_taps and time.time() < t_end:
         if anr_dialog(nodes):

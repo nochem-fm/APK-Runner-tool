@@ -248,6 +248,10 @@ repeated runs fast. Use a tool-call timeout of 600 s: a first install + launch t
 - **Visual change**: after a tap whose screen text stayed the same, the screenshot is compared with the previous one (Pillow, if
   installed; status bar ignored). More than 0.2% changed pixels -> "same text, but the picture changed" (Windroid: dark theme
   94%, wallpaper choice 0.7%), instead of "screen did not change".
+- **Animations off** (2026-12-11): `run` sets window/transition/animator scales to 0 (as UI test runners do; `APKRUN_KEEP_ANIMATIONS=1`
+  keeps them). With animations off `--tap-wait 4` is recommended (default stays 8 for slow apps). Measured on OgenPlay: one
+  `uiautomator dump` 8.1 s before, 5.0-7.4 s after (the app was also running, so a rough figure). `uiautomator dump --compressed`
+  was tried and NOT adopted: same 8.1 s, and it dropped 6 of 10 clickable nodes.
 - ARM-only apps: the API 30 google_apis x86_64 image has ARM translation (`ro.product.cpu.abilist` =
   `x86_64,x86,arm64-v8a,armeabi-v7a,armeabi`, `libndk_translation.so`), so an arm64-only APK installs and its Java/Kotlin UI runs.
   Its ARM `.so` code runs translated on top of software CPU emulation: very slow (Windroid's zstd extraction of its engine).

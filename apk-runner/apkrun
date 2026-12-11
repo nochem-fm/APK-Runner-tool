@@ -692,8 +692,10 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     for attempt in range(12):
         if timed_out or "Tests run:" in out or "OK (" in out: break
         missing = [i for i in range(len(scenarios)) if not os.path.exists(os.path.join(res_dir, f"result-{i}.json")) and i not in crashed]
-        if not missing or "callApplicationOnCreate" in out: break
         errs = sorted(glob.glob(os.path.join(run_dir, "hs_err_*.log")), key=os.path.getmtime)
+        # an app thread's stack that mentions callApplicationOnCreate is no proof that onCreate threw: when the JVM itself
+        # aborted (hs_err file; Nova 2026-12-11, GC oop map of a converted method) all 339 scenarios were labeled app_start
+        if not missing or ("callApplicationOnCreate" in out and not errs): break
         info = ""
         if errs:
             txt = open(errs[-1], errors="replace").read()
@@ -703,18 +705,43 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
             for f in errs: os.rename(f, f + ".seen")
         # The abort is often timing-dependent (the JVM rejects a converted method only when the GC builds its oop map:
         # Windroid hit it in 2 of 6 identical runs, in different scenarios). Retry the scenario once in a new JVM.
+        if not errs:
+            # no hs_err file: the JVM did not abort by itself. Say how it ended (exit code / signal) instead of guessing
+            how = (f"killed by signal {-rc}" if rc < 0 else f"killed by signal {rc - 128}" if rc > 128 else f"exited with code {rc}")
+            info = f"The JVM {how} with no crash report" + (" (an exit code means some code called System.exit/Runtime.halt)" if 0 <= rc <= 128 else
+                    " (SIGKILL usually = the kernel's out-of-memory killer)" if rc in (-9, 137) else "")
         i0 = missing[0]
         if i0 not in first_crash:
             first_crash[i0] = (info or clean(out)[-1500:]); rest = missing
         else:
             crashed[i0] = first_crash[i0]; rest = missing[1:]
         if not rest: break
-        log(f"JVM died during scenario {i0} ({scenarios[i0]['name']}); re-running {len(rest)} scenario(s) in a new JVM"
+        log(f"JVM died during scenario {i0} ({scenarios[i0]['name']}; {info.splitlines()[0][:120] if info else '?'}); re-running {len(rest)} scenario(s) in a new JVM"
             + (" (this one once more)" if rest[0] == i0 else ""))
         sub = os.path.join(run_dir, f"scenarios-rerun{attempt}.json")
         json.dump({"package": meta["package"], "scenarios": [dict(scenarios[i], _index=i) for i in rest]}, open(sub, "w"), ensure_ascii=False, indent=1)
         rc, o2, timed_out = jvm(sub)
         out += "\n\n===== re-run after JVM crash =====\n" + o2
+    # Robolectric builds the Application again before EVERY scenario, in the same JVM; a phone runs Application.onCreate once
+    # per process. An app that keeps state in statics (EarFun 2026-12-11: com.commond.Log.init starts a static Thread ->
+    # IllegalThreadStateException the 2nd time) passed app_start and then "failed" every later scenario at start-up.
+    # Those are run again one per new JVM (launcher and exported screens first); the rest are reported as WARN, not FAIL.
+    reentry = set()
+    p0 = os.path.join(res_dir, "result-0.json")
+    if (not timed_out and "callApplicationOnCreate" in out and scenarios and scenarios[0]["name"].startswith("app_start")
+            and os.path.exists(p0) and json.load(open(p0)).get("status") == "PASS"):
+        missing = [i for i in range(1, len(scenarios)) if not os.path.exists(os.path.join(res_dir, f"result-{i}.json")) and i not in crashed]
+        prio = sorted(missing, key=lambda i: (0 if "LAUNCHER" in scenarios[i]["name"] else 1 if "(exported" in scenarios[i]["name"] else 2, i))
+        alone = prio[:int(os.environ.get("APKRUN_REENTRY_MAX", "8"))]
+        if missing:
+            log(f"Application.onCreate refused to run a 2nd time in one JVM ({len(missing)} scenario(s)); re-running "
+                f"{len(alone)} of them one per new JVM")
+        for i in alone:
+            sub = os.path.join(run_dir, f"scenarios-alone{i}.json")
+            json.dump({"package": meta["package"], "scenarios": [dict(scenarios[i], _index=i)]}, open(sub, "w"), ensure_ascii=False, indent=1)
+            rc, o2, _ = jvm(sub)
+            out += f"\n\n===== scenario {i} alone in a new JVM =====\n" + o2
+        reentry = set(missing)
     dur = time.time() - t0
     try: meta["_shell_all"] = [l.rstrip("\n") for l in open(shell_log, encoding="utf-8", errors="replace") if l.strip()]
     except OSError: meta["_shell_all"] = []
@@ -732,13 +759,27 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
             results.append({"name": s["name"], "status": "FAIL", "category": "jvm_crash",
                             "stack": "The JVM itself aborted during this scenario (not a Java exception). Usually a method the dex->jar "
                                      "conversion translated wrongly; the scenarios after it ran in a new JVM.\n" + crashed[i]})
+        elif i in reentry:
+            results.append({"name": s["name"], "status": "WARN", "category": "harness-reentry",
+                            "stack": "Not run: Application.onCreate passed in app_start, but Robolectric creates the Application again for each "
+                                     "scenario in the same JVM and this app refuses a second start (static state, e.g. a Thread already started). "
+                                     "A phone runs onCreate once per process: not an app bug. The launcher/exported screens were run alone in a "
+                                     "new JVM (APKRUN_REENTRY_MAX, default 8); use the emulator for the rest."})
         else:
             c_out = clean(out)
-            if "callApplicationOnCreate" in c_out and not timed_out:
+            if "callApplicationOnCreate" in c_out and not timed_out and not first_crash:
                 # Robolectric builds the Application before each scenario: an exception there leaves no result file
                 i = c_out.find("Caused by:", c_out.find("callApplicationOnCreate") - 6000)
                 results.append({"name": s["name"], "status": "FAIL", "category": "app_start",
                                 "stack": "Application.onCreate threw before the scenario could run (app code, or a dex->jar conversion problem: look at the first app frame).\n" + c_out[max(i, 0):][:2500]})
+                continue
+            if 0 in crashed and not timed_out:
+                # Nova 2026-12-11: the JVM aborts while the app starts (GC oop map of a converted method that a background
+                # thread runs from Application.onCreate), so every scenario dies the same way: one cause, said once per line
+                results.append({"name": s["name"], "status": "FAIL", "category": "harness",
+                                "stack": "Not run: the JVM itself aborts while this app starts (see app_start: a method the dex->jar "
+                                         "conversion translated in a way the JVM rejects). A tool limit, not an app bug: use the emulator "
+                                         "(apkrun android run ... --explore 25)."})
                 continue
             results.append({"name": s["name"], "status": "FAIL", "category": "harness",
                             "stack": "No result written - the JVM died or timed out before this scenario finished.\n" + ("TIMEOUT after %ds\n" % timeout if timed_out else "") + c_out[-2500:]})
@@ -750,6 +791,18 @@ def out_of_context(scenarios, results):
     gets extras from the app's own screens (a chat id, a message), and a library's activity (com.facebook.FacebookActivity)
     needs that library's setup. Their crash on an empty Intent is not what a user meets: report WARN, not FAIL, and say why
     (measured 2026-12-10: btchat ChatActivity NPE on a null chat id, MailPush ViewerActivity, Facebook app id)."""
+    nat = next((r for r in results if r.get("category") == "app_start" and r.get("status") == "FAIL"
+                and re.search(r"UnsatisfiedLinkError|no \S+ in java\.library\.path", r.get("stack") or "")), None)
+    if nat:
+        # iRobot 2026-12-11: CoreSetup.<clinit> loads libcore_jni.so in Application.onCreate -> UnsatisfiedLinkError, then
+        # "Could not initialize class" for every later scenario: 279 FAILs that were one missing .so, which cannot run on the JVM.
+        lib = re.search(r"no (\S+) in java\.library\.path", nat.get("stack") or "")
+        for r in results:
+            if r.get("status") == "FAIL" and r.get("category") == "app_start":
+                r["status"] = "SKIP"; r["category"] = "native"
+                r["stack"] = ("Application.onCreate loads native code (" + (f"lib{lib.group(1)}.so" if lib else "a .so library") + "), "
+                              "which cannot run on the host JVM, so nothing of the app can start here (native code is SKIP, not an app bug). "
+                              "Use the emulator: apkrun android run ... --explore 25.\n") + (r.get("stack") or "")
     rn = next((r for r in results if "com.facebook.soloader" in (r.get("stack") or "") and "BaseDexClassLoader" in (r.get("stack") or "")), None)
     if rn:
         # React Native: SoLoader needs Android's dex class loader and the app's native JS engine (Hermes/JSC);
@@ -975,7 +1028,7 @@ def main():
     ar = asp.add_parser("run"); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=20)
     ar.add_argument("--tap", action="append", help="after launch, in order (repeatable): 'x,y' or 'text:<visible text>'; screenshot after each")
     ar.add_argument("--explore", type=int, default=0, metavar="N", help="tap up to N clickable elements, screen by screen (Compose too), screenshot after each")
-    ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow)")
+    ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow; default 8, 4 is recommended: run turns animations off)")
     ar.add_argument("--a11y", action="store_true", help="enable the app's accessibility service(s) as Settings does and run a gesture battery, compared with a control run with the service off");
     ar.add_argument("--ime", action="store_true", help="keyboard apps: enable and select the app's keyboard, open a text field, tap its keys, check the text, restore the old keyboard")
     ar.add_argument("--explore-minutes", type=int, default=20, help="time limit for --explore"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
