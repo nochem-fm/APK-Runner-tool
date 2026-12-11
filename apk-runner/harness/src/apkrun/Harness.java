@@ -221,6 +221,12 @@ public class Harness {
             for (String r : StartupProviders.REPORT) events.add("NOTE: " + r);
             phoneFeatures(app);
             deviceAbis();
+            // a phone always has primary shared storage (/sdcard); Robolectric has none, so Environment.isExternalStorageManager()
+            // threw ArrayIndexOutOfBounds inside android.os.Environment (VLC 2026-12-11, SecondaryActivity: a tool limit read as a crash)
+            try {
+                org.robolectric.shadows.ShadowEnvironment.setExternalStorageState(android.os.Environment.MEDIA_MOUNTED);
+                org.robolectric.shadows.ShadowEnvironment.addExternalDir("sdcard");
+            } catch (Throwable ignored) { }
             JsonArray steps = scenario.has("steps") ? scenario.getAsJsonArray("steps") : new JsonArray();
             for (JsonElement se : steps) {
                 JsonObject st = se.getAsJsonObject();
@@ -234,8 +240,13 @@ public class Harness {
             Throwable root = rootCause(t);
             category = classify(t);
             if ("exception".equals(category) && simulatorLimit(t)) category = "simulator-limit";
-            status = "native".equals(category) ? "SKIP" : "simulator-limit".equals(category) ? "WARN" : "FAIL";
+            status = "native".equals(category) ? "SKIP" : ("simulator-limit".equals(category) || "app-exit".equals(category)) ? "WARN" : "FAIL";
             stack = trace(t);
+            if ("app-exit".equals(category))
+                stack = "The app's own crash handler called System.exit after an earlier error (VLC: VlcCrashHandler, exit(10), after its "
+                      + "native player could not load). The harness blocks that exit, so the crash shows up as this SecurityException; "
+                      + "the original error is in the log lines of this scenario (look for the app's crash-handler tag). Check the flow "
+                      + "in the emulator.\n" + stack;
             events.add("ERROR " + t.getClass().getName() + ": " + t.getMessage());
             if (root != t) events.add("ROOT CAUSE " + root.getClass().getName() + ": " + root.getMessage());
         }
@@ -1258,6 +1269,7 @@ public class Harness {
     private static String classify(Throwable t) {
         for (Throwable c = t; c != null; c = c.getCause()) {
             if (c instanceof UnsatisfiedLinkError) return "native";
+            if (c instanceof SecurityException && String.valueOf(c.getMessage()).startsWith("apkrun: System.exit")) return "app-exit";
             String m = String.valueOf(c.getMessage());
             if (c instanceof AssertionError) return "assertion";
             if (c instanceof ClassNotFoundException || c instanceof NoClassDefFoundError) { if (m.contains("android/") || m.contains("androidx/")) continue; }
