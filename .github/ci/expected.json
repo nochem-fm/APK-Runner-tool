@@ -140,7 +140,7 @@
    }
   },
   {
-   "name": "simapp: sim_demo scenarios (root, telephony, network, a fake service answer; one MUST FAIL)",
+   "name": "simapp: sim_demo scenarios (root, telephony, network, fake service answers from a stub and from Robolectric's simulation; one MUST FAIL)",
    "args": [
     "run",
     "samples/simapp.apk",
@@ -151,10 +151,13 @@
    "report": "simapp-sim_demo",
    "report_contains": [
     "FAKE ANSWERS (simulated, not a phone's): consumer_ir.hasIrEmitter",
-    "FAKE ANSWERS: 1 scenario(s)"
+    "FAKE ANSWERS (simulated, not a phone's): telephony.getSimState | location.getLastKnownLocation",
+    "SET BY THE SCENARIO (a sim_* step chose these answers; not fake): telephony.getNetworkOperatorName | telephony.getLine1Number",
+    "SET BY THE SCENARIO (a sim_* step chose these answers; not fake): connectivity.getActiveNetworkInfo x2",
+    "FAKE ANSWERS: 2 scenario(s)"
    ],
    "expect": {
-    "pass": 6,
+    "pass": 7,
     "fail": 1,
     "warn": 0
    }

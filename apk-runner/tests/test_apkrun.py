@@ -1,4 +1,4 @@
-import hashlib, os, tempfile, unittest
+import hashlib, os, re, tempfile, unittest
 from helpers import load_apkrun
 
 A = load_apkrun()
@@ -165,9 +165,6 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(c["functional_status"], "tested")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class JobsTest(unittest.TestCase):
     def setUp(self): self.old = os.environ.pop("APKRUN_JOBS", None)
@@ -205,3 +202,66 @@ class ResultClassTest(unittest.TestCase):
               "\tat android.app.appfunctions.AppFunctionService.<clinit>(Unknown Source)")
         self.assertEqual(A.newer_framework_class(st), "android.app.appfunctions.AppFunctionService")
         self.assertIsNone(A.newer_framework_class("x\n\tat android.app.Service.onCreate(Service.java:1)\n\tat com.a.B.c(Unknown Source)"))
+
+
+class FakeAnswersTest(unittest.TestCase):
+    META = {"apk": "x.apk", "package": "p", "native_libs": {}}
+
+    def test_fake_and_scenario_answers_are_separate_lines(self):
+        res = [{"name": "a", "status": "PASS", "fake_answers": ["telephony.getSimState", "consumer_ir.hasIrEmitter"]},
+               {"name": "b", "status": "PASS", "scenario_answers": ["telephony.getNetworkOperatorName x2"]},
+               {"name": "c", "status": "PASS"}]
+        txt = A.render(self.META, res, 34, None, 1.0, "smoke")[0]
+        self.assertIn("FAKE ANSWERS (simulated, not a phone's): telephony.getSimState | consumer_ir.hasIrEmitter", txt)
+        self.assertIn("SET BY THE SCENARIO (a sim_* step chose these answers; not fake): telephony.getNetworkOperatorName x2", txt)
+        # only scenario a got a fake answer: what the scenario set itself is not counted as fake
+        self.assertIn("FAKE ANSWERS: 1 scenario(s)", txt)
+        self.assertNotIn("getNetworkOperatorName", txt.split("FAKE ANSWERS: 1 scenario(s)")[1])
+        self.assertEqual(A.fake_answers([{"fake_answers": ["location.getLastKnownLocation x3"]}, {"fake_answers": ["location.getLastKnownLocation"]}]),
+                         ["location.getLastKnownLocation"])
+
+    def test_only_scenario_answers_gives_no_fake_summary(self):
+        txt = A.render(self.META, [{"name": "b", "status": "PASS", "scenario_answers": ["connectivity.getActiveNetworkInfo"]}], 34, None, 1.0, "run")[0]
+        self.assertNotIn("FAKE ANSWERS", txt)
+
+    def test_every_recording_shadow_is_registered(self):
+        src = os.path.join(A.ROOT, "harness", "src", "apkrun")
+        rec = open(os.path.join(src, "RecordingShadows.java")).read()
+        harness = open(os.path.join(src, "Harness.java")).read()
+        config = harness[harness.index("@Config(shadows"):harness.index("public class Harness")]
+        classes = re.findall(r"public static class (\w+) extends Shadow", rec)
+        self.assertGreaterEqual(len(classes), 8)
+        for c in classes:
+            self.assertIn(f"RecordingShadows.{c}.class", config, c)
+            self.assertIn(f"{c}.class", rec[rec.index("ALL = {"):rec.index("};", rec.index("ALL = {"))], c)
+        # every override returns (or runs) super's answer through rec(): the app gets what Robolectric gives
+        for m in re.finditer(r"@Implementation[^\n]*\n?\s*(?:@Override )?(?:protected|public) [^{]+\{([^\n]+)", rec):
+            self.assertRegex(m.group(1), r"rec(Void)?\(\"\w+\.\w+\"", m.group(0))
+
+
+class RuntimeJarsTest(unittest.TestCase):
+    def test_newest_framework_wins(self):
+        names = ["android-all-instrumented-9-robolectric-4913185-2-i7.jar", "android-all-instrumented-14-robolectric-10818077-i7.jar",
+                 "android-all-instrumented-12.1-robolectric-8229987-i7.jar", "android-all-instrumented-16-robolectric-13921718-i7.jar"]
+        self.assertEqual(max(names, key=A.android_all_version), names[3])
+        self.assertEqual(A.android_all_version(names[2]), (12, 1))
+        self.assertGreater(A.android_all_version(names[1]), A.android_all_version(names[0]))   # 14 after 9, not before
+
+    def test_api34_jar_is_used_whatever_else_is_downloaded(self):
+        names = ["android-all-instrumented-9-robolectric-4913185-2-i7.jar", "android-all-instrumented-14-robolectric-10818077-i7.jar",
+                 "android-all-instrumented-16-robolectric-13921718-i7.jar"]
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "android-all")); old = A.DEPS; A.DEPS = d
+            try:
+                for i, n in enumerate(names):
+                    open(os.path.join(d, "android-all", n), "w").close()
+                    got = os.path.basename(A.runtime_jars()[0])
+                    self.assertEqual(got, names[0] if i == 0 else names[1])
+                os.remove(os.path.join(d, "android-all", names[1]))
+                self.assertEqual(os.path.basename(A.runtime_jars()[0]), names[2])   # no API 34: the newest
+            finally:
+                A.DEPS = old
+
+
+if __name__ == "__main__":
+    unittest.main()
