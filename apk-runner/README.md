@@ -19,6 +19,7 @@ python3 apkrun selftest                                 # proves it passes a goo
 
 If this folder lives outside the repo, set `APKRUN_HOME` to where deps should go (default: `./.apkrun`).
 `setup` is also run automatically the first time a command needs it. Exit code is 1 when any scenario FAILs.
+Scenarios run in several JVMs at once (one per CPU, as many as free memory holds); `APKRUN_JOBS=N` sets the number, `1` = one JVM.
 
 ## What you get
 `apkrun-report/<apk>/report.txt` (read this first), `report.json` (full data, full stack traces), `jvm-output.txt`.
@@ -133,8 +134,10 @@ exit code but is counted separately: verify it on a device. Try another `--api` 
 ## What it CANNOT test (always stated in the report)
 the REAL root effect (commands are recorded, not run: whether `iptables` rules actually block traffic); real telephony/SMS
 radio; audio output, TTS voices, media playback; live animation/GPU/WebView/video frames (screenshots are static view-tree renders); arm64/armv7 native
-`.so` code (SKIP on `UnsatisfiedLinkError`); WebView content; accessibility services as the system runs them; device admin;
-Google Play Services; real network, Bluetooth, USB, Gemini/HTTP calls. A PASS means "the app code ran without crashing and the
+`.so` code (SKIP on `UnsatisfiedLinkError`; native-engine, ARM-only and packed apps are `device_first` and go to the emulator);
+WebView content; accessibility services as the system runs them; device admin; answers from Google Play Services (they are
+reported installed and available, but calls into them get nothing: a crash inside them is a WARN `play-services`); real network,
+Bluetooth, USB, Gemini/HTTP calls (simulated answers the app read are listed under `FAKE ANSWERS`). A PASS means "the app code ran without crashing and the
 assertions held in this simulation", not "works on every device".
 
 ## Gotchas learned on real apps
@@ -310,6 +313,7 @@ resource patch, the sha256 check on downloads (a `file://` release stands in for
 Slow, optional. Robolectric stays the fast default. Needs ~6.5 GB free disk, ~4 GB RAM; works without KVM (software CPU, TCG).
 ```
 python3 apkrun android setup            # downloads android-v1 release (emulator, platform-tools, API 30 x86_64 image), verifies sha256, makes AVD
+                                        # --api 34 (or APKRUN_EMU_API=34): Android 14 instead, via the SDK's sdkmanager; needs KVM
 python3 apkrun android boot --wait 240  # starts emulator DETACHED; repeat this call until it prints BOOTED
                                         # (--fresh wipes /data, --full keeps all Google apps, --no-gms also disables Play services)
 python3 apkrun android status
