@@ -97,7 +97,7 @@ exit code but is counted separately: verify it on a device. Try another `--api` 
   really makes is recorded (`consumer_ir.hasIrEmitter`), and so is a bind of Play services client code to the simulated
   Play services (it never answers). Per scenario in `report.txt` and `fake_answers` in `report.json`; one summary line. A
   PASS of such a scenario rests on the simulation.
-  Since 1.1.17 the list also covers services Robolectric simulates itself (`harness/src/apkrun/RecordingShadows.java`,
+  Since 1.1.19 the list also covers services Robolectric simulates itself (`harness/src/apkrun/RecordingShadows.java`,
   41 methods: the ones that say what the device has, where it is and whether it is connected): `telephony.*` (operator,
   SIM state/operator/country, line number, network type, call state, roaming), `connectivity.*` (active network and its
   info/capabilities, all networks, metered, network callbacks), `wifi.*` (enabled, state, connection info, scan results),
@@ -316,6 +316,18 @@ a different signing key is reported and the old copy uninstalled), HOME, monkey 
 process-alive check, **did the app close its own activity** (`wm_finish_activity ... app-request` -> WARN), logcat crash/ANR scan
 (main, system, crash, events buffers), tap steps, screenshot, `su 0 id` check. Pass `--package` (from `apkrun inspect`): it makes
 repeated runs fast. Use a tool-call timeout of 600 s: a first install + launch took 5-7 min. Report format as above (`report.txt`, `report.json`, `logcat.txt`, `screen.png`).
+
+### Video (`--video`, `--animations`)
+`apkrun android run app.apk --video` records the device screen with Android's `screenrecord` from the launch to the end
+of the run (720 px wide, one part per 170 s, joined with ffmpeg) -> `video.mp4`, checked for length and for an all-black
+picture; a recording longer than 135 s also gets `video-fast.mp4`, the same recording sped up evenly to about 90 s
+(nothing cut). If that fails, `walkthrough.mp4` instead: a slideshow of the run's screenshots. `apkrun smoke/run ... --video`
+(Robolectric, implies `--screens`) always makes the slideshow: Robolectric renders single frames, there is nothing to
+record. Each slideshow frame is a real screenshot with a caption (what was tapped, what happened) and the line
+"NOT a screen recording". `report.json` has `video` (`kind`: `recording` | `slideshow`). Needs ffmpeg for MP4 (else an
+animated GIF with Pillow; else none, with the reason in the report). `--animations` keeps the emulator's animation scales at 1
+(default: 0, faster taps) so the recording shows real transitions. `python3 py/video.py slideshow REPORT_DIR` makes the
+slideshow again from an existing report folder of either backend.
 
 ### Scenarios on the emulator (`--scenarios file.json`)
 `apkrun android run app.apk --scenarios file.json` runs the scenario format above on the real device, after the launch

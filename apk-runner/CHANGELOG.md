@@ -4,7 +4,7 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
-## 1.1.17 (2026-12-12)
+## 1.1.19 (2026-12-12)
 
 - **Fake answers from Robolectric's own simulation**: since 1.1.15 the report listed calls to the 13 empty service stubs
   apkrun adds itself, but not to services whose answers come from Robolectric's shadows. An app that read the SIM state,
@@ -27,10 +27,57 @@ changes meaning or is removed; new fields keep the number.
   name, and `android-all-instrumented-9-...` (API 28) sorts after `-14-` and `-16-`. JarFix then looked up classes in
   Android 9, did not know `PackageManager$PackageInfoFlags` (API 33), and androidx `ProfileInstallReceiver` failed with
   "must be Methodref constant" in 6 of the 10 pinned apps on API 34 (found while checking the shadows on 28/34/36; CI,
-  which has only API 34, never saw it). API 34's jar is used when present, else the newest; `PREP_VERSION` 24 rebuilds
+  which has only API 34, never saw it). API 34's jar is used when present, else the newest; `PREP_VERSION` 29 rebuilds
   cached work dirs.
 - simapp: `Probe.device()` reads the SIM state and the last GPS location with no sim_* step; `sim_demo.json` expects both
   as fake answers and the telephony/network scenarios as `SET BY THE SCENARIO` (7 pass + 1 MUST FAIL).
+## 1.1.18 (2026-12-12)
+
+Videos of a run (`--video`), for the person who asked for the test. Every frame comes from the app under test;
+nothing is drawn from the source code.
+
+- **Emulator: a real screen recording.** `apkrun android run ... --video` runs Android's own `screenrecord` on the
+  device from the launch to the end of the run (one file per 170 s, its limit is 180 s; 720 px wide), stops it with
+  SIGINT so the MP4 is finished properly, joins the parts with ffmpeg (no re-encoding) and checks the result: a
+  recording shorter than 1 s or more than 95% black is refused. Result `screen recording` PASS -> `video.mp4`.
+  Measured without KVM (good.apk, 3 taps): 712 s in 5 parts, 0.7 MB, the app's screens and the tapped field visible.
+  A recording longer than 135 s also gets `video-fast.mp4`: the same recording sped up evenly to about 90 s
+  (`APKRUN_VIDEO_FAST_TARGET`), nothing cut, the factor in the report.
+- **Robolectric: a slideshow, said to be one.** `apkrun smoke ... --video` (implies `--screens`) makes
+  `walkthrough.mp4` from the run's real screenshots, 2.5 s each (`APKRUN_SLIDE_SECONDS`), captioned with what explore
+  tapped and what happened (`tap Button "OK" -> opened SettingsActivity`). Every frame says "NOT a screen recording".
+  Hebrew captions are drawn in the right order (a small bidi step, Pillow's basic layout on every machine).
+  The emulator falls back to the same slideshow when its recording fails.
+- **`--animations`** (emulator) keeps the animations on (scale 1, as on a phone) instead of turning them off, so the
+  recording shows real transitions; taps are slower. The setting persists on the device, so it is now set either way.
+  START_HERE tells Claude to ask the user before the run, and only where the choice is real (the session's emulator,
+  or a GitHub workflow it dispatches), never for Robolectric.
+- `report.txt`, `report.json` (`video`: `kind` recording/slideshow, `path`, `ok`, `detail`) and `report.html` (a
+  player at the top) say which kind of video it is. Without ffmpeg the slideshow is an animated GIF (Pillow); without
+  both, no video, and the report says why.
+- GitHub workflow: inputs `video` (default true) and `animations` (default false); ffmpeg and Pillow are installed on
+  the runner; the videos are in the artifacts. CI checks both kinds.
+
+## 1.1.17 (2026-12-12)
+
+What the F-Droid corpus still found after 1.1.14, in the six apps it was re-run on: now 91 pass, 3 fail (was 68 and
+26), and every app starts (Neo Store 0 of 16 is now 16 of 16, wa_logger mobile 0 of 7 is 7 of 7). `samples/r8.apk`
+reproduces each case.
+
+- **Graft only what the app uses, never final.** The harness's guava/gson copy now gets exactly the members the app's
+  code uses and it lacks (`first-g3-*.jar` in the work dir). Copying every extra member broke the test runner itself
+  (Keep it up: R8 had made a method final that the harness's own subclass overrides). A static field added this way
+  is set by the app's own static initialiser, run after the harness's in try/catch.
+- **Opened as R8 opened it.** When the app's copy of a library class or method is public and the harness's is not
+  (wa_logger's okhttp `ConnectionPool` implemented guava's private `Splitter.Strategy`: `IllegalAccessError`), the
+  harness's copy is opened too.
+- **LSPosed HiddenApiBypass** writes into ART's own objects. Its static initialiser does nothing here, the exemption
+  methods answer true, and `invoke`, `newInstance`, `getDeclaredMethods` and the rest do the same job with plain
+  reflection (`apkrun.HiddenApiJvm`), also when R8 dropped or narrowed their parameters (Neo Store: R8 inlined
+  `setHiddenApiExemptions` into the app and left `invoke` without its class argument).
+- **Emulator: a screen marked secure** (`FLAG_SECURE`) cannot be captured, on a phone either. The screenshot step
+  says so instead of "screencap failed", and a scenario's screenshot step does not fail on it.
+- **Corpus summary:** stacks skip the JUnit preamble, and an app that does not start shows its prepare notes.
 
 ## 1.1.16 (2026-12-12)
 

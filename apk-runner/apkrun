@@ -181,7 +181,7 @@ def graft_first(first, wd):
     copy of the same classes (JarFix --graft). Built once per app and kept in the work dir; on any error the plain jar."""
     app_jar = os.path.join(wd, "app.jar"); out = []
     for j in first:
-        g = os.path.join(wd, "first-" + os.path.basename(j))
+        g = os.path.join(wd, "first-g3-" + os.path.basename(j))   # g3: only what the app uses, never final; opened as R8 opened it
         if not (os.path.exists(g) and os.path.getmtime(g) >= os.path.getmtime(app_jar)):
             cp = ":".join([os.path.join(HOME, "harness-classes")] + asm_tools() + cp_libs())
             try: rc, o = sh(["java", "-Xmx1g", "-cp", cp, "apkrun.JarFix", "--graft", g + ".tmp", j, app_jar], timeout=300)
@@ -395,6 +395,11 @@ def prepare(apk, args):
                     notes.append(f"{fix['version_bumped']} class(es) raised to class version 52: they have static/private interface methods or call interface methods statically, which older versions forbid")
                 if fix.get("interface_call_fixed"):
                     notes.append(f"{fix['interface_call_fixed']} class(es): static/direct calls to interface methods marked as interface calls (dex has no such flag; the JVM requires it)")
+                if fix.get("hidden_api_bypass"):
+                    notes.append("the app uses LSPosed HiddenApiBypass, which writes into ART's own objects (impossible on the JVM); "
+                                 "here it does nothing and reports success, as the JVM has no hidden-API limits to lift; "
+                                 f"its reflection helpers use plain reflection (methods: {', '.join(fix.get('hidden_api_methods') or [])})"
+                                 + (f"; left as they are: {', '.join(fix['hidden_api_left'])}" if fix.get("hidden_api_left") else ""))
                 if fix.get("constructors_added"):
                     notes.append(f"{fix['constructors_added']} class(es) had constructors R8 removed while calls to them stayed (Android resolves "
                                  f"them to the superclass, the JVM does not); added back: {fix['constructor_examples'][:3]}")
@@ -450,7 +455,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 24   # bump when prepare() output changes, so cached work dirs are rebuilt (24: JarFix reads API 34's framework jar, not the last by name; 23: packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 29   # bump when prepare() output changes, so cached work dirs are rebuilt (29: JarFix reads API 34's framework jar, not the last by name; 28: both lines merged, packer detection from main, version 1.1.17; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -1364,6 +1369,8 @@ def finish(args, meta, results, dur, mode, api, locale, jvm_out):
         text += "\nSCREENSHOTS (real rendering, " + os.path.join(out, "screens") + "): " + ", ".join(sorted(os.listdir(src_s)))
         open(os.path.join(out, "report.txt"), "w").write(text + "\n")
     sys.path.insert(0, os.path.join(ROOT, "py")); import report_html
+    if getattr(args, "video", False):
+        text = make_video(out, text)
     report_html.write(out)
     print(text)
     print(f"\nreports: {out}/report.txt , report.json , report.html (one page with the screenshots) , jvm-output.txt")
@@ -1371,6 +1378,19 @@ def finish(args, meta, results, dur, mode, api, locale, jvm_out):
     print(f"RESULT: {P} pass, {F} fail, {W} warn, {S - NR} skip" + (f", {NR} NOT RUN (time limit; same command + --resume)" if NR else "")
           + f" of {len(results)} -> {out}/report.txt")
     return 1 if F else 0
+
+def make_video(out, text):
+    """--video: walkthrough.mp4 from the screenshots this run really took (py/video.py). Robolectric renders single frames
+    of the view tree, so there is nothing to record: the video is a slideshow, and the report and every frame say so."""
+    import video
+    v = video.slideshow(video.robolectric_frames(out), os.path.join(out, "walkthrough.mp4"))
+    info = {"kind": "slideshow", "path": os.path.basename(v["path"]) if v["path"] else None, "ok": v["ok"], "frames": v["frames"], "detail": v["detail"]}
+    p = os.path.join(out, "report.json"); rep = json.load(open(p, encoding="utf-8")); rep["video"] = info
+    json.dump(rep, open(p, "w"), ensure_ascii=False, indent=1)
+    text += ("\nVIDEO (slideshow of this run's screenshots, NOT a screen recording; Robolectric draws single frames, no animation): "
+             + (os.path.join(out, info["path"]) + f"   {v['detail']}" if v["ok"] else f"none: {v['detail']}"))
+    open(os.path.join(out, "report.txt"), "w").write(text + "\n")
+    return text
 
 # ------------------------------------------------------------------ commands
 def cmd_inspect(a):
@@ -1535,6 +1555,8 @@ def main():
         if scen: p.add_argument("scenarios")
         p.add_argument("--api", type=int, default=34); p.add_argument("--locale", default=None, help="e.g. he (Hebrew, RTL)")
         p.add_argument("--screens", action="store_true", help="real rendering: save PNG screenshots (slower)"); p.add_argument("--timeout", type=int, default=None, help="whole-run limit in s (default: from the number of scenarios, at least 900)"); p.add_argument("--resume", action="store_true", help="keep the results of an earlier run of the same command and run only the missing scenarios"); p.add_argument("--xmx", default="2g"); p.add_argument("--out", default=None)
+        p.add_argument("--video", action="store_true", help="also make walkthrough.mp4: the run's real screenshots one after another, each captioned with "
+                       "what was tapped and what happened (a slideshow, NOT a screen recording; implies --screens; the emulator's --video records the real screen)")
         p.add_argument("--no-retry", action="store_true", help="do not run failed scenarios a 2nd time (a FAIL that passes on retry is WARN [flaky])")
         p.add_argument("--no-gms-fake", action="store_true", help="simulate a phone WITHOUT Google Play services (default: Play services present, its availability check answers SUCCESS)")
     s = sp.add_parser("setup"); s.add_argument("--api", type=int, nargs="*", default=[34])
@@ -1560,6 +1582,10 @@ def main():
     ar.add_argument("--a11y", action="store_true", help="enable the app's accessibility service(s) as Settings does and run a gesture battery, compared with a control run with the service off");
     ar.add_argument("--ime", action="store_true", help="keyboard apps: enable and select the app's keyboard, open a text field, tap its keys, check the text, restore the old keyboard")
     ar.add_argument("--scenarios", default=None, metavar="FILE.json", help="run a scenario file (same format as `apkrun run`) on the real device after launch: clicks, text, asserts, simulated call/SMS/network/location/battery")
+    ar.add_argument("--video", action="store_true", help="record the device screen with Android's screenrecord for the whole run -> video.mp4 "
+                    "(if the recording fails: walkthrough.mp4, a captioned slideshow of the screenshots, NOT a recording)")
+    ar.add_argument("--animations", action="store_true", help="keep animations ON (scale 1, as on a phone) instead of turning them off: "
+                    "real transitions in the --video recording, but every tap is slower (ask the user first)")
     ar.add_argument("--explore-minutes", type=int, default=20, help="time limit for --explore"); ar.add_argument("--uninstall", action="store_true"); ar.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "env":
@@ -1571,6 +1597,8 @@ def main():
         return {"setup": E.setup, "boot": E.boot, "status": E.status, "run": E.run, "stop": E.stop}[a.acmd](a)
     if a.cmd == "setup": setup(a.api); return 0
     if getattr(a, "no_gms_fake", False): os.environ["APKRUN_NO_GMS_FAKE"] = "1"   # read by the harness and the patched check
+    if getattr(a, "video", False) and not a.screens:
+        a.screens = True; log("--video: screenshots on (--screens), the video is made from them")
     if a.cmd in ("inspect", "smoke", "run"): open_bundle(a)
     return {"inspect": cmd_inspect, "smoke": cmd_smoke, "run": cmd_run, "selftest": cmd_selftest}[a.cmd](a)
 

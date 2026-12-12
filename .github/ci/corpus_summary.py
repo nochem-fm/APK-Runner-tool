@@ -28,7 +28,12 @@ def suspect(r, pkg):
 
 def short_stack(stack, top=12):
     """the first lines and every 'Caused by' with the line under it: enough to see the cause in a job log"""
-    ls = stack.strip().splitlines(); keep = ls[:top]
+    ls = [l for l in stack.strip().splitlines() if "WARNING" not in l]
+    # skip the JUnit preamble ("JUnit version", ".E.E", "Time:", "There were N failures", "1) run[...]"):
+    # the exception and its first frames are what tell the cause
+    s = next((i for i, l in enumerate(ls) if l.startswith("1) ")), None)
+    if s is not None: ls = ls[:1] + ls[s + 1:]
+    keep = ls[:top]
     for i, l in enumerate(ls[top:], top):
         if l.lstrip().startswith("Caused by"): keep += ["  ..."] + ls[i:i + 4]
     return "\n".join(keep)
@@ -73,7 +78,10 @@ def main():
         for r in res:
             # the tool-suspect ones, and an app that does not start at all (its cause decides every other result)
             if r.get("stack") and (suspect(r, pkg) or (r["status"] == "FAIL" and r["name"].startswith("app_start"))):
-                stacks.append((app, r["name"], short_stack(r["stack"])))
+                st_ = short_stack(r["stack"])
+                if r["name"].startswith("app_start"):   # what prepare changed in the app: often the lead
+                    st_ += "".join("\nnote: " + n[:900 if "HiddenApiBypass" in n else 300] for n in ((rep.get("meta") or {}).get("notes") or [])[:8])
+                stacks.append((app, r["name"], st_))
         L.append(f"| {app} | {c[0]} | {c[1]} | {c[2]} | {c[3]} | {len(mine)} |")
         for n, why, first in mine: sus.append(f"- **{app}** {n}: {why}" + (f" ({first[0][:140]})" if first else ""))
     head = [f"## apkrun corpus: {apps} apps, {totals[0]} pass, {totals[1]} fail, {totals[2]} warn, {totals[3]} skip", "",

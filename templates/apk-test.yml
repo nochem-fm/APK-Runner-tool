@@ -2,7 +2,7 @@
 # It tests an Android app with apkrun (nochem-fm/APK-Runner-tool) on GitHub's runners:
 #   - push an app to apk-test/app.apk (any branch) and the test starts by itself, or
 #   - start it by hand or from a Claude session (Actions > APK test > Run workflow, or the API, see the README).
-# Results: the run's summary page and job log show the report; report.json, screenshots and logcat are artifacts.
+# Results: the run's summary page and job log show the report; report.json, screenshots, logcat and the videos are artifacts.
 name: APK test
 
 on:
@@ -25,6 +25,14 @@ on:
       emulator-api:
         description: Emulator Android version, 30 (Android 11) or 34 (Android 14)
         default: "30"
+      video:
+        description: "Make a video (emulator: real screen recording; Robolectric: slideshow of the screenshots)"
+        type: boolean
+        default: true
+      animations:
+        description: Emulator, keep animations on (real transitions in the video, slower taps)
+        type: boolean
+        default: false
 
 jobs:
   test:
@@ -35,3 +43,6 @@ jobs:
       scenarios: ${{ inputs.scenarios || '' }}
       locale: ${{ inputs.locale || '' }}
       emulator-api: ${{ fromJSON(inputs.emulator-api || '30') }}
+      # on a push (no inputs) the defaults apply: video on, animations off
+      video: ${{ inputs.video == null || inputs.video }}
+      animations: ${{ inputs.animations == true }}
