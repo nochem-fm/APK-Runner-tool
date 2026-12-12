@@ -3,6 +3,7 @@
     <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
     <activity android:name=".CrashActivity" android:exported="true"/>
     <activity android:name=".NativeActivity" android:exported="true"/>
+    <activity android:name=".ImportActivity" android:exported="true"/>
     <receiver android:name=".BadReceiver" android:exported="true"><intent-filter><action android:name="com.example.broken.BOOM"/></intent-filter></receiver>
   </application>
 </manifest>

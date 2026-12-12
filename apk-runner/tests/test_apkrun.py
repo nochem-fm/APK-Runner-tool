@@ -88,3 +88,26 @@ class RunTimeoutTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JobsTest(unittest.TestCase):
+    def setUp(self): self.old = os.environ.pop("APKRUN_JOBS", None)
+    def tearDown(self):
+        os.environ.pop("APKRUN_JOBS", None)
+        if self.old is not None: os.environ["APKRUN_JOBS"] = self.old
+
+    def test_few_scenarios_one_jvm(self):
+        self.assertEqual(A.jvm_jobs(5, "2g"), 1)
+
+    def test_never_more_than_cpus_or_8(self):
+        n = A.jvm_jobs(10 ** 6, "1m")
+        self.assertGreaterEqual(n, 1)
+        self.assertLessEqual(n, min(8, os.cpu_count() or 1))
+
+    def test_env_overrides(self):
+        os.environ["APKRUN_JOBS"] = "3"
+        self.assertEqual(A.jvm_jobs(1, "2g"), 3)
+
+    def test_parallel_shortens_the_limit(self):
+        many = [{"name": f"s{i}", "steps": []} for i in range(2000)]
+        self.assertLess(A.run_timeout(many, None, 4), A.run_timeout(many, None, 1))
