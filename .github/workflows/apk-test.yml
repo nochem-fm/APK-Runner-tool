@@ -84,6 +84,7 @@ jobs:
     timeout-minutes: 40
     outputs:
       summary: ${{ steps.result.outputs.summary }}
+      device_first: ${{ steps.engine.outputs.device_first }}
       verify: ${{ steps.result.outputs.verify }}
     env:
       APKRUN_HOME: /home/runner/apkrun-home
@@ -118,6 +119,18 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Native engine check (Flutter, Unity, React Native, ARM-only... go straight to the emulator)
+        id: engine
+        run: |
+          test -f "$APP" || exit 0
+          python3 tool/apk-runner/py/engine.py "$APP" --github
+          if [ "${{ inputs.backend }}" = "auto" ] && grep -q '^device_first=true' "$GITHUB_OUTPUT"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            reason=$(python3 tool/apk-runner/py/engine.py "$APP" | python3 -c "import json,sys; print(json.load(sys.stdin)['reason'])")
+            echo "::notice::Robolectric skipped: $reason. The emulator job tests it."
+            printf '## Robolectric skipped\n\n%s. The emulator job tests this app.\n' "$reason" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Cache apkrun dependencies
         uses: actions/cache@v4
         with:
@@ -127,6 +140,7 @@ jobs:
 
       - name: Run apkrun (Robolectric)
         id: run
+        if: steps.engine.outputs.skip != 'true'
         working-directory: tool/apk-runner
         run: |
           test -f "$APP" || { echo "::error::app file not found: $APP"; exit 1; }
@@ -161,7 +175,7 @@ jobs:
           PY
 
       - name: Screenshots in the log (read back with py/log_screens.py fetch)
-        if: always() && inputs.screens-in-log > 0
+        if: always() && inputs.screens-in-log > 0 && steps.engine.outputs.skip != 'true'
         run: python3 tool/apk-runner/py/log_screens.py emit "$OUT" --max-kb ${{ inputs.screens-in-log }} --tag robolectric
 
       - name: Upload report and screenshots
@@ -174,6 +188,7 @@ jobs:
           retention-days: 14
 
       - name: Result
+        if: steps.engine.outputs.skip != 'true'
         run: |
           rc="${{ steps.run.outputs.rc }}"
           if [ "$rc" != "0" ]; then echo "::error::Robolectric reported a failure (exit $rc); see the report above"; exit 1; fi
@@ -183,7 +198,8 @@ jobs:
     needs: robolectric
     if: >-
       always() && (inputs.backend == 'emulator' || inputs.backend == 'both' ||
-      (inputs.backend == 'auto' && (needs.robolectric.outputs.verify == 'true' || needs.robolectric.result == 'failure')))
+      (inputs.backend == 'auto' && (needs.robolectric.outputs.verify == 'true' || needs.robolectric.outputs.device_first == 'true' ||
+      needs.robolectric.result == 'failure')))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:

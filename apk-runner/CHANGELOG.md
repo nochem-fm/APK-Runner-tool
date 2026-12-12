@@ -4,6 +4,15 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.10 (2026-12-11)
+
+- **Native-engine apps go straight to the emulator**: `py/engine.py` looks at the library names inside the package
+  (no Java needed) and recognizes Flutter, Unity, Unreal, Godot, Cocos, React Native, .NET (Xamarin/MAUI) and Qt apps,
+  and apps with three or more native libraries for ARM only. Robolectric cannot run their native code, so in
+  `backend: auto` the reusable workflow skips Robolectric for them and runs the emulator (which runs ARM code through
+  Android's ARM translation). `apkrun smoke/run` reports say the same in a NOTE, and `inspect --json` has
+  `device_first`. CI checks it with a Flutter-like sample (good.apk plus a libflutter.so).
+
 ## 1.1.9 (2026-12-11)
 
 - **Android 14 emulator**: `apkrun android setup|boot|run --api 34` (or `APKRUN_EMU_API=34`) runs the app on Android 14
