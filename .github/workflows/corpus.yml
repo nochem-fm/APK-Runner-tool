@@ -15,6 +15,10 @@ on:
         description: Sample seed (empty = today's date)
         type: string
         default: ""
+      apps:
+        description: Only these packages, comma-separated (empty = random sample)
+        type: string
+        default: ""
       explore:
         description: Also explore every screen (slower)
         type: boolean
@@ -40,9 +44,10 @@ jobs:
         env:
           COUNT: ${{ github.event_name == 'pull_request' && '6' || inputs.count || '40' }}
           SEED: ${{ inputs.seed }}
+          APPS: ${{ inputs.apps }}
         run: |
           curl -sSfL --retry 3 -o /tmp/index-v2.json https://f-droid.org/repo/index-v2.json
-          python3 .github/ci/corpus_pick.py /tmp/index-v2.json "$COUNT" "${SEED:-$(date -u +%F)}" apps.json --chunks 4
+          python3 .github/ci/corpus_pick.py /tmp/index-v2.json "$COUNT" "${SEED:-$(date -u +%F)}" apps.json --chunks 4 --apps "$APPS"
           python3 -c "import json; print('chunks=' + json.dumps(sorted({a['chunk'] for a in json.load(open('apps.json'))})))" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with: { name: corpus-apps, path: apps.json, retention-days: 7 }

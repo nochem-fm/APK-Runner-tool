@@ -25,9 +25,16 @@ def suspect(r, pkg):
         return "no app frame in the stack"
     return None
 
+def short_stack(stack, top=12):
+    """the first lines and every 'Caused by' with the line under it: enough to see the cause in a job log"""
+    ls = stack.strip().splitlines(); keep = ls[:top]
+    for i, l in enumerate(ls[top:], top):
+        if l.lstrip().startswith("Caused by"): keep += ["  ..."] + ls[i:i + 4]
+    return "\n".join(keep)
+
 def main():
     d = sys.argv[1]; L = ["| app | pass | fail | warn | skip | tool-suspect |", "|---|---|---|---|---|---|"]
-    sus = []; totals = [0, 0, 0, 0]; apps = 0
+    sus = []; stacks = []; totals = [0, 0, 0, 0]; apps = 0
     for app in sorted(os.listdir(d)):
         rj = os.path.join(d, app, "report.json")
         if not os.path.exists(rj):
@@ -38,11 +45,18 @@ def main():
         totals = [t + x for t, x in zip(totals, c)]; apps += 1
         mine = [(r["name"], suspect(r, pkg), (r.get("stack") or "").strip().splitlines()[:1]) for r in res]
         mine = [m for m in mine if m[1]]
+        for r in res:
+            if suspect(r, pkg) and r.get("stack"): stacks.append((app, r["name"], short_stack(r["stack"])))
         L.append(f"| {app} | {c[0]} | {c[1]} | {c[2]} | {c[3]} | {len(mine)} |")
         for n, why, first in mine: sus.append(f"- **{app}** {n}: {why}" + (f" ({first[0][:140]})" if first else ""))
     head = [f"## apkrun corpus: {apps} apps, {totals[0]} pass, {totals[1]} fail, {totals[2]} warn, {totals[3]} skip", "",
             f"{len(sus)} result(s) point at the tool rather than the app (categories {', '.join(sorted(TOOL_CATS))}, or a FAIL with no app frame).", ""]
-    text = "\n".join(head + L + ["", "### Tool-suspect results", ""] + (sus[:300] or ["none"])) + "\n"
+    st = ["", "### Stacks of the tool-suspect results", ""]
+    seen = set()
+    for app, n, s in stacks:
+        if (app, s) in seen: continue
+        seen.add((app, s)); st += [f"<details><summary>{app} {n}</summary>", "", "```", s, "```", "</details>", ""]
+    text = "\n".join(head + L + ["", "### Tool-suspect results", ""] + (sus[:300] or ["none"]) + (st if stacks else [])) + "\n"
     print(text)
     if len(sys.argv) > 2: open(sys.argv[2], "w").write(text)
 
