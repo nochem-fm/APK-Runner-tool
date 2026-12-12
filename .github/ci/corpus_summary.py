@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Sum up a corpus run: one line per app and the results that point at the TOOL rather than the app.
 
-usage: corpus_summary.py REPORTS_DIR [OUT_MD]
+usage: corpus_summary.py REPORTS_DIR [OUT_MD] [--emu EMU_DIR]
 
 REPORTS_DIR holds one folder per app with report.json (from apkrun smoke) or download.txt (why it was not run).
+EMU_DIR (the emulator stage) holds one folder per app with verdict.json and, when Robolectric had failed screens, recheck.md.
 """
 import glob, json, os, re, sys
 
@@ -32,7 +33,31 @@ def short_stack(stack, top=12):
         if l.lstrip().startswith("Caused by"): keep += ["  ..."] + ls[i:i + 4]
     return "\n".join(keep)
 
+def emulator_section(e):
+    """one line per app the emulator stage ran: did the EMULATOR run it, did the app run, and the Robolectric screens it settled"""
+    vs = []
+    for app in sorted(os.listdir(e)) if os.path.isdir(e) else []:
+        p = os.path.join(e, app, "verdict.json")
+        if os.path.exists(p): vs.append(json.load(open(p, encoding="utf-8")))
+    if not vs: return []
+    bad = [v for v in vs if v.get("emulator_ok") is False]
+    ran = [v for v in vs if v.get("emulator_ok") is not None]
+    L = ["", f"### Emulator: {len(ran)} app(s) run, {len(bad)} where the emulator itself failed", "",
+         "| app | why it was picked | emulator | app on the device | time |", "|---|---|---|---|---|"]
+    for v in vs:
+        em = {True: "ok", False: "**problem**", None: "-"}[v.get("emulator_ok")]
+        L.append(f"| {v['package']} | {v.get('why', '')[:60]} | {em} | {v.get('text', '')[:150]} | {v.get('seconds', '-')} s |")
+    for v in vs:
+        rp = os.path.join(e, v["package"], "recheck.md")
+        if os.path.exists(rp):
+            first = open(rp, encoding="utf-8").read().splitlines()[0].lstrip("# ")
+            L.append(f"- **{v['package']}** {first}")
+    return L
+
 def main():
+    args = sys.argv[1:]; emu = None
+    if "--emu" in args: i = args.index("--emu"); emu = args[i + 1]; del args[i:i + 2]
+    sys.argv = sys.argv[:1] + args
     d = sys.argv[1]; L = ["| app | pass | fail | warn | skip | tool-suspect |", "|---|---|---|---|---|---|"]
     sus = []; stacks = []; totals = [0, 0, 0, 0]; apps = 0
     for app in sorted(os.listdir(d)):
@@ -56,7 +81,7 @@ def main():
     for app, n, s in stacks:
         if (app, s) in seen: continue
         seen.add((app, s)); st += [f"<details><summary>{app} {n}</summary>", "", "```", s, "```", "</details>", ""]
-    text = "\n".join(head + L + ["", "### Tool-suspect results", ""] + (sus[:300] or ["none"]) + (st if stacks else [])) + "\n"
+    text = "\n".join(head + L + ["", "### Tool-suspect results", ""] + (sus[:300] or ["none"]) + (emulator_section(emu) if emu else []) + (st if stacks else [])) + "\n"
     print(text)
     if len(sys.argv) > 2: open(sys.argv[2], "w").write(text)
 

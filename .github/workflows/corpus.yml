@@ -23,6 +23,10 @@ on:
         description: Also explore every screen (slower)
         type: boolean
         default: false
+      emulator:
+        description: Apps to check on the real emulator too (failed, emulator-first, plus 2 that passed as a control; 0 = none)
+        type: number
+        default: 10
   pull_request:
     paths:
       - .github/workflows/corpus.yml
@@ -114,14 +118,109 @@ jobs:
             /tmp/reports/*/download.txt
           retention-days: 14
 
+  # Robolectric is the fast path; the emulator is the fallback for what it cannot run. This stage checks that the
+  # emulator really runs those apps: the ones Robolectric failed or sends to the emulator first, plus a few that
+  # passed in Robolectric as a control (if the emulator cannot run an app Robolectric runs, the emulator is at fault).
+  # One emulator boot for all of them; each app is installed, started, its failed screens opened, then uninstalled.
+  emulator:
+    name: Emulator (KVM), failed + control apps
+    needs: [pick, run]
+    if: always() && needs.pick.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.emulator != 0)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/download-artifact@v4
+        with: { name: corpus-apps, path: /tmp/corpus }
+      - uses: actions/download-artifact@v4
+        with: { pattern: corpus-reports-*, path: /tmp/reports, merge-multiple: true }
+      - name: Pick apps for the emulator
+        env:
+          MAX: ${{ github.event_name == 'pull_request' && '3' || inputs.emulator || '10' }}
+        run: python3 .github/ci/corpus_emu.py select /tmp/reports /tmp/corpus/apps.json /tmp/emu-apps.json --max "$MAX" --seed "$(date -u +%F)"
+      - name: Emulator system libraries
+        run: |
+          LIBS=$(python3 -c "import sys; sys.path.insert(0, 'apk-runner/py'); import android_emu as E; print(E.APT_LIBS)")
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $LIBS e2fsprogs
+      - name: apkrun android setup and boot
+        working-directory: apk-runner
+        run: |
+          python3 apkrun android setup
+          start=$(date +%s)
+          for i in 1 2 3; do
+            set +e; python3 apkrun android boot --wait 240; rc=$?; set -e
+            if [ $rc -eq 0 ]; then echo "boot took $(( $(date +%s) - start )) s"; exit 0; fi
+            if [ $rc -ne 3 ]; then echo "boot failed (exit $rc)"; exit $rc; fi
+          done
+          echo "not booted after 3 tries"; exit 1
+      - name: Run each app on the emulator
+        working-directory: apk-runner
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, sys, time, urllib.request
+          sys.path.insert(0, "../.github/ci"); sys.path.insert(0, "py")
+          import corpus_emu, recheck
+          apps = json.load(open("/tmp/emu-apps.json")); t0 = time.time(); budget = 45 * 60
+          for a in apps:
+              pkg = a["package"]; d = f"/tmp/emu/{pkg}"; os.makedirs(d, exist_ok=True)
+              v = {"package": pkg, "why": a["why"]}
+              if time.time() - t0 > budget:
+                  v.update(emulator_ok=None, app_ok=None, text="not run: the stage's time budget was used up")
+                  json.dump(v, open(f"{d}/verdict.json", "w")); continue
+              print("::group::" + pkg + "  (" + a["why"] + ")", flush=True)
+              apk = f"/tmp/emu/{pkg}.apk"; t1 = time.time()
+              try:
+                  data = urllib.request.urlopen(a["url"], timeout=120).read()
+                  assert hashlib.sha256(data).hexdigest() == a["sha256"], "sha256 does not match the index"
+                  open(apk, "wb").write(data)
+                  rob = f"/tmp/reports/{pkg}/report.json"
+                  cmd = ["python3", "apkrun", "android", "run", apk, "--out", d + "/run", "--uninstall", "--tap-wait", "4"]
+                  if os.path.exists(rob) and recheck.make(rob, d + "/recheck.json"): cmd += ["--scenarios", d + "/recheck.json"]
+                  r = subprocess.run(cmd, timeout=480, capture_output=True, text=True, errors="replace")
+                  print("\n".join(l for l in (r.stdout + r.stderr).splitlines() if l.startswith(("[PASS]", "[FAIL]", "[WARN]", "SUMMARY"))))
+                  rep = f"{d}/run/report.json"
+                  if os.path.exists(rep):
+                      e, ok, text = corpus_emu.verdict(json.load(open(rep, encoding="utf-8")), pkg)
+                      if os.path.exists(rob): recheck.compare(rob, rep, d + "/recheck.md")
+                  else:
+                      e, ok, text = False, None, "apkrun android run wrote no report: " + (r.stdout + r.stderr)[-200:].replace("\n", " ")
+              except subprocess.TimeoutExpired:
+                  e, ok, text = False, None, "apkrun android run took over 8 min"
+              except Exception as ex:
+                  e, ok, text = None, None, f"not run: {ex}"
+              v.update(emulator_ok=e, app_ok=ok, text=text, seconds=round(time.time() - t1))
+              json.dump(v, open(f"{d}/verdict.json", "w"))
+              print(f"VERDICT {pkg}: emulator {'OK' if e else 'PROBLEM' if e is False else '-'}, {text}  ({v['seconds']} s)")
+              print("::endgroup::", flush=True)
+              if os.path.exists(apk): os.remove(apk)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corpus-emulator
+          path: |
+            /tmp/emu/*/verdict.json
+            /tmp/emu/*/recheck.md
+            /tmp/emu/*/run/report.json
+          retention-days: 14
+
   summary:
     name: Summary
-    needs: run
+    needs: [run, emulator]
     if: always() && needs.run.result != 'skipped'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { pattern: corpus-reports-*, path: /tmp/reports, merge-multiple: true }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: corpus-emulator, path: /tmp/emu }
       - name: Apps and tool-suspect results
-        run: python3 .github/ci/corpus_summary.py /tmp/reports summary.md && cat summary.md >> "$GITHUB_STEP_SUMMARY"
+        run: python3 .github/ci/corpus_summary.py /tmp/reports summary.md --emu /tmp/emu && cat summary.md >> "$GITHUB_STEP_SUMMARY"
