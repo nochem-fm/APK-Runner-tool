@@ -44,7 +44,7 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 | provider | `class`, `authority`, optional `query` (uri) |
 | call | `class`, `method`, `args`, optional `expect`, `target` ("application"/"activity") |
 | sim_telephony, sim_network, sim_boot, assert_shell | see the Simulated device features table |
-| (clicks) | a `click` and each explore tap wait (up to 1.5 s, `-Dapkrun.tapwait`) while a thread the app started is still working (a `su` call, a sleep, a read), so a toast is reported under the tap that caused it. A Switch/CheckBox reports `checked false -> true` |
+| (clicks) | a `click` and each explore tap wait (up to 1.5 s, `-Dapkrun.tapwait`) while a thread the app started is still working (a `su` call, a sleep, a read), so a toast is reported under the tap that caused it. `assert_toast` also waits up to 1.5 s (`-Dapkrun.toastwait`) for a toast a background thread posts late. A Switch/CheckBox reports `checked false -> true` |
 | rotate, back, pause, resume, stop, destroy, recreate, lifecycle_full, idle, set_qualifiers (`value`) | |
 | grant | `permission` |
 | dump | prints the view tree; any step may also have `"dump": true` |
@@ -226,6 +226,16 @@ classes (Huawei/MIUI/LG/OnePlus...): not solved. Waze (split .apkm, 94 MB base) 
 Apps that ran clean from the start: the small `com.ogen.*` apps (Compose: at the time Robolectric only opened the screen; since 1.1.0 it also taps Compose
 buttons and runs scenarios on them, see "Jetpack Compose" above), Phone/Wallet/Minyanim, SwiftKey installer, עוזר אישי אופליין. WebView apps (עזרה ראשונה, מרכז התוכן)
 are WARN in Robolectric (no WebView there): check them in the emulator.
+
+### WebView (1.1.23)
+Robolectric's WebView loads no page: no HTML, CSS or JavaScript runs, so nothing inside the page can be tapped. Until
+1.1.22 such a screen was a silent PASS. Now every scenario whose screen has a WebView is a WARN (category `webview`) that
+says what the app gave it: `loadUrl(...)` (a web address is marked "not fetched here"), or `loadData` /
+`loadDataWithBaseURL` with the size of the HTML, whether JavaScript is on, each JS bridge (`addJavascriptInterface`) with
+its `@JavascriptInterface` methods, and the app's own WebViewClient / WebChromeClient. A WARN sends the app to the emulator
+in GitHub's `backend: auto`. A `file:///android_asset/` page that is not in the APK is a FAIL (`webview-missing-page`):
+a phone shows an error page there. Measured on `samples/webview.apk` (2026-12-12): on the emulator (real WebView 83) explore
+tapped its HTML buttons and links, the JS bridge answered, and an external link opened the browser.
 
 ### Emulator: accessibility services, keyboards, system dialogs
 * `--a11y`: finds the app's AccessibilityService (`cmd package query-services`; dumpsys is unusable once the watchdog guard has

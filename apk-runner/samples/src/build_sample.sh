@@ -5,7 +5,8 @@ D=${APKRUN_DEPS:-$(cd "$(dirname "$0")/../.." && pwd)/.apkrun/deps}; T=$D/tools;
 n=$1
 mkdir -p $n/build/compiled $n/build/gen $n/build/classes
 $T/aapt2dir/aapt2 compile --dir $n/res -o $n/build/compiled
-$T/aapt2dir/aapt2 link -I $P --manifest $n/AndroidManifest.xml --java $n/build/gen --min-sdk-version 24 --target-sdk-version 34 -o $n/build/base.apk $n/build/compiled/*.flat
+ASSETS=""; [ -d $n/assets ] && ASSETS="-A $n/assets"
+$T/aapt2dir/aapt2 link -I $P $ASSETS --manifest $n/AndroidManifest.xml --java $n/build/gen --min-sdk-version 24 --target-sdk-version 34 -o $n/build/base.apk $n/build/compiled/*.flat
 # a failed compile must stop the build: piping javac straight into grep hid its exit code and built an APK without classes
 if ! javac -source 8 -target 8 -cp $P -d $n/build/classes $(find $n/src $n/build/gen -name '*.java') > $n/build/javac.log 2>&1; then
   grep -v "Picked up" $n/build/javac.log; echo "BUILD FAILED: javac errors above" >&2; exit 1

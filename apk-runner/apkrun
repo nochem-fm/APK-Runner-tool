@@ -358,7 +358,7 @@ def prepare(apk, args):
     notes = []
     meta = json.load(open(meta_p)) if os.path.exists(meta_p) else None
     if meta and meta.get("prep_version") == PREP_VERSION:
-        pass
+        meta["apk"] = apk   # the same APK (same name and hash) may have been run from another folder before
     else:
         t0 = time.time()
         dec = os.path.join(wd, "decoded")
@@ -1343,6 +1343,8 @@ def render(meta, results, api, locale, dur, mode):
         elif r.get("status") == "WARN" and r.get("category") == "hang" and re.search(r"Where it hung [^\n]*, in ", stk):
             L.append("       ^ the app's own code was waiting (frame above). It may wait for something this simulator does not give "
                      "(a server, a service, hardware). Check the same screen in the emulator.")
+        elif r.get("status") == "WARN" and r.get("category") == "webview":
+            pass   # the text above already says what was not run and where to check it
         elif r.get("status") == "WARN":
             L.append("       ^ probably a Robolectric limitation, not an app bug (no app code in the failing frame). Verify on a device before trusting or dismissing.")
         if r.get("fake_answers"):

@@ -4,6 +4,22 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.23 (2026-12-12)
+
+WebView screens are no longer a silent PASS in Robolectric.
+
+- **WebView report.** Robolectric's WebView runs no page (no HTML, CSS or JavaScript). A scenario whose screen has a
+  WebView is now a WARN (category `webview`) that lists what the app gave it: the URL or the size of the inline HTML,
+  JavaScript on/off, each JS bridge with its `@JavascriptInterface` methods, and the app's WebViewClient /
+  WebChromeClient. In GitHub's `backend: auto` the WARN sends the app to the emulator, where the real WebView runs and
+  explore taps the page's buttons and links (measured on the new sample). A `file:///android_asset/` page missing from
+  the APK is a FAIL (`webview-missing-page`). Before: `samples/webview.apk` gave 3 PASS and 0 WARN with nothing tried.
+- `samples/webview.apk` (local HTML pages, a JS bridge, an external link, and a help screen whose page is missing on
+  purpose); `build_sample.sh` packs a sample's `assets/`.
+- A cached APK run again from another folder no longer fails at the end (the report looked for the old path).
+- `assert_toast` waits up to 1.5 s (`-Dapkrun.toastwait`) for a toast that a background thread posts late, and a
+  thread waiting for a lock counts as still working. CI on a slow runner had missed ChargeGuard's "root granted" toast.
+
 ## 1.1.22 (2026-12-12)
 
 The emulator's system image can be plain AOSP Android.

@@ -1,0 +1,12 @@
+<!doctype html>
+<html dir="rtl"><head><meta charset="utf-8"><title>עזרה ראשונה</title>
+<style>body{font-family:sans-serif;margin:16px}button{display:block;margin:8px 0;padding:10px;font-size:18px}</style></head>
+<body>
+<h1>עזרה ראשונה</h1>
+<p id="msg">בחרו נושא:</p>
+<button id="burn" onclick="Android.showToast('כוויה')">כוויה</button>
+<button id="cpr" onclick="document.getElementById('msg').textContent='החייאה: 30 לחיצות, 2 הנשמות'">החייאה</button>
+<a href="page2.html">עמוד הבא</a>
+<a href="https://example.org/">אתר חיצוני</a>
+<script>document.getElementById('msg').textContent = 'גרסה ' + Android.version();</script>
+</body></html>
