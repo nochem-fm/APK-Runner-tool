@@ -222,7 +222,7 @@
    }
   },
   {
-   "name": "webview: smoke + explore (WebView content is WARN, a page missing from the APK is FAIL)",
+   "name": "webview: smoke + explore (WebView page is WARN with its Java side run; a missing page and a throwing bridge method are FAIL)",
    "args": [
     "smoke",
     "samples/webview.apk",
@@ -233,12 +233,19 @@
    "report": "webview",
    "expect": {
     "pass": 1,
-    "fail": 2,
+    "fail": 4,
     "warn": 2
    },
    "report_contains": [
     "JS bridge Android (com.example.webview.MainActivity$Bridge): showToast(String), version()",
-    "[MISSING: assets/help.html is not in the APK]"
+    "[MISSING: assets/help.html is not in the APK]",
+    "bridge Android.showToast('כוויה'): toast 'כוויה'",
+    "bridge Android.version(): returned '1.0'",
+    "link https://example.org/: shouldOverrideUrlLoading -> true (the app handles it): started Intent { act=android.intent.action.VIEW",
+    "link file:///android_asset/page2.html: shouldOverrideUrlLoading -> false (the WebView loads it); followed",
+    "bridge Store.save(''): EXCEPTION",
+    "bridge Store.count(41): returned 42",
+    "bridge Store.save(document.title): not called"
    ]
   }
  ]

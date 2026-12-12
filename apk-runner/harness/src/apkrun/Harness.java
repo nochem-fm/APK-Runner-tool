@@ -149,6 +149,9 @@ public class Harness {
      *  (no HTML, CSS or JavaScript), so a WebView screen is a WARN to check on the emulator, not a silent PASS. */
     private final java.util.LinkedHashMap<Integer, String> webViews = new java.util.LinkedHashMap<>();
     private final java.util.LinkedHashSet<String> webViewMissing = new java.util.LinkedHashSet<>();
+    private final java.util.LinkedHashMap<Integer, android.webkit.WebView> webViewRefs = new java.util.LinkedHashMap<>();
+    private final List<String> webViewRun = new ArrayList<>();   // what the WebView drive ran on the app's Java side
+    private Throwable webViewCrash;
     private long shellStart = 0;
 
     /** threads alive when this scenario started; a thread started later belongs to the app's work in this scenario */
@@ -465,16 +468,30 @@ public class Harness {
             if (root != t) events.add("ROOT CAUSE " + root.getClass().getName() + ": " + root.getMessage());
         }
         try { collect(); } catch (Throwable ignore) { }
+        if (!webViews.isEmpty() && Boolean.parseBoolean(System.getProperty("apkrun.webviewdrive", "true"))) {
+            try { driveWebViews(); } catch (Throwable t) { webViewRun.add("the WebView drive stopped: " + t); }
+            try { collect(); } catch (Throwable ignore) { }
+        }
         if (!webViews.isEmpty()) {
             StringBuilder w = new StringBuilder();
             if (!webViewMissing.isEmpty()) w.append("The WebView loads a page that is NOT in the APK (on a phone it shows an error page, "
                     + "net::ERR_FILE_NOT_FOUND): ").append(String.join(", ", webViewMissing)).append("\n");
-            w.append("WebView content is not run here: Robolectric's WebView loads no page (no HTML, CSS or JavaScript), so the "
-                    + "page's buttons, links and JS bridge calls were not tried. What the app gave its WebView(s):\n");
+            w.append("WebView page not drawn here: Robolectric's WebView has no HTML, CSS or JavaScript engine. What the app gave its WebView(s):\n");
             for (String d : webViews.values()) w.append("  ").append(d).append("\n");
+            if (!webViewRun.isEmpty()) {
+                w.append("The app's Java side of the page was run (page-load callbacks, each link through the app's WebViewClient, "
+                        + "each JS bridge call written in the page with literal arguments; on a phone bridge methods run on a background "
+                        + "thread, here on the main thread):\n");
+                for (String r : webViewRun) w.append("  ").append(r).append("\n");
+                w.append("Not run: the page's own JavaScript (DOM changes, other scripts) and how it looks. ");
+            }
             w.append("Check the page on the emulator (apkrun android run app.apk --explore 25, or the GitHub route): there the "
                     + "real WebView shows it and explore taps its HTML buttons and links.");
-            if (!webViewMissing.isEmpty() && !"FAIL".equals(status)) { status = "FAIL"; category = "webview-missing-page"; stack = w.toString(); }
+            if (webViewCrash != null && !"FAIL".equals(status)) {
+                status = "FAIL"; category = "webview-java"; stack = "The app's WebView Java code threw when the page's links or bridge calls were run (in a WebViewClient callback that "
+                        + "crashes the app on a phone; in a JS bridge method the page gets a JavaScript error and the button does nothing).\n" + trace(webViewCrash) + "\n" + w;
+            }
+            else if (!webViewMissing.isEmpty() && !"FAIL".equals(status)) { status = "FAIL"; category = "webview-missing-page"; stack = w.toString(); }
             else if ("PASS".equals(status)) { status = "WARN"; category = "webview"; stack = w.toString(); }
             else stack = (stack != null ? stack + "\n" : "") + w;   // the app's own error stays first
         }
@@ -1913,7 +1930,10 @@ public class Harness {
         try { r = activity.getWindow().getDecorView(); } catch (Throwable t) { return; }
         List<android.webkit.WebView> ws = new ArrayList<>();
         findWebViews(r, ws);
-        for (android.webkit.WebView w : ws) webViews.put(System.identityHashCode(w), describeWebView(w));
+        for (android.webkit.WebView w : ws) {
+            webViews.put(System.identityHashCode(w), describeWebView(w));
+            webViewRefs.putIfAbsent(System.identityHashCode(w), w);
+        }
     }
 
     private static void findWebViews(View v, List<android.webkit.WebView> out) {
@@ -1976,6 +1996,250 @@ public class Harness {
             catch (Throwable t) { return "assets/" + path + " is not in the APK"; }
         }
         return null;
+    }
+
+    private interface Act { void run() throws Throwable; }
+
+    /** run app code and say what it did: new toasts, started activities, a title change; a crash is kept for the report */
+    private String effects(Act a) {
+        int t0 = ShadowToast.shownToastCount(), s0 = startedIntents.size();
+        CharSequence title0 = activity != null ? activity.getTitle() : null;
+        String err = null;
+        try { a.run(); } catch (Throwable t) {
+            Throwable r = t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null ? t.getCause() : t;
+            if (webViewCrash == null) webViewCrash = r;
+            err = "CRASH " + r.getClass().getName() + ": " + r.getMessage();
+        }
+        try { idle(); collect(); } catch (Throwable ignore) { }
+        List<String> out = new ArrayList<>();
+        if (err != null) out.add(err);
+        int dt = ShadowToast.shownToastCount() - t0;
+        if (dt > 0) out.add("toast '" + ShadowToast.getTextOfLatestToast() + "'" + (dt > 1 ? " (+" + (dt - 1) + " more)" : ""));
+        for (int k = s0; k < startedIntents.size(); k++) out.add("started " + startedActivities.get(k));
+        CharSequence title1 = activity != null ? activity.getTitle() : null;
+        if (title1 != null && !String.valueOf(title1).equals(String.valueOf(title0))) out.add("title -> '" + title1 + "'");
+        return out.isEmpty() ? "no visible effect" : String.join(", ", out);
+    }
+
+    /** the page's HTML when the harness can read it: an APK asset, or the string the app passed to loadData */
+    private String pageHtml(String url, String data, String encoding) {
+        if (data != null) {
+            if ("base64".equalsIgnoreCase(encoding)) {
+                try { return new String(java.util.Base64.getDecoder().decode(data.trim()), StandardCharsets.UTF_8); } catch (Throwable t) { return data; }
+            }
+            return data;
+        }
+        if (url == null) return null;
+        String u = url.replaceAll("[?#].*$", "");
+        try { u = java.net.URLDecoder.decode(u, "UTF-8"); } catch (Throwable ignore) { }
+        if (!u.startsWith("file:///android_asset/")) return null;
+        try (java.io.InputStream in = activity.getAssets().open(u.substring("file:///android_asset/".length()))) {
+            java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192]; int n;
+            while ((n = in.read(buf)) > 0 && b.size() < 2_000_000) b.write(buf, 0, n);
+            return new String(b.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Throwable t) { return null; }
+    }
+
+    private static String unentity(String s) {
+        return s.replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    }
+
+    /** JS literal arguments ('a', "b", 3, 2.5, true, null); null when an argument is code (a variable, a call) */
+    private static List<String> jsLiterals(String args) {
+        List<String> out = new ArrayList<>();
+        String a = args.trim();
+        if (a.isEmpty()) return out;
+        int i = 0;
+        while (i < a.length()) {
+            while (i < a.length() && Character.isWhitespace(a.charAt(i))) i++;
+            if (i >= a.length()) return null;
+            char c = a.charAt(i);
+            if (c == '\'' || c == '"') {
+                StringBuilder v = new StringBuilder(); i++;
+                while (i < a.length() && a.charAt(i) != c) {
+                    char x = a.charAt(i);
+                    if (x == '\\' && i + 1 < a.length()) { char e = a.charAt(++i); v.append(e == 'n' ? '\n' : e == 't' ? '\t' : e); }
+                    else v.append(x);
+                    i++;
+                }
+                if (i >= a.length()) return null;
+                i++;
+                out.add("s" + v);
+            } else {
+                int j = i;
+                while (j < a.length() && a.charAt(j) != ',') j++;
+                String tok = a.substring(i, j).trim();
+                if (tok.matches("-?\\d+(\\.\\d+)?|true|false|null")) out.add("l" + tok); else return null;
+                i = j;
+            }
+            while (i < a.length() && Character.isWhitespace(a.charAt(i))) i++;
+            if (i < a.length()) { if (a.charAt(i) != ',') return null; i++; }
+        }
+        return out;
+    }
+
+    private static Object jsArg(String lit, Class<?> t) {
+        String v = lit.substring(1);
+        boolean str = lit.charAt(0) == 's';
+        if (!str && v.equals("null")) return t.isPrimitive() ? null : null;
+        if (t == String.class || t == CharSequence.class || t == Object.class) return v;
+        if (str) {   // the JS bridge converts a string to a number argument as NaN/0; keep it simple: only matching types
+            if (t == boolean.class || t == Boolean.class) return !v.isEmpty();
+            return null;
+        }
+        try {
+            if (t == int.class || t == Integer.class) return (int) Double.parseDouble(v);
+            if (t == long.class || t == Long.class) return (long) Double.parseDouble(v);
+            if (t == double.class || t == Double.class) return Double.parseDouble(v);
+            if (t == float.class || t == Float.class) return (float) Double.parseDouble(v);
+            if (t == short.class || t == Short.class) return (short) Double.parseDouble(v);
+            if (t == byte.class || t == Byte.class) return (byte) Double.parseDouble(v);
+            if (t == boolean.class || t == Boolean.class) return Boolean.parseBoolean(v);
+        } catch (Throwable ignore) { }
+        return null;
+    }
+
+    private static final java.util.regex.Pattern HREF = java.util.regex.Pattern.compile("<a\\s[^>]*?href\\s*=\\s*([\"'])(.*?)\\1", java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL);
+    private static final java.util.regex.Pattern PAGE_TITLE = java.util.regex.Pattern.compile("<title[^>]*>(.*?)</title>", java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL);
+
+    /** Option 2 of the WebView support: run the app's Java side of each WebView page. Robolectric has no web engine, so the
+     *  page itself is not drawn and its own JavaScript does not run; what the app wrote in Java does: the page-load
+     *  callbacks of its WebViewClient / WebChromeClient, its shouldOverrideUrlLoading for each link of the page, and its
+     *  @JavascriptInterface methods for each bridge call written in the page with literal arguments. Local pages that a
+     *  link opens in the WebView are followed (up to apkrun.webviewpages, default 5). */
+    private void driveWebViews() {
+        int maxPages = Integer.getInteger("apkrun.webviewpages", 5), maxLinks = 12, maxCalls = 20;
+        for (android.webkit.WebView w : new ArrayList<>(webViewRefs.values())) {
+            org.robolectric.shadows.ShadowWebView sw = Shadows.shadowOf(w);
+            android.webkit.WebViewClient client = sw.getWebViewClient();
+            android.webkit.WebChromeClient chrome = sw.getWebChromeClient();
+            boolean js = true;
+            try { js = w.getSettings().getJavaScriptEnabled(); } catch (Throwable ignore) { }
+            Map<String, Object> bridges = new java.util.TreeMap<>();
+            try {
+                java.lang.reflect.Field f = org.robolectric.shadows.ShadowWebView.class.getDeclaredField("javascriptInterfaces");
+                f.setAccessible(true);
+                @SuppressWarnings("unchecked") Map<String, Object> m = (Map<String, Object>) f.get(sw);
+                bridges.putAll(m);
+            } catch (Throwable ignore) { }
+
+            String url = sw.getLastLoadedUrl(), html;
+            org.robolectric.shadows.ShadowWebView.LoadDataWithBaseURL lb = sw.getLastLoadDataWithBaseURL();
+            org.robolectric.shadows.ShadowWebView.LoadData ld = sw.getLastLoadData();
+            if (url != null) html = pageHtml(url, null, null);
+            else if (lb != null) { url = lb.baseUrl; html = pageHtml(null, lb.data, lb.encoding); }
+            else if (ld != null) { html = pageHtml(null, ld.data, ld.encoding); }
+            else { webViewRun.add("nothing loaded: nothing to run"); continue; }
+
+            java.util.ArrayDeque<String[]> queue = new java.util.ArrayDeque<>();   // {url, html}
+            queue.add(new String[]{url, html});
+            java.util.Set<String> seenPages = new java.util.HashSet<>(), seenLinks = new java.util.HashSet<>(), seenCalls = new java.util.HashSet<>();
+            int pages = 0, links = 0, calls = 0;
+            while (!queue.isEmpty() && pages < maxPages) {
+                String[] pg = queue.poll();
+                final String pu = pg[0];
+                String ph = pg[1];
+                if (pu != null && !seenPages.add(pu)) continue;
+                pages++;
+                String name = pu != null ? clip(pu, 120) : "the inline HTML";
+                if (ph == null) {
+                    if (pu != null && (pu.startsWith("http://") || pu.startsWith("https://"))) webViewRun.add("page " + name + ": a web page, not fetched here (its links and bridge calls are unknown)");
+                    else if (pu != null && missingLocalPage(pu) != null) webViewRun.add("page " + name + ": not in the APK");
+                    else webViewRun.add("page " + name + ": its HTML is not readable here");
+                }
+                if (client != null && client.getClass() != android.webkit.WebViewClient.class && pu != null && (ph != null || missingLocalPage(pu) == null)) {
+                    String eff = effects(() -> { client.onPageStarted(w, pu, null); client.onPageFinished(w, pu); });
+                    java.util.regex.Matcher tt = ph == null ? null : PAGE_TITLE.matcher(ph);
+                    if (tt != null && tt.find() && eff.contains("title -> '" + pu + "'"))
+                        eff += " (Robolectric's WebView.getTitle() gives the URL; on a phone it is the page's <title> '" + clip(unentity(tt.group(1).trim()), 60) + "')";
+                    webViewRun.add("page " + name + ": onPageStarted/onPageFinished -> " + eff);
+                }
+                if (ph == null) continue;
+                java.util.regex.Matcher tm = PAGE_TITLE.matcher(ph);
+                if (tm.find() && chrome != null && chrome.getClass() != android.webkit.WebChromeClient.class) {
+                    final String t = unentity(tm.group(1).trim());
+                    webViewRun.add("page " + name + ": onReceivedTitle('" + clip(t, 60) + "') -> " + effects(() -> chrome.onReceivedTitle(w, t)));
+                }
+                // links: what a tap does on the Java side
+                java.util.regex.Matcher m = HREF.matcher(ph);
+                while (m.find() && links < maxLinks) {
+                    String href = unentity(m.group(2).trim());
+                    if (href.isEmpty() || href.startsWith("#")) continue;
+                    if (href.toLowerCase(java.util.Locale.ROOT).startsWith("javascript:")) {
+                        if (seenLinks.add(href)) webViewRun.add("link " + clip(href, 80) + ": JavaScript, see the bridge calls");
+                        continue;
+                    }
+                    String abs;
+                    try { abs = pu != null ? new java.net.URI(pu.replace(" ", "%20")).resolve(href.replace(" ", "%20")).toString() : href; }
+                    catch (Throwable t) { abs = href; }
+                    if (abs.startsWith("file:/") && !abs.startsWith("file:///")) abs = "file:///" + abs.substring("file:/".length());   // URI.resolve drops the empty host
+                    try { abs = java.net.URLDecoder.decode(abs.replace("+", "%2B"), "UTF-8"); } catch (Throwable ignore) { }
+                    if (!seenLinks.add(abs)) continue;
+                    links++;
+                    final String target = abs;
+                    final boolean[] handled = {false};
+                    String eff = client == null ? "no WebViewClient: Android opens it in the browser app" : effects(() -> {
+                        if (android.os.Build.VERSION.SDK_INT >= 24) handled[0] = client.shouldOverrideUrlLoading(w, webRequest(target));
+                        else handled[0] = client.shouldOverrideUrlLoading(w, target);
+                    });
+                    String line = "link " + clip(target, 100) + ": ";
+                    if (client == null) { webViewRun.add(line + eff); continue; }
+                    if (handled[0]) { webViewRun.add(line + "shouldOverrideUrlLoading -> true (the app handles it): " + eff); continue; }
+                    line += "shouldOverrideUrlLoading -> false (the WebView loads it)";
+                    if (!"no visible effect".equals(eff)) line += ": " + eff;
+                    String miss = missingLocalPage(target);
+                    if (miss != null) { webViewMissing.add(target); line += " [MISSING: " + miss + "]"; }
+                    else if (target.startsWith("file:///android_asset/")) { if (seenPages.contains(target)) line += "; already run above"; else { queue.add(new String[]{target, pageHtml(target, null, null)}); line += "; followed"; } }
+                    else if (target.startsWith("http://") || target.startsWith("https://")) line += "; a web page, not fetched here";
+                    webViewRun.add(line);
+                }
+                // JS bridge calls written in the page with literal arguments
+                if (bridges.isEmpty()) continue;
+                String code = unentity(ph);
+                for (Map.Entry<String, Object> b : bridges.entrySet()) {
+                    java.util.regex.Matcher cm = java.util.regex.Pattern.compile("(?<![\\w.$])" + java.util.regex.Pattern.quote(b.getKey()) + "\\s*\\.\\s*(\\w+)\\s*\\(([^()]*)\\)").matcher(code);
+                    while (cm.find() && calls < maxCalls) {
+                        String call = b.getKey() + "." + cm.group(1) + "(" + cm.group(2).trim() + ")";
+                        if (!seenCalls.add(call)) continue;
+                        calls++;
+                        if (!js) { webViewRun.add("bridge " + clip(call, 100) + ": not called (JavaScript is off, a phone would not run it either)"); continue; }
+                        List<String> lits = jsLiterals(cm.group(2));
+                        if (lits == null) { webViewRun.add("bridge " + clip(call, 100) + ": not called (an argument is JavaScript code, not a literal)"); continue; }
+                        java.lang.reflect.Method target = null;
+                        for (java.lang.reflect.Method mm : b.getValue().getClass().getMethods())
+                            if (mm.getName().equals(cm.group(1)) && mm.getParameterCount() == lits.size() && mm.isAnnotationPresent(android.webkit.JavascriptInterface.class)) target = mm;
+                        if (target == null) { webViewRun.add("bridge " + clip(call, 100) + ": no @JavascriptInterface method " + cm.group(1) + " with " + lits.size() + " argument(s) (on a phone the page gets a JavaScript error)"); continue; }
+                        Object[] args = new Object[lits.size()];
+                        Class<?>[] pt = target.getParameterTypes();
+                        boolean ok = true;
+                        for (int k = 0; k < args.length; k++) { args[k] = jsArg(lits.get(k), pt[k]); if (args[k] == null && pt[k].isPrimitive()) ok = false; }
+                        if (!ok) { webViewRun.add("bridge " + clip(call, 100) + ": not called (an argument does not fit " + target + ")"); continue; }
+                        final java.lang.reflect.Method fm = target;
+                        final Object recv = b.getValue();
+                        final Object[] ret = {null};
+                        String eff = effects(() -> { fm.setAccessible(true); ret[0] = fm.invoke(recv, args); })
+                                .replace("CRASH ", "EXCEPTION (on a phone the page gets it as a JavaScript error; the app does not crash) ");
+                        String r = fm.getReturnType() == void.class ? "" : "returned " + (ret[0] instanceof String ? "'" + clip((String) ret[0], 80) + "'" : String.valueOf(ret[0])) + "; ";
+                        webViewRun.add("bridge " + clip(call, 100) + ": " + r + eff);
+                    }
+                }
+            }
+            if (!queue.isEmpty()) webViewRun.add("stopped after " + maxPages + " page(s) (-Dapkrun.webviewpages)");
+        }
+        webViewRefs.clear();
+    }
+
+    private static android.webkit.WebResourceRequest webRequest(String url) {
+        final android.net.Uri u = android.net.Uri.parse(url);
+        return new android.webkit.WebResourceRequest() {
+            public android.net.Uri getUrl() { return u; }
+            public boolean isForMainFrame() { return true; }
+            public boolean isRedirect() { return false; }
+            public boolean hasGesture() { return true; }
+            public String getMethod() { return "GET"; }
+            public Map<String, String> getRequestHeaders() { return new java.util.HashMap<>(); }
+        };
     }
 
     private static String clip(String s, int n) { return s.length() <= n ? s : s.substring(0, n) + "..."; }

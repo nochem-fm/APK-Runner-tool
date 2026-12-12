@@ -4,6 +4,17 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.24 (2026-12-12)
+
+The Java side of a WebView page runs in Robolectric.
+
+- **WebView drive.** After a scenario, each WebView's page is read (from the APK's assets or the `loadData` string) and the
+  app's own Java code for it is run: `onPageStarted` / `onPageFinished` / `onReceivedTitle`, `shouldOverrideUrlLoading`
+  for each link (with the intent it started; local pages are followed, up to 5), and each JS bridge call in the page with
+  literal arguments (its return value, toast or intent). A bridge method that throws is a FAIL (`webview-java`). The
+  page's own JavaScript and its look are still not run; the WARN says so and points to the emulator.
+- `samples/webview.apk` has an inline-HTML screen (`InlineActivity`) whose bridge method throws on purpose.
+
 ## 1.1.23 (2026-12-12)
 
 WebView screens are no longer a silent PASS in Robolectric.
