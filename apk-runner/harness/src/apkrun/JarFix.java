@@ -230,11 +230,17 @@ public class JarFix {
             if (i instanceof LdcInsnNode) { Object c = ((LdcInsnNode) i).cst;
                 if (c instanceof Type && ((Type) c).getSort() == Type.OBJECT) { ldcCls = (Type) c; nCls++; }
                 else if (c instanceof String) { ldcName = (String) c; nName++; } }
-        if (cls < 0 && nCls != 1) return false;
+        // with several class constants in the body, the receiver's own class (R8 inlined setHiddenApiExemptions into the
+        // app, so its one call is invoke(VMRuntime.class, runtime, ...) with the class gone: Neo Store)
+        boolean clsFromThiz = cls < 0 && nCls != 1 && thiz >= 0;
+        if (cls < 0 && nCls != 1 && !clsFromThiz) return false;
         if (m.name.equals("invoke") && name < 0 && nName != 1) return false;
         if (rt.getSort() != Type.VOID && rt.getSort() != Type.OBJECT && rt.getSort() != Type.ARRAY) return false;
         InsnList l = new InsnList();
-        l.add(cls >= 0 ? new VarInsnNode(Opcodes.ALOAD, slots[cls]) : new LdcInsnNode(ldcCls));
+        if (cls >= 0) l.add(new VarInsnNode(Opcodes.ALOAD, slots[cls]));
+        else if (clsFromThiz) { l.add(new VarInsnNode(Opcodes.ALOAD, slots[thiz]));
+            l.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "apkrun/HiddenApiJvm", "classOf", "(Ljava/lang/Object;)Ljava/lang/Class;", false)); }
+        else l.add(new LdcInsnNode(ldcCls));
         if (m.name.equals("invoke")) {
             l.add(thiz < 0 ? new InsnNode(Opcodes.ACONST_NULL) : new VarInsnNode(Opcodes.ALOAD, slots[thiz]));
             l.add(name >= 0 ? new VarInsnNode(Opcodes.ALOAD, slots[name]) : new LdcInsnNode(ldcName));

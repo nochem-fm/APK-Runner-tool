@@ -35,8 +35,13 @@ public final class HiddenApiJvm {
         return Void.class;
     }
 
+    /** the receiver's class, for an invoke whose class argument R8 removed (Object.class when there is no receiver) */
+    public static Class<?> classOf(Object thiz) { return thiz == null ? Object.class : thiz.getClass(); }
+
     public static Object invoke(Class<?> clazz, Object thiz, String methodName, Object... args)
             throws NoSuchMethodException, InvocationTargetException, IllegalAccessException {
+        // VMRuntime.setHiddenApiExemptions and friends: the JVM has no hidden-API limits, so there is nothing to lift
+        if (methodName != null && methodName.endsWith("HiddenApiExemptions")) return null;
         for (Class<?> c = clazz; c != null; c = c.getSuperclass())
             for (Method m : c.getDeclaredMethods())
                 if (m.getName().equals(methodName) && Modifier.isStatic(m.getModifiers()) == (thiz == null)
