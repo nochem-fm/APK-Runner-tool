@@ -176,7 +176,7 @@ public class Harness {
             String n = t.getName();
             if (n.startsWith("apkrun-") || n.startsWith("Robolectric") || n.startsWith("Common-Cleaner") || n.startsWith("Attach Listener")) continue;
             Thread.State st = t.getState();
-            if (st == Thread.State.RUNNABLE) return true;
+            if (st == Thread.State.RUNNABLE || st == Thread.State.BLOCKED) return true;   // BLOCKED: waiting for a lock, work still to do
             StackTraceElement[] f = e.getValue();
             // Thread.sleep: on JDK 21 the top frame is Thread.beforeSleep / sleep0 / sleepNanos, not sleep itself
             if (st == Thread.State.TIMED_WAITING)
@@ -614,10 +614,18 @@ public class Harness {
             case "assert_exists": if (findOrNull(st) == null && composeFind(st, null) == null) find(st); break;
             case "assert_activity_started": assertActivityStarted(st); break;
             case "assert_toast": {
-                collect();
+                // A toast that a background thread posts can land a moment after the click's wait ended (on a slow CI
+                // runner the thread had already left `su` but not yet posted to the main looper). So when it is not
+                // there yet, keep the looper running up to apkrun.toastwait ms (default 1500) before failing.
                 String c = str(st, "contains");
+                long until = System.currentTimeMillis() + Long.getLong("apkrun.toastwait", 1500);
                 boolean ok = false;
-                for (String s : toasts) if (s.contains(c)) ok = true;
+                while (true) {
+                    collect();
+                    for (String s : toasts) if (s.contains(c)) ok = true;
+                    if (ok || System.currentTimeMillis() >= until) break;
+                    frames(2); Thread.sleep(25); idle();
+                }
                 if (!ok) throw new AssertionError("no toast containing '" + c + "'; toasts=" + toasts);
                 break;
             }

@@ -17,6 +17,9 @@ WebView screens are no longer a silent PASS in Robolectric.
 - `samples/webview.apk` (local HTML pages, a JS bridge, an external link, and a help screen whose page is missing on
   purpose); `build_sample.sh` packs a sample's `assets/`.
 - A cached APK run again from another folder no longer fails at the end (the report looked for the old path).
+- `assert_toast` waits up to 1.5 s (`-Dapkrun.toastwait`) for a toast that a background thread posts late, and a
+  thread waiting for a lock counts as still working. CI on a slow runner had missed ChargeGuard's "root granted" toast.
+
 ## 1.1.22 (2026-12-12)
 
 The emulator's system image can be plain AOSP Android.
