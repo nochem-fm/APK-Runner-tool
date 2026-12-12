@@ -17,4 +17,8 @@ public class Probe {
     android.net.ConnectivityManager cm=(android.net.ConnectivityManager)c.getSystemService(Context.CONNECTIVITY_SERVICE);
     android.net.NetworkInfo n=cm.getActiveNetworkInfo(); return n!=null && n.isConnected() ? "online:type"+n.getType() : "offline";
   }
+  public static String ir(Context c) {
+    android.hardware.ConsumerIrManager ir=(android.hardware.ConsumerIrManager)c.getSystemService(Context.CONSUMER_IR_SERVICE);
+    return "ir="+ir.hasIrEmitter();
+  }
 }

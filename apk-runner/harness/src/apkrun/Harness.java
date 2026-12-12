@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.IInterface;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
@@ -43,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -303,6 +305,35 @@ public class Harness {
         }
     }
 
+    /** Fake answers the app really received in this scenario: "service.method" -> calls. A stub answers 0/false/null, so a
+     *  PASS that went through one rests on the simulation (Gesher lists the stand-in methods each app called, for the same
+     *  reason). Static: the binder registry outlives one Harness instance; cleared at the start of each scenario. */
+    static final Map<String, Integer> FAKE_CALLS = Collections.synchronizedMap(new LinkedHashMap<>());
+
+    static IInterface recordingStub(String service, Class<?> iface) {
+        java.lang.reflect.InvocationHandler h = (proxy, m, args) -> {
+            switch (m.getName()) {
+                case "hashCode": if (m.getParameterCount() == 0) return System.identityHashCode(proxy); break;
+                case "equals": if (m.getParameterCount() == 1) return proxy == args[0]; break;
+                case "toString": if (m.getParameterCount() == 0) return "apkrun stub " + service; break;
+                case "asBinder": return null;   // as Robolectric's own null proxy
+                default: break;
+            }
+            FAKE_CALLS.merge(service + "." + m.getName(), 1, Integer::sum);
+            Class<?> r = m.getReturnType();
+            if (!r.isPrimitive() || r == void.class) return null;
+            if (r == boolean.class) return false;
+            if (r == char.class) return (char) 0;
+            if (r == long.class) return 0L;
+            if (r == float.class) return 0f;
+            if (r == double.class) return 0d;
+            if (r == byte.class) return (byte) 0;
+            if (r == short.class) return (short) 0;
+            return 0;
+        };
+        return (IInterface) java.lang.reflect.Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[]{iface}, h);
+    }
+
     static List<String> stubServices() {
         List<String> added = new ArrayList<>();
         if (System.getenv("APKRUN_NO_SERVICE_STUBS") != null) return added;
@@ -310,17 +341,30 @@ public class Harness {
             Class<?> ssm = org.robolectric.shadows.ShadowServiceManager.class;
             java.lang.reflect.Field mf = ssm.getDeclaredField("binderServices"); mf.setAccessible(true);
             @SuppressWarnings("unchecked") Map<String, Object> map = (Map<String, Object>) mf.get(null);
-            java.lang.reflect.Method add = ssm.getDeclaredMethod("addBinderServiceIfClassExists", Map.class, String.class, String.class);
-            add.setAccessible(true);
+            java.lang.reflect.Method add = ssm.getDeclaredMethod("addBinderService", String.class, Class.class, IInterface.class);
             for (String[] sv : SERVICE_STUBS) {
                 if (map.containsKey(sv[0])) continue;
-                add.invoke(null, map, sv[0], sv[1]);
+                Class<?> iface;
+                try { iface = Class.forName(sv[1]); } catch (ClassNotFoundException notOnThisApi) { continue; }
+                add.invoke(null, sv[0], iface, recordingStub(sv[0], iface));
                 if (map.containsKey(sv[0])) added.add(sv[0]);
             }
         } catch (Throwable t) {
             added.add("(could not add: " + t + ")");
         }
         return added;
+    }
+
+    /** Play services client code that bound to the Play services app: here that app is simulated and never answers. */
+    static List<String> playServicesBindings() {
+        List<String> out = new ArrayList<>();
+        try {
+            for (Object c : Shadows.shadowOf(RuntimeEnvironment.getApplication()).getBoundServiceConnections()) {
+                String n = c.getClass().getName();
+                if (n.startsWith("com.google.android.gms.") || n.startsWith("com.google.firebase.")) out.add(n);
+            }
+        } catch (Throwable ignore) { }
+        return out;
     }
 
     @Test
@@ -339,6 +383,7 @@ public class Harness {
             Application app = RuntimeEnvironment.getApplication();
             events.add("Application ready: " + app.getClass().getName());
             for (String r : StartupProviders.REPORT) events.add("NOTE: " + r);
+            FAKE_CALLS.clear();
             phoneFeatures(app);
             deviceAbis();
             playServices(app);
@@ -375,6 +420,9 @@ public class Harness {
             if (root != t) events.add("ROOT CAUSE " + root.getClass().getName() + ": " + root.getMessage());
         }
         try { collect(); } catch (Throwable ignore) { }
+        List<String> fake = new ArrayList<>();
+        synchronized (FAKE_CALLS) { for (Map.Entry<String, Integer> e : FAKE_CALLS.entrySet()) fake.add(e.getKey() + (e.getValue() > 1 ? " x" + e.getValue() : "")); }
+        for (String b : playServicesBindings()) fake.add("Play services binding " + b + " (never answered)");
 
         JsonObject res = new JsonObject();
         res.addProperty("name", name);
@@ -389,6 +437,7 @@ public class Harness {
         res.add("toasts", GSON.toJsonTree(toasts));
         if (!screenshots.isEmpty()) res.add("screenshots", GSON.toJsonTree(screenshots));
         if (!notes.isEmpty()) res.add("notes", GSON.toJsonTree(notes));
+        if (!fake.isEmpty()) res.add("fake_answers", GSON.toJsonTree(fake));
         List<String> logs = new ArrayList<>();
         try {
             for (ShadowLog.LogItem l : ShadowLog.getLogs()) {
@@ -570,6 +619,7 @@ public class Harness {
         in.setClassName(RuntimeEnvironment.getApplication(), cls.getName());
         applyExtras(in, st);
         if (st.has("action")) in.setAction(str(st, "action"));
+        if (st.has("categories")) for (JsonElement c : st.getAsJsonArray("categories")) in.addCategory(c.getAsString());
         ctl = Robolectric.buildActivity(cls, in);
         activity = ctl.get();
         events.add("launching " + cls.getName());
@@ -802,6 +852,15 @@ public class Harness {
         }
     }
 
+    /** the current screen as screenshot() renders it (same size and settling), not saved: the "before" picture of a tap */
+    private android.graphics.Bitmap renderNow() {
+        frames(40);
+        View v = activity().getWindow().getDecorView();
+        v.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY));
+        v.layout(0, 0, 720, 1280);
+        return render(v, 720, 1280);
+    }
+
     private void screenshot(JsonObject st) throws Throwable {
         if (!"true".equals(System.getProperty("apkrun.screens"))) { events.add("screenshot skipped (run with --screens)"); return; }
         frames(st.has("frames") ? st.get("frames").getAsInt() : 40);
@@ -818,6 +877,46 @@ public class Harness {
         screenshots.add(f.getName());
         events.add("screenshot saved " + f.getName() + " (" + lastRender + ")");
         if (blank(bmp)) events.add("NOTE: screenshot " + f.getName() + " is one plain color: nothing was drawn (" + lastRender + ")");
+        else {
+            int[] ink = ink(bmp);
+            if (ink[0] * 1000L < 5L * ink[2] || ink[1] < 150)
+                events.add("NOTE: screenshot " + f.getName() + " is almost empty: " + String.format("%.2f", 100.0 * ink[0] / ink[2])
+                        + "% of it differs from the background and " + ink[1] + " pixel(s) look like text or lines (a drawn screen has "
+                        + "at least 0.5% and 150). Still loading, waiting for data this simulator does not give, or drawing failed.");
+        }
+        lastBmp = bmp; lastBmpOwner = activity;
+    }
+
+    private android.graphics.Bitmap lastBmp; private Object lastBmpOwner;
+
+    static int lum(int c) { return (299 * ((c >> 16) & 255) + 587 * ((c >> 8) & 255) + 114 * (c & 255)) / 1000; }
+
+    /** {pixels not of the background color, pixels far from the background's luminance (text, lines), all pixels}.
+     *  The background is the most common color. Thresholds as Gesher's e2e check of a first frame: a drawn screen has at
+     *  least 0.5% non-background pixels and 150 "text" pixels. */
+    static int[] ink(android.graphics.Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight(); int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        Map<Integer, Integer> freq = new java.util.HashMap<>();
+        for (int i = 0; i < px.length; i += 97) freq.merge(px[i] | 0xff000000, 1, Integer::sum);
+        int bg = 0, best = -1;
+        for (Map.Entry<Integer, Integer> e : freq.entrySet()) if (e.getValue() > best) { best = e.getValue(); bg = e.getKey(); }
+        int lb = lum(bg), other = 0, text = 0;
+        for (int c : px) {
+            if ((c | 0xff000000) != bg) other++;
+            if (Math.abs(lum(c) - lb) > 96) text++;
+        }
+        return new int[]{other, text, px.length};
+    }
+
+    /** pixels whose luminance differs by more than 24 between two renders of the same size, or -1 */
+    static int changedPixels(android.graphics.Bitmap a, android.graphics.Bitmap b) {
+        if (a == null || b == null || a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight()) return -1;
+        int w = a.getWidth(), h = a.getHeight(); int[] pa = new int[w * h], pb = new int[w * h];
+        a.getPixels(pa, 0, w, 0, 0, w, h); b.getPixels(pb, 0, w, 0, 0, w, h);
+        int n = 0;
+        for (int i = 0; i < pa.length; i++) if (Math.abs(lum(pa[i]) - lum(pb[i])) > 24) n++;
+        return n;
     }
 
     private String lastRender = "software";
@@ -1158,6 +1257,8 @@ public class Harness {
             if (!tg.kind.equals("tap")) gestures++;
             int acts = startedIntents.size(), toastsBefore = toasts.size();
             List<String> before = screenTexts();
+            android.graphics.Bitmap pre = lastBmpOwner == activity ? lastBmp : null;   // this screen's last render, before the tap
+            if (shots && pre == null) { try { pre = renderNow(); } catch (Throwable ignore) { } }   // first tap on this screen
             StringBuilder r = new StringBuilder("#" + taps + " " + tg.full() + " -> ");
             taps++;
             try {
@@ -1189,12 +1290,20 @@ public class Harness {
                         r.append("screen changed").append(a.isEmpty() ? " " : ": " + (a.length() > 160 ? a.substring(0, 160) : a) + " ");
                     }
                 }
-                if (r.toString().endsWith("-> ")) r.append("no visible effect");
-                results.add(r.toString().trim());
                 if (shots && activity != null && !activity.isFinishing()) {
                     JsonObject sc = new JsonObject(); sc.addProperty("name", "explore-" + short_(st) + "-" + (taps - 1));
                     try { screenshot(sc); } catch (Throwable ignore) { }
                 }
+                if (r.toString().endsWith("-> ")) {
+                    // same text: compare the picture too (a theme, a selection, a color: the emulator backend does the same).
+                    // Gesher counts 30 changed pixels as a click's effect on a desktop window; here a text caret alone changes
+                    // ~100 (good.apk's EditText), so 0.2% of the screen, as the emulator backend, with 30 as the floor.
+                    int ch = (pre != null && lastBmp != pre && lastBmpOwner == activity) ? changedPixels(pre, lastBmp) : -1;
+                    if (ch >= 0 && ch >= Math.max(30, lastBmp.getWidth() * lastBmp.getHeight() / 500)) r.append(String.format("same text, but the picture changed (%.1f%% of the screen: e.g. colors, selection, theme)",
+                            100.0 * ch / (lastBmp.getWidth() * lastBmp.getHeight())));
+                    else r.append("no visible effect");
+                }
+                results.add(r.toString().trim());
             } catch (Throwable t) {
                 results.add(r + "CRASH " + rootCause(t));
                 if (firstFail == null) { firstFail = t; failedOn = tg.full(); }

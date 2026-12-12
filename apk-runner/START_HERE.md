@@ -52,6 +52,11 @@ before downloads, builds or tests. One or two sentences, include the real number
 - `--explore` answers system dialogs the app opens (permission, "set as default home app") the way a user who wants the app
   would, and reports each with a screenshot. Tell the user which dialogs appeared and what was answered.
 - If the report has `SIMULATED ROOT/SHELL`, anything the app shows about root ("root: active") is the simulator's answer.
+- Read the `COVERAGE` line and repeat it to the user: `LAUNCH ONLY` / `EXPLORED` means nothing checked that a feature works.
+- `FAKE ANSWERS`: the app got a simulated answer (0/false/null) from a system service or Play services: say that those
+  screens' PASS rests on the simulation. `WARN [flaky]`: failed once, passed on retry: not a pass, not a proven bug.
+- `SKIP [packed]` / "packed with 360 Jiagu ...": the app's code is encrypted; Robolectric cannot test it. Use the emulator or
+  GitHub Actions. Do not unpack, patch or bypass it; if it refuses the emulator, tell the user that is its own protection.
 
 ## Video (`--video`)
 The user can get a video of the run, next to the screenshots. Add `--video` when they ask for a video, and offer it

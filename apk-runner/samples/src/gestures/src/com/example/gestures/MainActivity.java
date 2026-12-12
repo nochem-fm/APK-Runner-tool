@@ -1,7 +1,7 @@
 package com.example.gestures;
 import android.app.Activity; import android.content.Intent; import android.os.Bundle; import android.util.Log;
 import android.view.*; import android.widget.*;
-/** Test app for apkrun's gesture exploration: long press, drag, scroll (ScrollView) and a fling-only area. */
+/** Test app for apkrun's gesture exploration: long press, drag, scroll (ScrollView), a fling-only area and a colors-only change. */
 public class MainActivity extends Activity {
   TextView status; boolean armed; float y0;
   void set(String s){ status.setText(s); Log.i("Gestures", s); }
@@ -11,6 +11,10 @@ public class MainActivity extends Activity {
     Button hold=new Button(this); hold.setText("Hold me");
     hold.setOnLongClickListener(new View.OnLongClickListener(){ public boolean onLongClick(View v){ set("long pressed"); return true; }});
     root.addView(hold, new LinearLayout.LayoutParams(-1, 120));
+    // changes only colors, no text: apkrun must report "the picture changed", not "no visible effect"
+    final LinearLayout page=root; Button dark=new Button(this); dark.setText("Blue");
+    dark.setOnClickListener(new View.OnClickListener(){ public void onClick(View v){ page.setBackgroundColor(0xff1e5bd6); Log.i("Gestures", "blue"); }});
+    root.addView(dark, new LinearLayout.LayoutParams(-1, 120));
     TextView drag=new TextView(this); drag.setText("Drag me");
     drag.setOnLongClickListener(new View.OnLongClickListener(){ public boolean onLongClick(View v){ armed=true; return true; }});
     drag.setOnTouchListener(new View.OnTouchListener(){ public boolean onTouch(View v, MotionEvent e){
@@ -26,7 +30,7 @@ public class MainActivity extends Activity {
         if(Math.abs(vx)>Math.abs(vy)){ set("swiped"); startActivity(new Intent(MainActivity.this, SwipedActivity.class)); return true; } return false; }});
     TextView area=new TextView(this); area.setText("Swipe area");
     area.setOnTouchListener(new View.OnTouchListener(){ public boolean onTouch(View v, MotionEvent e){ return gd.onTouchEvent(e); }});
-    root.addView(area, new LinearLayout.LayoutParams(-1, 500));
+    root.addView(area, new LinearLayout.LayoutParams(-1, 380));   // 500 before the Blue button: the page keeps its height
     ScrollView sv=new ScrollView(this); LinearLayout list=new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL);
     for(int i=0;i<40;i++){ TextView r=new TextView(this); r.setText("row "+i); list.addView(r, new LinearLayout.LayoutParams(-1, 60)); }
     sv.addView(list);

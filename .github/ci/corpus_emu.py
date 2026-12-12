@@ -70,7 +70,10 @@ def verdict(rep, pkg=None):
         return True, False, "the app's process never started: " + started.get("detail", "")[:160]
     alive = get("process alive")
     shot = get("screenshot")
-    if shot and shot["status"] != "PASS": return False, True, "app ran, but the emulator could not take a screenshot"
+    if shot and shot["status"] != "PASS":
+        if "FLAG_SECURE" in shot.get("detail", ""):
+            return True, True, "ran on the device (no screenshot: the app's screen is marked secure)"
+        return False, True, "app ran, but the emulator could not take a screenshot"
     if alive and alive["status"] != "PASS": return True, False, "the app exited by itself after start (no crash in logcat)"
     if crash and crash["status"] == "WARN": return True, False, "app not responding (ANR) on the device"
     return True, True, "ran on the device: installed, started, screen shown, no crash"

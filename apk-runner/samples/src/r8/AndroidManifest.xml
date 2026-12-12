@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.r8">
   <!-- What R8 (the Android build's shrinker) leaves in real apps and the JVM did not accept: see ../../../CHANGELOG.md 1.1.14 -->
-  <application android:label="@string/app_name">
+  <application android:name=".App" android:label="@string/app_name">
     <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
     <provider android:name=".SubProvider" android:authorities="com.example.r8.sub" android:exported="false"/>
     <provider android:name=".DocsProvider" android:authorities="com.example.r8.docs" android:exported="true" android:enabled="false"

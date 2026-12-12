@@ -188,70 +188,222 @@ public class JarFix {
      * Walmobile's com.google.common.base.Joiner got a constructor (String, byte) and the fields of the classes merged
      * into it. The harness must put its own guava first (the test runner needs it), so the app's Joiner was hidden
      * and kotlinx StateFlowKt.<clinit> died with NoSuchMethodError Joiner.<init>(String, byte): Application.onCreate
-     * failed and so did every screen (2026-12-12). This copy of the library keeps the harness's classes and adds the
-     * members (methods, fields, interfaces) that the app's copy has and the harness's lacks. The app's static
-     * initialiser runs after the harness's one, inside try/catch, when the app's class adds static fields.
+     * failed and so did every screen (2026-12-12). This copy of the library adds to the harness's classes exactly the
+     * members that the app's code uses and the harness's copy lacks (and what those members use in turn), taken from
+     * the app's copy, never final. Adding every extra member broke the runner itself: an app method R8 had made final
+     * was overridden by the harness's own subclass (IncompatibleClassChangeError, ImmutableList$Itr, Keep it up).
+     * A static field added this way is set by the app's static initialiser, run after the harness's in try/catch.
      */
+    /** name+descriptor of each method apkrun.HiddenApiJvm has: the HiddenApiBypass methods it stands in for */
+    static final Set<String> JVM_TWINS = new HashSet<>(Arrays.asList(
+        "invoke(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+        "newInstance(Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;",
+        "getDeclaredMethods(Ljava/lang/Class;)Ljava/util/List;",
+        "getDeclaredMethod(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+        "getDeclaredConstructor(Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/reflect/Constructor;",
+        "getInstanceFields(Ljava/lang/Class;)Ljava/util/List;",
+        "getStaticFields(Ljava/lang/Class;)Ljava/util/List;"));
+
+    /**
+     * HiddenApiBypass.invoke / newInstance whose parameters R8 changed (it drops a parameter every caller passes as
+     * null, or reorders): find the class, the name, the receiver and the argument array by type and call the twin.
+     */
+    static boolean adaptTwin(MethodNode m) {
+        Type[] at = Type.getArgumentTypes(m.desc); Type rt = Type.getReturnType(m.desc);
+        int cls = -1, name = -1, thiz = -1, arr = -1, slot = 0;
+        int[] slots = new int[at.length];
+        for (int i = 0; i < at.length; i++) {
+            slots[i] = slot; slot += at[i].getSize();
+            String d = at[i].getDescriptor();
+            if (d.equals("Ljava/lang/Class;") && cls < 0) cls = i;
+            else if (d.equals("Ljava/lang/String;") && name >= 0 && thiz < 0 && m.name.equals("invoke")) { thiz = name; name = i; }   // (receiver narrowed to String, name)
+            else if (d.equals("Ljava/lang/String;") && name < 0 && m.name.equals("invoke")) name = i;
+            else if (d.equals("[Ljava/lang/Object;") && arr < 0) arr = i;
+            // the receiver: R8 narrows Object to the one type every caller passes
+            else if (at[i].getSort() == Type.OBJECT && thiz < 0 && m.name.equals("invoke")) thiz = i;
+            else return false;
+        }
+        // R8 moves an argument every caller passes as the same constant into the body (constant propagation): then
+        // the body loads it itself, and the one class or name constant there is the one the callers passed
+        Type ldcCls = null; String ldcName = null; int nCls = 0, nName = 0;
+        for (AbstractInsnNode i = m.instructions.getFirst(); i != null; i = i.getNext())
+            if (i instanceof LdcInsnNode) { Object c = ((LdcInsnNode) i).cst;
+                if (c instanceof Type && ((Type) c).getSort() == Type.OBJECT) { ldcCls = (Type) c; nCls++; }
+                else if (c instanceof String) { ldcName = (String) c; nName++; } }
+        // with several class constants in the body, the receiver's own class (R8 inlined setHiddenApiExemptions into the
+        // app, so its one call is invoke(VMRuntime.class, runtime, ...) with the class gone: Neo Store)
+        boolean clsFromThiz = cls < 0 && nCls != 1 && thiz >= 0;
+        if (cls < 0 && nCls != 1 && !clsFromThiz) return false;
+        if (m.name.equals("invoke") && name < 0 && nName != 1) return false;
+        if (rt.getSort() != Type.VOID && rt.getSort() != Type.OBJECT && rt.getSort() != Type.ARRAY) return false;
+        InsnList l = new InsnList();
+        if (cls >= 0) l.add(new VarInsnNode(Opcodes.ALOAD, slots[cls]));
+        else if (clsFromThiz) { l.add(new VarInsnNode(Opcodes.ALOAD, slots[thiz]));
+            l.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "apkrun/HiddenApiJvm", "classOf", "(Ljava/lang/Object;)Ljava/lang/Class;", false)); }
+        else l.add(new LdcInsnNode(ldcCls));
+        if (m.name.equals("invoke")) {
+            l.add(thiz < 0 ? new InsnNode(Opcodes.ACONST_NULL) : new VarInsnNode(Opcodes.ALOAD, slots[thiz]));
+            l.add(name >= 0 ? new VarInsnNode(Opcodes.ALOAD, slots[name]) : new LdcInsnNode(ldcName));
+        }
+        if (arr < 0) { l.add(new InsnNode(Opcodes.ICONST_0)); l.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object")); }
+        else l.add(new VarInsnNode(Opcodes.ALOAD, slots[arr]));
+        l.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "apkrun/HiddenApiJvm", m.name, m.name.equals("invoke")
+            ? "(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"
+            : "(Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;", false));
+        if (rt.getSort() == Type.VOID) { l.add(new InsnNode(Opcodes.POP)); l.add(new InsnNode(Opcodes.RETURN)); }
+        else {   // R8 narrows the Object result too, when every caller casts it
+            if (!rt.getDescriptor().equals("Ljava/lang/Object;")) l.add(new TypeInsnNode(Opcodes.CHECKCAST, rt.getInternalName()));
+            l.add(new InsnNode(Opcodes.ARETURN));
+        }
+        m.instructions.clear(); m.tryCatchBlocks.clear(); m.localVariables = null;
+        m.instructions.add(l); m.maxStack = 4; m.maxLocals = Math.max(m.maxLocals, slot);
+        return true;
+    }
+
+    /** Make the harness's member public when the app's copy of it is (R8 opened it), so the app's calls can reach it. */
+    static boolean widenMember(ClassNode h, ClassNode p, String[] r) {
+        if (h == null || p == null) return false;
+        int pa = -1;
+        if (r[3].equals("f")) { for (FieldNode f : p.fields) if (f.name.equals(r[1]) && f.desc.equals(r[2])) pa = f.access; }
+        else for (MethodNode m : p.methods) if (m.name.equals(r[1]) && m.desc.equals(r[2])) pa = m.access;
+        if (pa < 0 || (pa & Opcodes.ACC_PUBLIC) == 0) return false;
+        int mask = Opcodes.ACC_PRIVATE | Opcodes.ACC_PROTECTED;
+        if (r[3].equals("f")) { for (FieldNode f : h.fields) if (f.name.equals(r[1]) && f.desc.equals(r[2]) && (f.access & Opcodes.ACC_PUBLIC) == 0) { f.access = (f.access & ~mask) | Opcodes.ACC_PUBLIC; return true; } }
+        else for (MethodNode m : h.methods) if (m.name.equals(r[1]) && m.desc.equals(r[2]) && (m.access & Opcodes.ACC_PUBLIC) == 0) {
+            if (m.name.equals("<init>") || (m.access & Opcodes.ACC_PRIVATE) == 0) { m.access = (m.access & ~mask) | Opcodes.ACC_PUBLIC; return true; } }
+        return false;
+    }
+
     static int graft(String out, String lib, String appJar) throws IOException {
-        Map<String, byte[]> l = read(lib); int n = 0;
+        Map<String, byte[]> l = read(lib);
+        Map<String, ClassNode> hc = new HashMap<>(), ac = new HashMap<>();
+        Set<String> changed = new TreeSet<>();
         try (ZipFile app = new ZipFile(appJar)) {
-            for (Map.Entry<String, byte[]> e : l.entrySet()) {
-                if (!e.getKey().endsWith(".class")) continue;
-                ZipEntry ze = app.getEntry(e.getKey());
-                if (ze == null) continue;
-                try {
-                    ClassNode h, p;
-                    try (InputStream in = app.getInputStream(ze)) { p = node(in.readAllBytes()); }
-                    h = node(e.getValue());
-                    if ((h.access & Opcodes.ACC_INTERFACE) != (p.access & Opcodes.ACC_INTERFACE)) continue;
-                    Set<String> hm = new HashSet<>(), hf = new HashSet<>();
-                    for (MethodNode m : h.methods) hm.add(m.name + m.desc);
-                    for (FieldNode f : h.fields) hf.add(f.name);
-                    boolean changed = false, newStatic = false;
-                    for (FieldNode f : p.fields)
-                        if (hf.add(f.name)) { h.fields.add(f); changed = true; newStatic |= (f.access & Opcodes.ACC_STATIC) != 0; }
-                    MethodNode appInit = null;
-                    for (MethodNode m : p.methods) {
-                        if (m.name.equals("<clinit>")) { appInit = m; continue; }
-                        if (hm.add(m.name + m.desc)) { h.methods.add(m); changed = true; }
-                    }
-                    for (String i : p.interfaces) if (!h.interfaces.contains(i)) { h.interfaces.add(i); changed = true; }
-                    if (newStatic && appInit != null) {
-                        appInit.name = "apkrun$appClinit"; appInit.access = Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC;
-                        h.methods.add(appInit);
-                        MethodNode safe = new MethodNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC, "apkrun$appClinitSafe", "()V", null, null);
-                        LabelNode s0 = new LabelNode(), s1 = new LabelNode(), hd = new LabelNode(), end = new LabelNode();
-                        safe.instructions.add(s0);
-                        safe.instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, h.name, "apkrun$appClinit", "()V", (h.access & Opcodes.ACC_INTERFACE) != 0));
-                        safe.instructions.add(s1); safe.instructions.add(new JumpInsnNode(Opcodes.GOTO, end));
-                        safe.instructions.add(hd); safe.instructions.add(new InsnNode(Opcodes.POP));
-                        safe.instructions.add(end); safe.instructions.add(new InsnNode(Opcodes.RETURN));
-                        safe.tryCatchBlocks.add(new TryCatchBlockNode(s0, s1, hd, "java/lang/Throwable"));
-                        safe.maxStack = 1; safe.maxLocals = 0;
-                        h.methods.add(safe);
-                        MethodNode hc = null;
-                        for (MethodNode m : h.methods) if (m.name.equals("<clinit>")) hc = m;
-                        if (hc == null) {
-                            hc = new MethodNode(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
-                            hc.instructions.add(new InsnNode(Opcodes.RETURN)); h.methods.add(hc);
-                        }
-                        for (AbstractInsnNode i = hc.instructions.getFirst(); i != null; i = i.getNext())
-                            if (i.getOpcode() == Opcodes.RETURN)
-                                hc.instructions.insertBefore(i, new MethodInsnNode(Opcodes.INVOKESTATIC, h.name, "apkrun$appClinitSafe", "()V", (h.access & Opcodes.ACC_INTERFACE) != 0));
-                        hc.maxStack = Math.max(hc.maxStack, 1);
-                    }
-                    if (!changed) continue;
-                    // the app's methods carry no stack map frames (dex2jar output); verification is off when apps run
-                    h.version = Math.max(h.version & 0xFFFF, p.version & 0xFFFF);
-                    ClassWriter w = new ClassWriter(0); h.accept(w);
-                    e.setValue(w.toByteArray()); n++;
-                } catch (Throwable t) { /* keep the harness's class */ }
+            java.util.function.Function<String, ClassNode> H = n -> hc.computeIfAbsent(n, k -> {
+                byte[] b = l.get(k + ".class"); return b == null ? null : node(b); });
+            java.util.function.Function<String, ClassNode> A = n -> ac.computeIfAbsent(n, k -> {
+                try { ZipEntry ze = app.getEntry(k + ".class"); if (ze == null) return null;
+                      try (InputStream in = app.getInputStream(ze)) { return node(in.readAllBytes()); } } catch (IOException x) { return null; } });
+            // does the class (or a superclass) in this jar declare the member?
+            java.util.function.BiFunction<java.util.function.Function<String, ClassNode>, String[], String> where = (J, r) -> {
+                String c = r[0];
+                for (int k = 0; c != null && k < 32; k++) {
+                    ClassNode cn = J.apply(c); if (cn == null) return null;
+                    if (r[3].equals("f")) { for (FieldNode f : cn.fields) if (f.name.equals(r[1]) && f.desc.equals(r[2])) return c; }
+                    else for (MethodNode m : cn.methods) if (m.name.equals(r[1]) && m.desc.equals(r[2])) return c;
+                    for (String i : cn.interfaces) { ClassNode in = J.apply(i);
+                        if (in != null && !r[3].equals("f")) for (MethodNode m : in.methods) if (m.name.equals(r[1]) && m.desc.equals(r[2])) return i; }
+                    if (r[1].equals("<init>")) return null;   // constructors are not inherited
+                    c = cn.superName;
+                }
+                return null;
+            };
+            Deque<String[]> todo = new ArrayDeque<>();   // {owner, name, desc, "m"|"f"}
+            Set<String> used = new TreeSet<>();          // library classes the app's code names
+            java.util.function.Consumer<MethodNode> scan = m -> {
+                for (AbstractInsnNode i = m.instructions.getFirst(); i != null; i = i.getNext()) {
+                    if (i instanceof MethodInsnNode) { MethodInsnNode mi = (MethodInsnNode) i;
+                        if (l.containsKey(mi.owner + ".class")) { todo.add(new String[]{mi.owner, mi.name, mi.desc, "m"}); used.add(mi.owner); } }
+                    else if (i instanceof FieldInsnNode) { FieldInsnNode fi = (FieldInsnNode) i;
+                        if (l.containsKey(fi.owner + ".class")) { todo.add(new String[]{fi.owner, fi.name, fi.desc, "f"}); used.add(fi.owner); } }
+                    else if (i instanceof TypeInsnNode) { String t = ((TypeInsnNode) i).desc;
+                        if (l.containsKey(t + ".class")) used.add(t); }
+                }
+            };
+            // the app's own code (every class the harness's copy does not replace) is where the uses start
+            for (Enumeration<? extends ZipEntry> en = app.entries(); en.hasMoreElements();) {
+                String n = en.nextElement().getName();
+                if (!n.endsWith(".class") || l.containsKey(n)) continue;
+                ClassNode cn = A.apply(n.substring(0, n.length() - 6)); if (cn == null) continue;
+                for (MethodNode m : cn.methods) scan.accept(m);
+                if (cn.superName != null && l.containsKey(cn.superName + ".class")) used.add(cn.superName);
+                for (String i : cn.interfaces) if (l.containsKey(i + ".class")) used.add(i);
+                ac.remove(cn.name);   // keep memory flat: app classes are scanned once
             }
+            Set<String> seen = new HashSet<>();
+            Set<String> clinitFor = new HashSet<>();
+            while (!todo.isEmpty()) {
+                String[] r = todo.poll();
+                if (!seen.add(String.join(" ", r))) continue;
+                String hd0 = where.apply(H, r);
+                if (hd0 != null) {                                  // the harness's copy has it: is it as open as the app's?
+                    String ad = where.apply(A, r);
+                    if (ad != null && ad.equals(hd0) && widenMember(H.apply(hd0), A.apply(ad), r)) changed.add(hd0);
+                    continue;
+                }
+                String d = where.apply(A, r);                       // the app's copy: which class declares it
+                if (d == null || H.apply(d) == null) continue;      // nowhere, or inherited from the JDK
+                ClassNode h = H.apply(d), p = A.apply(d);
+                if (r[3].equals("f")) {
+                    for (FieldNode f : p.fields) if (f.name.equals(r[1]) && f.desc.equals(r[2])) {
+                        f.access &= ~Opcodes.ACC_FINAL; h.fields.add(f);
+                        if ((f.access & Opcodes.ACC_STATIC) != 0) clinitFor.add(d);
+                    }
+                } else {
+                    for (MethodNode m : p.methods) if (m.name.equals(r[1]) && m.desc.equals(r[2])) {
+                        m.access &= ~Opcodes.ACC_FINAL; h.methods.add(m); scan.accept(m);
+                    }
+                }
+                changed.add(d);
+            }
+            for (String d : clinitFor) {
+                ClassNode h = H.apply(d), p = A.apply(d);
+                MethodNode appInit = null;
+                for (MethodNode m : p.methods) if (m.name.equals("<clinit>")) appInit = m;
+                if (appInit == null) continue;
+                boolean itf = (h.access & Opcodes.ACC_INTERFACE) != 0;
+                appInit.name = "apkrun$appClinit"; appInit.access = Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC;
+                h.methods.add(appInit); scan.accept(appInit);
+                MethodNode safe = new MethodNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC, "apkrun$appClinitSafe", "()V", null, null);
+                LabelNode s0 = new LabelNode(), s1 = new LabelNode(), hd = new LabelNode(), end = new LabelNode();
+                safe.instructions.add(s0);
+                safe.instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, h.name, "apkrun$appClinit", "()V", itf));
+                safe.instructions.add(s1); safe.instructions.add(new JumpInsnNode(Opcodes.GOTO, end));
+                safe.instructions.add(hd); safe.instructions.add(new InsnNode(Opcodes.POP));
+                safe.instructions.add(end); safe.instructions.add(new InsnNode(Opcodes.RETURN));
+                safe.tryCatchBlocks.add(new TryCatchBlockNode(s0, s1, hd, "java/lang/Throwable"));
+                safe.maxStack = 1; safe.maxLocals = 0;
+                h.methods.add(safe);
+                MethodNode cl = null;
+                for (MethodNode m : h.methods) if (m.name.equals("<clinit>")) cl = m;
+                if (cl == null) { cl = new MethodNode(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null); cl.instructions.add(new InsnNode(Opcodes.RETURN)); h.methods.add(cl); }
+                for (AbstractInsnNode i = cl.instructions.getFirst(); i != null; i = i.getNext())
+                    if (i.getOpcode() == Opcodes.RETURN) cl.instructions.insertBefore(i, new MethodInsnNode(Opcodes.INVOKESTATIC, h.name, "apkrun$appClinitSafe", "()V", itf));
+                cl.maxStack = Math.max(cl.maxStack, 1);
+            }
+            // the closure may have pulled in more (fields used by an app clinit)
+            while (!todo.isEmpty()) {
+                String[] r = todo.poll();
+                if (!seen.add(String.join(" ", r)) || where.apply(H, r) != null) continue;
+                String d = where.apply(A, r);
+                if (d == null || H.apply(d) == null) continue;
+                ClassNode h = H.apply(d), p = A.apply(d);
+                if (r[3].equals("f")) { for (FieldNode f : p.fields) if (f.name.equals(r[1]) && f.desc.equals(r[2])) { f.access &= ~Opcodes.ACC_FINAL; h.fields.add(f); } }
+                else for (MethodNode m : p.methods) if (m.name.equals(r[1]) && m.desc.equals(r[2])) { m.access &= ~Opcodes.ACC_FINAL; h.methods.add(m); scan.accept(m); }
+                changed.add(d);
+            }
+            // R8 (allowaccessmodification) makes library classes public when it merges into them or moves code
+            // next to them: okhttp3.ConnectionPool implemented guava's package-private Splitter$Strategy, and the
+            // harness's copy failed with IllegalAccessError (wa_logger, 2026-12-12). Open what the app's copy opens.
+            for (String d : used) {
+                ClassNode h = H.apply(d), p = A.apply(d);
+                if (h == null || p == null || (h.access & Opcodes.ACC_PUBLIC) != 0 || (p.access & Opcodes.ACC_PUBLIC) == 0) continue;
+                h.access = (h.access & ~(Opcodes.ACC_PRIVATE | Opcodes.ACC_PROTECTED)) | Opcodes.ACC_PUBLIC;
+                for (InnerClassNode ic : h.innerClasses)
+                    if (ic.name.equals(d)) ic.access = (ic.access & ~(Opcodes.ACC_PRIVATE | Opcodes.ACC_PROTECTED)) | Opcodes.ACC_PUBLIC;
+                changed.add(d);
+            }
+        }
+        for (String d : changed) {
+            ClassNode h = hc.get(d);
+            // the app's methods carry no stack map frames (dex2jar output); verification is off when apps run
+            ClassWriter w = new ClassWriter(0); h.accept(w);
+            l.put(d + ".class", w.toByteArray());
         }
         try (ZipOutputStream z = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(out)))) {
             for (Map.Entry<String, byte[]> e : l.entrySet()) { z.putNextEntry(new ZipEntry(e.getKey())); z.write(e.getValue()); z.closeEntry(); }
         }
-        return n;
+        return changed.size();
     }
 
     public static void main(String[] a) throws Exception {
@@ -428,6 +580,46 @@ public class JarFix {
                 if (changed) { ClassWriter w = new ClassWriter(0); cn.accept(w); res.put(cls + ".class", w.toByteArray()); gmsFixed.add(cls); }
             } catch (Throwable t) { /* keep as is */ }
         }
+        // 8b. LSPosed HiddenApiBypass lifts Android's hidden-API limits by writing into ART's own objects through
+        //    Unsafe. On the JVM its static initialiser fails, and the app's Application.onCreate with it (Neo Store
+        //    2026-12-12: 0 of 16; the emulator runs it). The JVM has no such limits, so here its initialiser does
+        //    nothing and add/set/clearHiddenApiExemptions answer true, as they do on a phone after the bypass; invoke,
+        //    newInstance, getDeclaredMethods and the rest call apkrun.HiddenApiJvm, which does the same by reflection
+        //    (Neo Store's Application calls HiddenApiBypass.invoke).
+        List<String> bypassFixed = new ArrayList<>(), bypassLeft = new ArrayList<>();
+        byte[] hb = res.get("org/lsposed/hiddenapibypass/HiddenApiBypass.class");
+        if (hb != null) try {
+            ClassNode cn = node(hb);
+            for (MethodNode m : cn.methods) {
+                boolean init = m.name.equals("<clinit>");
+                boolean ex = m.name.endsWith("HiddenApiExemptions") && m.desc.endsWith(")Z") && (m.access & Opcodes.ACC_STATIC) != 0;
+                if (!init && !ex && (m.access & Opcodes.ACC_STATIC) != 0 && !JVM_TWINS.contains(m.name + m.desc)
+                        && (m.name.equals("invoke") || m.name.equals("newInstance")) && adaptTwin(m)) {
+                    bypassFixed.add(m.name + m.desc); continue;   // R8 changed the parameters (dropped an unused one, ...)
+                }
+                if (!init && !ex && (m.access & Opcodes.ACC_STATIC) != 0 && JVM_TWINS.contains(m.name + m.desc)) {
+                    // invoke, newInstance, getDeclaredMethods ...: the same thing with plain reflection (HiddenApiJvm)
+                    m.instructions.clear(); m.tryCatchBlocks.clear(); m.localVariables = null;
+                    Type[] at = Type.getArgumentTypes(m.desc); int slot = 0;
+                    for (Type t : at) { m.instructions.add(new VarInsnNode(t.getOpcode(Opcodes.ILOAD), slot)); slot += t.getSize(); }
+                    m.instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "apkrun/HiddenApiJvm", m.name, m.desc, false));
+                    m.instructions.add(new InsnNode(Type.getReturnType(m.desc).getOpcode(Opcodes.IRETURN)));
+                    m.maxStack = Math.max(slot, 2); m.maxLocals = Math.max(m.maxLocals, slot);
+                    bypassFixed.add(m.name + m.desc);
+                    continue;
+                }
+                if (!init && !ex) continue;
+                m.instructions.clear(); m.tryCatchBlocks.clear(); m.localVariables = null;
+                if (ex) m.instructions.add(new InsnNode(Opcodes.ICONST_1));
+                m.instructions.add(new InsnNode(ex ? Opcodes.IRETURN : Opcodes.RETURN));
+                m.maxStack = 1;
+                bypassFixed.add(m.name);
+            }
+            for (MethodNode m : cn.methods)
+                if ((m.access & Opcodes.ACC_STATIC) != 0 && !m.name.startsWith("<") && !bypassFixed.contains(m.name) && !bypassFixed.contains(m.name + m.desc))
+                    bypassLeft.add(m.name + m.desc);
+            if (!bypassFixed.isEmpty()) { ClassWriter w = new ClassWriter(0); cn.accept(w); res.put("org/lsposed/hiddenapibypass/HiddenApiBypass.class", w.toByteArray()); }
+        } catch (Throwable t) { bypassFixed.clear(); }
         // 7. max stack: dex2jar sometimes declares a max stack smaller than a block of the method needs (Compose's
         //    DerivedSnapshotState.currentRecord: NEW, DUP + 3 args with maxStack=3). With -Xverify:none the JVM does
         //    not reject the class but aborts the whole process later ("Internal Error (generateOopMap.cpp) Illegal
@@ -482,6 +674,7 @@ public class JarFix {
                 + ",\"max_stack_fixed\":" + maxFixed.size() + ",\"max_stack_examples\":" + js(maxFixed)
                 + ",\"relocated_from_kotlin\":" + moved.size() + ",\"relocated_examples\":" + js(new ArrayList<>(moved.keySet()))
                 + ",\"play_services_check\":" + gmsFixed.size()
+                + ",\"hidden_api_bypass\":" + !bypassFixed.isEmpty() + ",\"hidden_api_methods\":" + js(bypassFixed) + ",\"hidden_api_left\":" + js(bypassLeft)
                 + ",\"constructors_added\":" + ctorAdded.size() + ",\"constructor_examples\":" + js(ctorAdded)
                 + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
     }

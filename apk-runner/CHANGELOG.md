@@ -4,7 +4,7 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
-## 1.1.15 (2026-12-12)
+## 1.1.18 (2026-12-12)
 
 Videos of a run (`--video`), for the person who asked for the test. Every frame comes from the app under test;
 nothing is drawn from the source code.
@@ -31,6 +31,57 @@ nothing is drawn from the source code.
 - GitHub workflow: inputs `video` (default true) and `animations` (default false); ffmpeg and Pillow are installed on
   the runner; the videos are in the artifacts. CI checks both kinds.
 
+## 1.1.17 (2026-12-12)
+
+What the F-Droid corpus still found after 1.1.14, in the six apps it was re-run on: now 91 pass, 3 fail (was 68 and
+26), and every app starts (Neo Store 0 of 16 is now 16 of 16, wa_logger mobile 0 of 7 is 7 of 7). `samples/r8.apk`
+reproduces each case.
+
+- **Graft only what the app uses, never final.** The harness's guava/gson copy now gets exactly the members the app's
+  code uses and it lacks (`first-g3-*.jar` in the work dir). Copying every extra member broke the test runner itself
+  (Keep it up: R8 had made a method final that the harness's own subclass overrides). A static field added this way
+  is set by the app's own static initialiser, run after the harness's in try/catch.
+- **Opened as R8 opened it.** When the app's copy of a library class or method is public and the harness's is not
+  (wa_logger's okhttp `ConnectionPool` implemented guava's private `Splitter.Strategy`: `IllegalAccessError`), the
+  harness's copy is opened too.
+- **LSPosed HiddenApiBypass** writes into ART's own objects. Its static initialiser does nothing here, the exemption
+  methods answer true, and `invoke`, `newInstance`, `getDeclaredMethods` and the rest do the same job with plain
+  reflection (`apkrun.HiddenApiJvm`), also when R8 dropped or narrowed their parameters (Neo Store: R8 inlined
+  `setHiddenApiExemptions` into the app and left `invoke` without its class argument).
+- **Emulator: a screen marked secure** (`FLAG_SECURE`) cannot be captured, on a phone either. The screenshot step
+  says so instead of "screencap failed", and a scenario's screenshot step does not fail on it.
+- **Corpus summary:** stacks skip the JUnit preamble, and an app that does not start shows its prepare notes.
+
+## 1.1.16 (2026-12-12)
+
+- **Launcher screens open as a launcher opens them**: smoke started every activity with an empty Intent; a launcher icon
+  sends `ACTION_MAIN` + `CATEGORY_LAUNCHER`. Editor 1.98 (`org.billthefarmer.editor`, one of the pinned apps) switches
+  on `getIntent().getAction()` in `onCreate` and failed on the null action: a tool gap, not an app bug. Every activity
+  with a MAIN/LAUNCHER filter is now launched that way. The `launch` step takes `categories` (a list).
+
+## 1.1.15 (2026-12-12)
+
+Ideas taken from Gesher (an Android-on-Windows runtime; its own code is not used): its notes on packed apps, its list of
+stand-in methods each app called, its retry rule (a check that passes only on retry is intermittent, never a pass), its
+pinned e2e apps, its first-frame pixel checks and its `not_tested` functional status.
+
+- **Packed apps**: `py/engine.py` recognizes 360 Jiagu, Ijiami, Tencent Legu, Bangcle/SecNeo, Baidu, Alibaba mobisec, NQ
+  and APKProtect by their shell libraries (also in `assets/`) or stub classes in the dex. Such an app is `device_first`
+  (the workflow goes straight to the emulator) and its Robolectric failures are `SKIP [packed]`: its real code is
+  encrypted and only a native shell unpacks it. apkrun never unpacks, patches or bypasses it. `packer` in the JSON output.
+- **Fake answers in the report**: the service stubs of 1.1.11 now record each call the app makes; `report.txt` has a
+  `FAKE ANSWERS` line per scenario and in the summary, `report.json` a `fake_answers` field. Binds of Play services client
+  code to the simulated Play services are listed too. simapp calls `ConsumerIrManager.hasIrEmitter()` to cover it.
+- **Retry of failures**: each FAIL runs once more, alone in a new JVM (`APKRUN_RETRY_MAX`, default 8; `--no-retry`). Fails
+  again: FAIL, "reproducible". Passes: `WARN [flaky]` with the first failure kept, and a `FLAKY` line. The nightly corpus
+  lists `flaky` with the tool-suspect results.
+- **Coverage level**: a `COVERAGE` line and `coverage` in `report.json`: `launch`, `explored` or `functional` (a check of an
+  expected result passed); `functional_status` is `not_tested` below `functional`.
+- **Almost-empty screenshots** get a NOTE (under 0.5% non-background pixels, or under 150 text-like pixels). In
+  `--explore --screens` a tap that changes no text but 0.2%+ of the pixels (a caret alone is ~100 pixels) is "same text, but the picture changed", as on the emulator.
+- **Pinned apps** (`.github/ci/corpus_pinned.json`, `.github/workflows/pinned.yml`): 10 F-Droid apps pinned by version and
+  SHA-256 run on every change to the tool and are compared with a measured baseline; a regression turns CI red.
+- `check_samples.py` takes `report_contains` (lines a sample's report must have).
 ## 1.1.14 (2026-12-12)
 
 Fixes for what the F-Droid corpus run found in real apps (Shelter, wa_logger mobile, Forkyz). `samples/r8.apk`
