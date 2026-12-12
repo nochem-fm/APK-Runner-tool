@@ -455,7 +455,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 28   # bump when prepare() output changes, so cached work dirs are rebuilt (28: both lines merged, packer detection from main; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 28   # bump when prepare() output changes, so cached work dirs are rebuilt (28: both lines merged, packer detection from main, version 1.1.17; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -773,6 +773,11 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
         # empty (VLC MiniPlayerConfigureActivity: "lateinit property model" on an empty Intent was counted as an app FAIL)
         if any(WIDGET_CFG in f["actions"] for f in a.get("filters", [])):
             return {"action": WIDGET_CFG, "extras": {"appWidgetId": 1}}
+        # a launcher icon opens its activity with ACTION_MAIN + CATEGORY_LAUNCHER, never an empty Intent: Editor 1.98
+        # (org.billthefarmer.editor) switches on getIntent().getAction() in onCreate and crashed on null (pinned apps)
+        if any("android.intent.action.MAIN" in f["actions"] and "android.intent.category.LAUNCHER" in f["categories"]
+               for f in a.get("filters", [])):
+            return {"action": "android.intent.action.MAIN", "categories": ["android.intent.category.LAUNCHER"]}
         return {}
     for a in meta["activities"]:
         steps = [{"op": "launch", "activity": a["name"], "dump": True, **how(a)}] + ([{"op": "screenshot", "name": short(a["name"], pkg).strip(".")}] if screens else []) + [{"op": "rotate"}, {"op": "lifecycle_full"}]
