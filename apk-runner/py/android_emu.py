@@ -330,10 +330,17 @@ def _run(a):
     # Animations off, as UI test runners do: uiautomator dump waits for an idle UI, and every transition under TCG takes
     # seconds. Measured 2026-12-11 (OgenPlay): `uiautomator dump --compressed` was NOT faster (8.09 s vs 8.08 s) and lost
     # 6 of 10 clickable nodes, so the full dump stays. Persists in /data until `boot --fresh`; APKRUN_KEEP_ANIMATIONS=1 keeps them.
-    if not os.environ.get("APKRUN_KEEP_ANIMATIONS"):
+    # --animations turns them back on (scale 1, as on a phone): the --video recording then shows real transitions, and
+    # each tap costs more (uiautomator waits for an idle screen). The setting persists, so it is set either way.
+    if getattr(a, "animations", False):
+        adb("shell", "for k in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $k 1; done", timeout=60)
+        add("animations on", "PASS", "window/transition/animator scales = 1 (--animations, as on a phone): real transitions in the video, "
+            "slower taps" + ("" if kvm_fast() else " (no KVM: each transition takes seconds under software emulation)"))
+    elif not os.environ.get("APKRUN_KEEP_ANIMATIONS"):
         adb("shell", "for k in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $k 0; done", timeout=60)
-        add("animations off", "PASS", "window/transition/animator scales = 0 (faster screen reads; an app that depends on animations may look different)")
-    if a.explore and a.tap_wait > 4:
+        add("animations off", "PASS", "window/transition/animator scales = 0 (faster screen reads; an app that depends on animations may look different)"
+            + ("; the video shows screens jump instead of sliding (--animations keeps them)" if getattr(a, "video", False) else ""))
+    if a.explore and a.tap_wait > 4 and not getattr(a, "animations", False):
         log(f"tip: animations are off, so --tap-wait 4 is usually enough (now {a.tap_wait} s); a slow app may need the default 8")
     home_before = adb("shell", "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -1", timeout=60)[1].strip()
     if "ResolverActivity" in home_before:
@@ -410,6 +417,7 @@ def _run(a):
     adb("shell", "am", "broadcast", "-a", "android.intent.action.CLOSE_SYSTEM_DIALOGS", timeout=60)   # e.g. an old "isn't responding" dialog
     adb("shell", "input", "keyevent", "KEYCODE_WAKEUP"); adb("shell", "wm", "dismiss-keyguard")
     adb("shell", "input", "keyevent", "KEYCODE_HOME")   # so the screenshot never shows the previously tested app
+    if getattr(a, "video", False): rec_start(add)        # from the launch on: the start of the app is part of the video
     # Android kills a process that has not attached to the system 10 s after its fork (am_kill ... "start timeout",
     # PROC_START_TIMEOUT). Under software emulation a big APK misses that (Windroid, 227 MB, arm64-only via ARM
     # translation): the process appeared and was killed, and the report said "never appeared". Relaunch up to 3 times;
@@ -978,7 +986,92 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
     if time.time() >= t_end: add("explore time limit", "WARN", f"stopped after {minutes} min ({len(out)} taps); pass --explore-minutes to allow more")
     return out
 
+# ------------------------------------------------------------------ --video: a real screen recording
+REC_DIR = "/data/local/tmp/apkrun-rec"
+REC = {"on": False}
+
+def rec_start(add):
+    """Android's own screenrecord, in the background on the device, one file per 170 s (its limit is 180 s) until
+    rec_stop() removes the flag file. 720 px wide: the software encoder keeps up better, and phones play it."""
+    rc, o = adb("shell", "command -v screenrecord", timeout=30)
+    if "screenrecord" not in o:
+        add("screen recording", "WARN", "this system image has no screenrecord; the video will be a slideshow of the screenshots"); return
+    size = ""
+    wm = adb("shell", "wm size", timeout=30)[1].strip().splitlines()
+    m = re.search(r"(\d+)x(\d+)", wm[-1]) if wm else None   # last line: "Override size" when one is set
+    if m:
+        w, h = int(m.group(1)), int(m.group(2))
+        if w > 720: h = int(h * 720 / w) // 2 * 2; w = 720
+        size = f"--size {w}x{h} "
+    rate = os.environ.get("APKRUN_VIDEO_BITRATE", "2000000")
+    # at most APKRUN_VIDEO_PARTS parts (default 40 x 170 s, about 2 h): a recorder whose run was killed stops by itself
+    parts = int(os.environ.get("APKRUN_VIDEO_PARTS", "40"))
+    adb("shell", f"rm -f {REC_DIR}/on; pkill -INT screenrecord; rm -rf {REC_DIR}; mkdir -p {REC_DIR} && touch {REC_DIR}/on", timeout=30)
+    loop = (f"i=100; while [ -e {REC_DIR}/on ] && [ $i -lt {100 + parts} ]; do screenrecord {size}--bit-rate {rate} --time-limit 170 "
+            f"{REC_DIR}/part-$i.mp4 >> {REC_DIR}/rec.log 2>&1 || sleep 2; i=$((i+1)); done")
+    adb("shell", f"setsid nohup sh -c '{loop}' > /dev/null 2>&1 < /dev/null &", timeout=30)
+    # under software emulation screenrecord took more than 2 s to appear (2026-12-12): wait for it, up to 30 s
+    t0 = time.time()
+    while time.time() - t0 < 30:
+        if "started" in adb("shell", f"(pidof screenrecord >/dev/null || [ -e {REC_DIR}/part-100.mp4 ]) && echo started", timeout=30)[1]:
+            REC.update(on=True, t=time.time()); log("screen recording started (screenrecord on the device)"); return
+        time.sleep(2)
+    err = adb("shell", f"cat {REC_DIR}/rec.log", timeout=30)[1].strip()
+    adb("shell", f"rm -f {REC_DIR}/on; pkill -INT screenrecord; rm -rf {REC_DIR}", timeout=30)   # never leave a recorder behind
+    add("screen recording", "WARN", "screenrecord did not start within 30 s" + (f": {err[-300:]}" if err else "") + "; the video will be a slideshow of the screenshots")
+
+def rec_stop(out, add):
+    """Stop the recorder (SIGINT: screenrecord then finishes its MP4 properly), pull the parts, join and check them."""
+    import video
+    REC["on"] = False
+    adb("shell", f"rm -f {REC_DIR}/on; pkill -INT screenrecord", timeout=30)
+    for _ in range(20):
+        if not adb("shell", "pidof screenrecord", timeout=30)[1].strip(): break
+        time.sleep(1)
+    tmp = os.path.join(out, ".rec"); shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
+    names = sorted(n for n in adb("shell", f"ls {REC_DIR}", timeout=30)[1].split() if n.endswith(".mp4"))
+    parts = []
+    for n in names:
+        rc, o = adb("pull", f"{REC_DIR}/{n}", os.path.join(tmp, n), timeout=300)
+        if rc == 0: parts.append(os.path.join(tmp, n))
+    err = adb("shell", f"cat {REC_DIR}/rec.log", timeout=30)[1].strip()
+    adb("shell", f"rm -rf {REC_DIR}", timeout=30)
+    dest = os.path.join(out, "video.mp4")
+    if os.path.exists(dest): os.remove(dest)
+    path, note = video.join_parts(parts, dest)
+    shutil.rmtree(tmp, ignore_errors=True)
+    if not path:
+        add("screen recording", "WARN", note + (f" ({err[-300:]})" if err else "")); return None
+    ok, det = video.check_recording(path)
+    if not ok:
+        os.remove(path); add("screen recording", "WARN", det + "; the video will be a slideshow of the screenshots"); return None
+    fast, k = video.timelapse(path, os.path.join(out, "video-fast.mp4"), video.probe_seconds(path))
+    if fast: note = (note + "; " if note else "") + f"also video-fast.mp4: the same recording sped up {k:.0f}x (time-lapse, nothing cut)"
+    elif k: note = (note + "; " if note else "") + k
+    add("screen recording", "PASS", f"{path}   real recording of the device screen ({det}" + (f"; {note}" if note else "") + "). "
+        "Software rendering: frames can be few or jumpy; it is not how smooth the app is on a phone.")
+    return {"kind": "recording", "path": os.path.basename(path), "ok": True, "detail": det + (f"; {note}" if note else ""),
+            **({"fast": os.path.basename(fast), "speedup": round(k, 1)} if fast else {})}
+
+def emu_frames(out, res):
+    """slideshow frames from the emulator's screenshots, in run order, captioned with the result that took them"""
+    fr = [(os.path.join(out, "screen.png"), "after launch", None)]
+    for r in res:
+        s = r.get("screenshot")
+        if s: fr.append((s, r["name"] + ": " + (r.get("detail") or "").split("   screenshot:")[0], r["status"]))
+    return fr
+
+def make_video(a, out, res):
+    import video
+    v = rec_stop(out, lambda *x, **k: res.append({"name": x[0], "status": x[1], "detail": x[2] if len(x) > 2 else ""})) if REC["on"] else None
+    if v: return v
+    s = video.slideshow(emu_frames(out, res), os.path.join(out, "walkthrough.mp4"))
+    res.append({"name": "video (slideshow)", "status": "PASS" if s["ok"] else "WARN",
+                "detail": (os.path.join(out, os.path.basename(s["path"])) + "   " if s["ok"] else "") + s["detail"]})
+    return {"kind": "slideshow", "path": os.path.basename(s["path"]) if s["path"] else None, "ok": s["ok"], "detail": s["detail"]}
+
 def finish(a, apk, pkg, res, out, t0):
+    vid = make_video(a, out, res) if getattr(a, "video", False) else None
     P = sum(r["status"] == "PASS" for r in res); F = sum(r["status"] == "FAIL" for r in res); W = sum(r["status"] == "WARN" for r in res)
     st = load_state(); h = host_report()
     L = [f"APK: {os.path.basename(apk)}   package={pkg}   mode=android-emulator (REAL {ANDROID_NAME} / API {API} x86_64 google_apis, {'KVM' if kvm_usable() else 'software CPU emulation'})   apkrun {VERSION}",
@@ -988,7 +1081,8 @@ def finish(a, apk, pkg, res, out, t0):
         if r["status"] != "PASS" and r["detail"]:
             L += ["       " + l for l in r["detail"].splitlines()[:25]]
         elif r["detail"] and r["name"].startswith(("tap ", "a11y gesture", "system dialog", "accessibility", "keyboard", "typing",
-                                                   "open bundle", "wait screen", "busy screen", "explore", "default home")):
+                                                   "open bundle", "wait screen", "busy screen", "explore", "default home",
+                                                   "screen recording", "video", "animations")):
             # what a tap or gesture DID is the result itself: show it for PASS too (it was only in report.json)
             L.append("       " + r["detail"].splitlines()[0][:300])
     gl = guard_log(); deferred = gl.count("WATCHDOG_DEFERRED")
@@ -1003,10 +1097,12 @@ def finish(a, apk, pkg, res, out, t0):
     L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn   wall {time.time()-t0:.1f}s", "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
     text = "\n".join(L); open(os.path.join(out, "report.txt"), "w").write(text + "\n")
     json.dump({"tool": "apkrun", "tool_version": VERSION, "schema_version": REPORT_SCHEMA,
-               "apk": apk, "package": pkg, "mode": "android-emulator", "android_api": API, "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
+               "apk": apk, "package": pkg, "mode": "android-emulator", "android_api": API, "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED, **({"video": vid} if vid else {})}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
     import report_html
     report_html.write(out)
-    print(text); print(f"\nreports: {out}/report.txt , report.json , report.html , logcat.txt , screen.png" + (" , screens/tap-*.png" if os.path.isdir(os.path.join(out, "screens")) else ""))
+    print(text); print(f"\nreports: {out}/report.txt , report.json , report.html , logcat.txt , screen.png" + (" , screens/tap-*.png" if os.path.isdir(os.path.join(out, "screens")) else "")
+          + (f" , {vid['path']} ({'real screen recording' if vid['kind'] == 'recording' else 'slideshow of the screenshots, NOT a recording'})" if vid and vid.get("ok") else "")
+          + (f" , {vid['fast']} (the same recording sped up {vid['speedup']}x)" if vid and vid.get("fast") else ""))
     return 1 if F else 0
 
 def status(a=None):

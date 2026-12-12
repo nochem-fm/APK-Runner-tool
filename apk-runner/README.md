@@ -305,6 +305,18 @@ process-alive check, **did the app close its own activity** (`wm_finish_activity
 (main, system, crash, events buffers), tap steps, screenshot, `su 0 id` check. Pass `--package` (from `apkrun inspect`): it makes
 repeated runs fast. Use a tool-call timeout of 600 s: a first install + launch took 5-7 min. Report format as above (`report.txt`, `report.json`, `logcat.txt`, `screen.png`).
 
+### Video (`--video`, `--animations`)
+`apkrun android run app.apk --video` records the device screen with Android's `screenrecord` from the launch to the end
+of the run (720 px wide, one part per 170 s, joined with ffmpeg) -> `video.mp4`, checked for length and for an all-black
+picture; a recording longer than 135 s also gets `video-fast.mp4`, the same recording sped up evenly to about 90 s
+(nothing cut). If that fails, `walkthrough.mp4` instead: a slideshow of the run's screenshots. `apkrun smoke/run ... --video`
+(Robolectric, implies `--screens`) always makes the slideshow: Robolectric renders single frames, there is nothing to
+record. Each slideshow frame is a real screenshot with a caption (what was tapped, what happened) and the line
+"NOT a screen recording". `report.json` has `video` (`kind`: `recording` | `slideshow`). Needs ffmpeg for MP4 (else an
+animated GIF with Pillow; else none, with the reason in the report). `--animations` keeps the emulator's animation scales at 1
+(default: 0, faster taps) so the recording shows real transitions. `python3 py/video.py slideshow REPORT_DIR` makes the
+slideshow again from an existing report folder of either backend.
+
 ### Scenarios on the emulator (`--scenarios file.json`)
 `apkrun android run app.apk --scenarios file.json` runs the scenario format above on the real device, after the launch
 check: each scenario starts with the app stopped, steps wait for the screen (or the device state) instead of a fixed

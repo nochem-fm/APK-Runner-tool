@@ -45,6 +45,11 @@ gh api repos/OWNER/REPO/actions/jobs/JOB_ID/logs | grep -E "\[(PASS|FAIL|WARN|SK
 - The **job log** prints the same report. A Claude session whose network cannot download artifacts can still read the
   job log through the API (above), so it gets the whole report.
 - The **artifacts** `apkrun-robolectric` and `apkrun-emulator` hold `report.json`, the screenshots (`screens/`) and logcat.
+- **Videos** (input `video`, on by default) are in the same artifacts: the emulator's `video.mp4` is a real recording of
+  its screen (Android's `screenrecord`); Robolectric's `walkthrough.mp4` is a captioned slideshow of its screenshots, not
+  a recording. `report.json` says which (`video.kind`). Videos are not printed into the job log: a session that cannot
+  download artifacts tells the user where to find them. Input `animations: true` keeps the emulator's animations on, so
+  the recording shows real transitions (each tap is slower; ask the user first).
 - The **screenshots are also in the job log**, as base64 lines (step "Screenshots in the log"), so a Claude session
   that cannot download artifacts still sees them:
   ```
@@ -88,7 +93,8 @@ jobs:
 Inputs: `apk` (required), `apk-artifact`, `report-name` (artifact name prefix), `backend` (`auto`, `robolectric`, `emulator`, `both`), `scenarios`
 (scenario JSON, run on both backends), `api` (Robolectric, 28 to 36), `emulator-api` (30 = Android 11, default; 34 = Android 14, its image installed by the
 runner's own sdkmanager), `locale`, `explore` (emulator taps, 0 = launch only),
-`explore-minutes`, `screens-in-log` (KB of screenshots printed in the log, 0 = off), `tool-ref` (branch, tag or
+`explore-minutes`, `screens-in-log` (KB of screenshots printed in the log, 0 = off), `video` (default true),
+`animations` (emulator, default false), `tool-ref` (branch, tag or
 commit of this repository). Outputs: `robolectric` and `emulator`, the
 one-line counts.
 
