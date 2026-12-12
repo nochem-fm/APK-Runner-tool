@@ -4,6 +4,24 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.21 (2026-12-12)
+
+The third way, from the session itself.
+
+- **`apkrun env` checks GitHub access.** It looks for a GitHub client (`gh`, or `GH_TOKEN` / `GITHUB_TOKEN`) and a
+  repository the session may push to (git checkouts here, or `--repo`; the tool's own repository only when named), and
+  prints `GITHUB ROUTE: AVAILABLE` or why not. When it is available, the Hebrew sentence for the user offers the GitHub
+  emulator and asks for a yes; when the sandbox is weak and it is not, the sentence says why. `--no-github` skips the
+  check; nothing is checked inside GitHub Actions.
+- **`apkrun github check|run|result`.** `run` pushes a temporary branch `apkrun-test/<time>` with the app in `.apkrun/`
+  and a one-off workflow that runs only on that branch and calls `apk-test.yml` (options: `--backend`, `--emulator-api`,
+  `--animations`, `--scenarios`, `--locale`, `--explore`, `--no-video`), waits `--wait` s, and writes each job's log, its
+  report lines (boot errors included) and the screenshots read back from the log to `apkrun-report/<app>/github/`.
+  `result` keeps waiting for a longer run. The commit is built from the default branch's trees only, so a big
+  repository costs nothing to download. The branch is deleted at the end where the session may delete branches;
+  where it may not (a Claude Code session's git proxy refuses deletes), the report says so and links the branches page.
+- README, START_HERE.md and docs/GITHUB_ACTIONS.md describe it.
+
 ## 1.1.20 (2026-12-12)
 
 From a field report (ChargeGuard, a root app that limits the charging current: built with the deps' toolchain, tested on

@@ -29,7 +29,13 @@ That is all: it calls the reusable workflow in this repository, which downloads 
 
 - **By push:** put the app at `apk-test/app.apk` (any branch) and push. The test starts by itself.
 - **By hand:** Actions > APK test > Run workflow; choose the file, the backend, scenarios and locale.
-- **From a Claude session** (with `gh` or the GitHub API):
+- **From a Claude session, the short way:** `apkrun env` says whether the session can (`GITHUB ROUTE:`): a `gh` client or
+  `GH_TOKEN`, and a repository of yours it may push to (a git checkout in the session, or `--repo OWNER/REPO`). With your
+  yes, `python3 apkrun github run app.apk` pushes a temporary branch `apkrun-test/<time>` holding the app and a one-off
+  workflow that calls this one, waits, reads the reports and screenshots back from the job logs and deletes the branch.
+  Nothing has to be copied into your repository first. `apkrun github check` runs only the check; `apkrun github result`
+  keeps waiting for a run that took longer than `--wait`.
+- **From a Claude session, by hand** (with `gh` or the GitHub API):
 
 ```sh
 gh api -X POST repos/OWNER/REPO/actions/workflows/apk-test.yml/dispatches \

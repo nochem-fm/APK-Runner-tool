@@ -8,9 +8,20 @@ python3 apkrun env
 ```
 It measures this sandbox (CPU, RAM, KVM, free disk) and prints which tool to use.
 
+`apkrun env` also checks the THIRD WAY: whether this session can run the app on GitHub Actions (a `gh` client or a
+GH_TOKEN, and a repository of the user's it may push to, not APK-Runner-tool itself). Its `GITHUB ROUTE:` line says
+AVAILABLE or why not.
+
 ## Step 2: IMMEDIATELY tell the user, in Hebrew, which tool you use and why
 Use the Hebrew sentence that `apkrun env` prints ("TELL THE USER FIRST"). Do this as the first message,
 before downloads, builds or tests. One or two sentences, include the real numbers.
+When `GITHUB ROUTE: AVAILABLE`, that sentence already offers the GitHub emulator and asks for a yes. Do not push before
+the user's yes. After it: `python3 apkrun github run app.apk --repo OWNER/REPO` (from `env`; add `--backend emulator`,
+`--emulator-api 34`, `--animations`, `--scenarios f.json`, `--locale he` as asked). It pushes a temporary branch
+`apkrun-test/...` with the app and a one-off workflow, waits up to `--wait` s (default 240), then reads the reports and the
+screenshots back from the job logs into `apkrun-report/<app>/github/` and deletes the branch. If it prints STILL RUNNING,
+call `python3 apkrun github result` again (each call waits again). Look at the PNGs and send them, as for the other ways.
+Videos and logcat stay in the run's artifacts: give the user the run's link for them.
 
 ## Step 3: use the chosen tool
 - `robolectric` (weak sandbox, the usual case): `apkrun smoke app.apk --locale he --screens` / `apkrun run app.apk scen.json`.
@@ -23,12 +34,10 @@ before downloads, builds or tests. One or two sentences, include the real number
   say so and fall back to Robolectric. Never report "tested" for something that did not run.
 
 - A real device is needed but `apkrun env` says `robolectric` (weak sandbox): use **GitHub Actions** instead of the
-  session's emulator. Any repository can call `.github/workflows/apk-test.yml` of this repo (copy
-  `templates/apk-test.yml`); GitHub's runners have KVM, so Android 11 boots in about 40 s. Trigger it with
-  `gh api -X POST repos/OWNER/REPO/actions/workflows/apk-test.yml/dispatches -f ref=BRANCH -f 'inputs[apk]=PATH'`
-  and read the report from the job log (`gh api repos/OWNER/REPO/actions/jobs/JOB_ID/logs`): artifacts may not
-  download through the sandbox's proxy. Pushing or dispatching in the user's repository needs their yes.
-  Details: `docs/GITHUB_ACTIONS.md`.
+  session's emulator, with `apkrun github run` (Step 2) when `GITHUB ROUTE: AVAILABLE`. GitHub's runners have KVM, so
+  Android 11 boots in about 40 s. Pushing to the user's repository needs their yes. When the route is not available,
+  say why (the `GITHUB ROUTE` line) and that the user can copy `templates/apk-test.yml` to their own repository, or open
+  the session on one of their repositories too. Details: `docs/GITHUB_ACTIONS.md`.
 
 ## Practical
 - `setup` runs automatically on the first `smoke`/`run`/`inspect` (about 20-40 s, downloads from the GitHub release). No need to call it.

@@ -270,6 +270,18 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $LIBS e2fsprogs
           if [ "${{ inputs.video }}" = "true" ]; then sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg python3-pil fonts-dejavu-core || true; fi
 
+      - name: Free disk space (with KVM the emulator builds its own /data and needs 8 GB free after setup)
+        run: |
+          # Private repositories get 2-CPU runners with about 14 GB of disk: after the SDK download less than 8 GB
+          # was left, so apkrun fell back to a pre-made /data image, which never boots with KVM (zygote restart loop).
+          avail() { df --output=avail -BG "$HOME" | tail -1 | tr -dc 0-9; }
+          echo "free before: $(avail) GB"
+          if [ "$(avail)" -lt 20 ]; then
+            sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/local/lib/android/sdk/ndk \
+              /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift || true
+          fi
+          echo "free after: $(avail) GB"
+
       - name: apkrun android setup
         working-directory: tool/apk-runner
         run: python3 apkrun android setup
