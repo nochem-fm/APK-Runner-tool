@@ -452,7 +452,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 23   # bump when prepare() output changes, so cached work dirs are rebuilt (23: JarFix 8b HiddenApiBypass; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 24   # bump when prepare() output changes, so cached work dirs are rebuilt (24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))

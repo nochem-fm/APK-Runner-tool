@@ -23,7 +23,8 @@ reproduces each one; before this version it had 6 fail (its Application did not 
   guava's private `Splitter.Strategy`, `IllegalAccessError`), the harness's copy is opened too.
 - **LSPosed HiddenApiBypass** (Neo Store: 0 of 16) writes into ART's own objects, so its static initialiser failed
   on the JVM and the app's `Application.onCreate` with it. Here it does nothing and reports success: the JVM has no
-  hidden-API limits to lift.
+  hidden-API limits to lift. Its `invoke`, `newInstance`, `getDeclaredMethods` and the rest do the same job with
+  plain reflection (`apkrun.HiddenApiJvm`): Neo Store's Application calls `invoke` directly.
 - **Emulator: a screen marked secure** (`FLAG_SECURE`) cannot be captured, on a phone either. The screenshot step
   says so instead of "screencap failed", and a scenario's screenshot step does not fail on it.
 - **A provider declared `android:enabled="false"`** (the app turns it on itself) got a default ProviderInfo, so

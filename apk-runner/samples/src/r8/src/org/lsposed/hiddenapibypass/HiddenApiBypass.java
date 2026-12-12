@@ -1,6 +1,6 @@
 package org.lsposed.hiddenapibypass;
 
-/** stands for LSPosed HiddenApiBypass (Neo Store): its static initialiser reads ART's object layout, which the JVM lacks */
+/** stands for LSPosed HiddenApiBypass (Neo Store): it reads ART's object layout, which the JVM lacks */
 public final class HiddenApiBypass {
     private static final long ART_OFFSET;
     static {
@@ -8,4 +8,10 @@ public final class HiddenApiBypass {
         ART_OFFSET = 8;
     }
     public static boolean addHiddenApiExemptions(String... prefixes) { return ART_OFFSET > 0; }
+    /** the real one finds the method through ART's ArtMethod array with Unsafe.getLong */
+    public static Object invoke(Class<?> clazz, Object thiz, String methodName, Object... args) throws Exception {
+        Object unsafe = null;
+        if (ART_OFFSET > 0) unsafe.hashCode();
+        return null;
+    }
 }

@@ -194,6 +194,16 @@ public class JarFix {
      * was overridden by the harness's own subclass (IncompatibleClassChangeError, ImmutableList$Itr, Keep it up).
      * A static field added this way is set by the app's static initialiser, run after the harness's in try/catch.
      */
+    /** name+descriptor of each method apkrun.HiddenApiJvm has: the HiddenApiBypass methods it stands in for */
+    static final Set<String> JVM_TWINS = new HashSet<>(Arrays.asList(
+        "invoke(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+        "newInstance(Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;",
+        "getDeclaredMethods(Ljava/lang/Class;)Ljava/util/List;",
+        "getDeclaredMethod(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+        "getDeclaredConstructor(Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/reflect/Constructor;",
+        "getInstanceFields(Ljava/lang/Class;)Ljava/util/List;",
+        "getStaticFields(Ljava/lang/Class;)Ljava/util/List;"));
+
     /** Make the harness's member public when the app's copy of it is (R8 opened it), so the app's calls can reach it. */
     static boolean widenMember(ClassNode h, ClassNode p, String[] r) {
         if (h == null || p == null) return false;
@@ -517,7 +527,9 @@ public class JarFix {
         // 8b. LSPosed HiddenApiBypass lifts Android's hidden-API limits by writing into ART's own objects through
         //    Unsafe. On the JVM its static initialiser fails, and the app's Application.onCreate with it (Neo Store
         //    2026-12-12: 0 of 16; the emulator runs it). The JVM has no such limits, so here its initialiser does
-        //    nothing and add/set/clearHiddenApiExemptions answer true, as they do on a phone after the bypass.
+        //    nothing and add/set/clearHiddenApiExemptions answer true, as they do on a phone after the bypass; invoke,
+        //    newInstance, getDeclaredMethods and the rest call apkrun.HiddenApiJvm, which does the same by reflection
+        //    (Neo Store's Application calls HiddenApiBypass.invoke).
         List<String> bypassFixed = new ArrayList<>();
         byte[] hb = res.get("org/lsposed/hiddenapibypass/HiddenApiBypass.class");
         if (hb != null) try {
@@ -525,6 +537,17 @@ public class JarFix {
             for (MethodNode m : cn.methods) {
                 boolean init = m.name.equals("<clinit>");
                 boolean ex = m.name.endsWith("HiddenApiExemptions") && m.desc.endsWith(")Z") && (m.access & Opcodes.ACC_STATIC) != 0;
+                if (!init && !ex && (m.access & Opcodes.ACC_STATIC) != 0 && JVM_TWINS.contains(m.name + m.desc)) {
+                    // invoke, newInstance, getDeclaredMethods ...: the same thing with plain reflection (HiddenApiJvm)
+                    m.instructions.clear(); m.tryCatchBlocks.clear(); m.localVariables = null;
+                    Type[] at = Type.getArgumentTypes(m.desc); int slot = 0;
+                    for (Type t : at) { m.instructions.add(new VarInsnNode(t.getOpcode(Opcodes.ILOAD), slot)); slot += t.getSize(); }
+                    m.instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "apkrun/HiddenApiJvm", m.name, m.desc, false));
+                    m.instructions.add(new InsnNode(Type.getReturnType(m.desc).getOpcode(Opcodes.IRETURN)));
+                    m.maxStack = Math.max(slot, 2); m.maxLocals = Math.max(m.maxLocals, slot);
+                    bypassFixed.add(m.name);
+                    continue;
+                }
                 if (!init && !ex) continue;
                 m.instructions.clear(); m.tryCatchBlocks.clear(); m.localVariables = null;
                 if (ex) m.instructions.add(new InsnNode(Opcodes.ICONST_1));
