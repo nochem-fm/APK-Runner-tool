@@ -1,0 +1,19 @@
+# Test branch only: runs ChargeGuard (apk-test/app.apk) on a real emulator through the reusable workflow.
+name: APK test (ChargeGuard)
+
+on:
+  push:
+    branches: [test/chargeguard]
+    paths: ["apk-test/**", ".github/workflows/apk-test-chargeguard.yml"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    uses: ./.github/workflows/apk-test.yml
+    with:
+      apk: apk-test/app.apk
+      backend: emulator
+      emulator-api: 34
+      scenarios: apk-test/chargeguard-emu.json
+      explore: 25
+      tool-ref: main

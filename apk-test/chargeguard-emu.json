@@ -1,0 +1,38 @@
+{"locale":"he","scenarios":[
+ {"name":"emu: home screen, nothing running","steps":[
+   {"op":"launch_main"},
+   {"op":"assert_text","id":"status_title","equals":"ההגנה כבויה"},
+   {"op":"assert_text","id":"limit_value","equals":"1000 mA"},
+   {"op":"screenshot","name":"emu-home"}
+ ]},
+ {"name":"emu: charger plugged, start guard (app asks for root)","steps":[
+   {"op":"sim_battery","level":55,"charging":true},
+   {"op":"launch_main"},
+   {"op":"click","id":"btn_toggle"},
+   {"op":"wait","ms":6000},
+   {"op":"assert_text","id":"btn_toggle","equals":"עצור הגנה"},
+   {"op":"assert_text","id":"status_title","regex":"מנטר|זרם גבוה, ללא root|מוגבל|מגביל זרם…"},
+   {"op":"screenshot","name":"emu-guard-on"},
+   {"op":"dump"}
+ ]},
+ {"name":"emu: charger unplugged while guard runs","steps":[
+   {"op":"launch_main"},
+   {"op":"sim_battery","level":54,"charging":false},
+   {"op":"wait","ms":4000},
+   {"op":"screenshot","name":"emu-unplugged"}
+ ]},
+ {"name":"emu: limit buttons","steps":[
+   {"op":"launch_main"},
+   {"op":"click","id":"btn_plus"},
+   {"op":"assert_text","id":"limit_value","equals":"1100 mA"},
+   {"op":"click","id":"btn_minus"},
+   {"op":"assert_text","id":"limit_value","equals":"1000 mA"}
+ ]},
+ {"name":"emu: stop guard","steps":[
+   {"op":"launch_main"},
+   {"op":"click","id":"btn_toggle"},
+   {"op":"wait","ms":3000},
+   {"op":"assert_text","id":"btn_toggle","equals":"הפעל הגנה"},
+   {"op":"screenshot","name":"emu-stopped"}
+ ]}
+]}
