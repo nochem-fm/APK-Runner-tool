@@ -30,7 +30,7 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 
 | op | fields |
 |---|---|
-| launch_main / launch | `activity` (".Name" or full), `extras`, `action` |
+| launch_main / launch | `activity` (".Name" or full), `extras`, `action`, `categories` (list) |
 | click / set_text / assert_exists | view by `id` (resource name or 0xHEX), `text` (contains) or `desc`; set_text also `value` |
 | assert_text | optional view selector + `equals` / `contains` / `regex` (no selector = all text on screen) |
 | assert_activity_started / assert_toast / assert_log | `activity` / `contains` / `contains` |
