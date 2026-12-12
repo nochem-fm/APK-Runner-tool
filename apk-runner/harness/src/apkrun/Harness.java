@@ -619,6 +619,7 @@ public class Harness {
         in.setClassName(RuntimeEnvironment.getApplication(), cls.getName());
         applyExtras(in, st);
         if (st.has("action")) in.setAction(str(st, "action"));
+        if (st.has("categories")) for (JsonElement c : st.getAsJsonArray("categories")) in.addCategory(c.getAsString());
         ctl = Robolectric.buildActivity(cls, in);
         activity = ctl.get();
         events.add("launching " + cls.getName());

@@ -31,10 +31,9 @@
    "source": "https://github.com/billthefarmer/editor",
    "why": "A text editor: a full-window EditText, menus, SharedPreferences, files; pure Java.",
    "expect": {
-    "pass": 4,
-    "fail": 1
-   },
-   "knownFailure": "Editor.onCreate switches on the launch Intent's action, which smoke leaves null (a phone's launcher sends ACTION_MAIN): probably a tool gap, to fix in apkrun."
+    "pass": 5,
+    "fail": 0
+   }
   },
   {
    "package": "org.billthefarmer.currency",

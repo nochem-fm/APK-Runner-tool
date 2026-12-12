@@ -4,6 +4,13 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.16 (2026-12-12)
+
+- **Launcher screens open as a launcher opens them**: smoke started every activity with an empty Intent; a launcher icon
+  sends `ACTION_MAIN` + `CATEGORY_LAUNCHER`. Editor 1.98 (`org.billthefarmer.editor`, one of the pinned apps) switches
+  on `getIntent().getAction()` in `onCreate` and failed on the null action: a tool gap, not an app bug. Every activity
+  with a MAIN/LAUNCHER filter is now launched that way. The `launch` step takes `categories` (a list).
+
 ## 1.1.15 (2026-12-12)
 
 Ideas taken from Gesher (an Android-on-Windows runtime; its own code is not used): its notes on packed apps, its list of
