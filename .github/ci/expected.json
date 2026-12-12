@@ -30,6 +30,10 @@
     "--explore"
    ],
    "report": "gestures",
+   "report_contains": [
+    "Button \"Blue\" -> same text, but the picture changed",
+    "COVERAGE EXPLORED"
+   ],
    "expect": {
     "pass": 5,
     "fail": 0,

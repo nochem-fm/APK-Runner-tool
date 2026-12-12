@@ -750,11 +750,11 @@ def run_timeout(scenarios, timeout):
             + ("" if timeout else " (--timeout to change)") + ". Progress lines follow; if the run is lost, the same command with --resume runs only what is missing.")
     return t
 
-def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=False, resume=False):
+def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=False, resume=False, run_name="run"):
     need_setup(api)
     timeout = run_timeout(scenarios, timeout)
     cfg = make_cfg(wd, meta, api, locale, screens)
-    run_dir = os.path.join(wd, "run"); res_dir = os.path.join(run_dir, "results")
+    run_dir = os.path.join(wd, run_name); res_dir = os.path.join(run_dir, "results")
     scen_p = os.path.join(run_dir, "scenarios.json")
     done = []
     if resume and os.path.exists(scen_p):
@@ -1136,11 +1136,15 @@ def render(meta, results, api, locale, dur, mode):
             if r.get(key): L.append(f"       {key}: {r[key]}")
         for l in [x for x in r.get("logs", []) if not x.startswith(("D/", "V/")) and not any(n in x for n in LOG_NOISE)][:8]:
             L.append(f"       log {l}")
+    FL = [r["name"] for r in results if r.get("category") == "flaky"]
+    if FL:
+        L += ["", f"FLAKY ({len(FL)}): failed once, passed when run again alone (intermittent; not a plain pass, not a proven bug): " + "; ".join(FL[:8])]
     if NR:
         L += ["", f"NOT RUN ({NR}): the whole run reached its time limit before these scenarios started (they are not failures). "
               "Run the same command again with --resume: only these run, the results above are kept."]
     L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn (simulator limit or out of context, check manually), {S - NR} skipped (native code)" + (f", {NR} NOT RUN (time limit: add --resume)" if NR else "") + f"   total {len(results)}   wall {dur:.1f}s",
           "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
+    if meta.get("coverage"): L.append("COVERAGE " + meta["coverage"]["text"])
     fake = fake_answers(results)
     if fake:
         L.append(f"FAKE ANSWERS: {sum(1 for r in results if r.get('fake_answers'))} scenario(s) got answers from simulated system "
@@ -1171,7 +1175,7 @@ def finish(args, meta, results, dur, mode, api, locale, jvm_out):
     open(os.path.join(out, "report.txt"), "w").write(text + "\n")
     json.dump({"tool": "apkrun", "tool_version": VERSION, "schema_version": REPORT_SCHEMA,
                "apk": meta["apk"], "package": meta["package"], "mode": mode, "api": api, "locale": locale, "summary": {"pass": P, "fail": F, "skip": S, "warn": sum(r["status"] == "WARN" for r in results)},
-               "not_tested": NOT_TESTED, "meta": meta, "results": results}, open(os.path.join(out, "report.json"), "w"), ensure_ascii=False, indent=1)
+               "not_tested": NOT_TESTED, "coverage": meta.get("coverage"), "meta": meta, "results": results}, open(os.path.join(out, "report.json"), "w"), ensure_ascii=False, indent=1)
     open(os.path.join(out, "jvm-output.txt"), "w").write(jvm_out)
     src_s = os.path.join(workdir(meta['apk']), "run", "results", "screens")
     if os.path.isdir(src_s):
@@ -1222,6 +1226,62 @@ def service_permissions(wd, meta):
     except Exception as e:
         log("could not read service permissions:", e)
 
+ASSERT_OPS = {"assert_activity_started", "assert_exists", "assert_log", "assert_shell", "assert_text", "assert_toast", "equals"}
+ACT_OPS = {"click", "set_text", "drag", "back", "call"}   # what a user (or the app's caller) does; smoke's own receiver/service steps are not
+
+def coverage(scenarios, results):
+    """How deep the run went, so a launch-only PASS is not read as "the app works" (Gesher's e2e report keeps every smoke
+    result `not_tested` for function until a check of an expected result passed). launch: screens opened, nothing used;
+    explored: buttons were tapped (explore / click steps) but nothing checked what they did; functional: at least one
+    check of an expected result (assert_*, call ... expect) passed after using the app."""
+    taps = sum(1 for r in results for k, v in (r.get("extra") or {}).items() if k.startswith("explore_")
+               for line in v if str(line).startswith("#"))
+    acts = checks_ok = checks_bad = 0
+    for s, r in zip(scenarios, results):
+        steps = s.get("steps", [])
+        acts += sum(st.get("op") in ACT_OPS for st in steps)
+        n = sum(st.get("op") in ASSERT_OPS or (st.get("op") == "call" and "expect" in st) for st in steps)
+        if r.get("status") == "PASS": checks_ok += n
+        elif n: checks_bad += 1
+    level = "functional" if checks_ok else "explored" if taps or acts else "launch"
+    text = {"launch": "LAUNCH ONLY: screens were opened and closed, nothing was tapped or checked. PASS here means 'did not "
+                      "crash on opening', not 'works'. Add --explore, or a scenario with assert steps, to use the app.",
+            "explored": f"EXPLORED: {taps} tap(s)/gesture(s) by --explore and {acts} scripted action(s), but no step checked an "
+                        "expected result: what the taps did is in the tap lines, whether it was right is not tested.",
+            "functional": f"FUNCTIONAL: {checks_ok} check(s) of an expected result passed" + (f", {checks_bad} scenario(s) with checks failed" if checks_bad else "")
+                          + f" ({taps} explore tap(s), {acts} scripted action(s)). Only the checked flows are tested, not the whole app."}[level]
+    return {"level": level, "explore_taps": taps, "actions": acts, "checks_passed": checks_ok, "scenarios_with_failed_checks": checks_bad,
+            "functional_status": "tested" if level == "functional" else "not_tested", "text": text}
+
+RETRY_SKIP = {"not_run", "manifest", "vendor-api", "native", "packed", "hang"}   # deterministic, or too slow to repeat
+
+def retry_failures(wd, meta, scenarios, results, api, locale, xmx, args):
+    """Run every FAIL once more, alone in a new JVM (Gesher does the same with its checks: a check that passes only on
+    its retry is reported as intermittent, never as an ordinary pass). FAIL again: reproducible, stays FAIL. PASS now:
+    WARN [flaky] with the first failure kept: a race or timing bug in the app, or the result depended on an earlier
+    scenario in the same JVM (a tool effect). Off with --no-retry; at most APKRUN_RETRY_MAX (default 8) scenarios."""
+    if getattr(args, "no_retry", False): return
+    mx = int(os.environ.get("APKRUN_RETRY_MAX", "8"))
+    idx = [i for i, r in enumerate(results) if r.get("status") == "FAIL" and r.get("category") not in RETRY_SKIP]
+    if not idx or mx <= 0: return
+    todo = idx[:mx]
+    log(f"retry: running {len(todo)} failed scenario(s) once more, each alone, to tell reproducible failures from intermittent ones"
+        + (f" ({len(idx) - len(todo)} more not retried: APKRUN_RETRY_MAX={mx})" if len(idx) > len(todo) else ""))
+    again = []
+    for i in todo:   # one new JVM each: no state left by the scenarios that ran before it
+        again += execute(wd, meta, [scenarios[i]], api, locale, None, xmx, None, False, run_name="run-retry")[0][:1] or [{"status": "?"}]
+    for i, r2 in zip(todo, again):
+        r = results[i]; r["retry"] = r2.get("status")
+        if r2.get("status") == "PASS":
+            r["status"] = "WARN"; r["category"] = "flaky"
+            r["stack"] = ("FLAKY: failed on the first run, PASSED when run again alone in a new JVM. Intermittent: a race or timing "
+                          "bug of the app, or the first result depended on an earlier scenario in the same JVM (a tool effect). "
+                          "Run it again or check it on the emulator before reporting it either way. First failure:\n") + (r.get("stack") or "")
+        else:
+            r.setdefault("notes", []).append(f"failed again when retried alone ({r2.get('status')}): reproducible")
+    for i in idx[mx:]:
+        results[i].setdefault("notes", []).append(f"not retried (APKRUN_RETRY_MAX={mx})")
+
 def cmd_smoke(a):
     banner()
     need_setup(a.api)
@@ -1229,6 +1289,8 @@ def cmd_smoke(a):
     service_permissions(wd, meta)
     sc = smoke_scenarios(meta, a.only, a.screens, a.explore)
     res, dur, out = execute(wd, meta, sc, a.api, a.locale, a.timeout, a.xmx, a.out, a.screens, resume=a.resume)
+    retry_failures(wd, meta, sc, res, a.api, a.locale, a.xmx, a)
+    meta["coverage"] = coverage(sc, res)
     return finish(a, meta, res, dur, "smoke", a.api, a.locale, out)
 
 def cmd_run(a):
@@ -1240,6 +1302,8 @@ def cmd_run(a):
     if isinstance(spec, dict):
         loc = loc or spec.get("locale")
     res, dur, out = execute(wd, meta, sc, api, loc, a.timeout, a.xmx, a.out, a.screens, resume=a.resume)
+    retry_failures(wd, meta, sc, res, api, loc, a.xmx, a)
+    meta["coverage"] = coverage(sc, res)
     return finish(a, meta, res, dur, "scenarios:" + os.path.basename(a.scenarios), api, loc, out)
 
 def cmd_selftest(a):
@@ -1290,6 +1354,7 @@ def main():
         if scen: p.add_argument("scenarios")
         p.add_argument("--api", type=int, default=34); p.add_argument("--locale", default=None, help="e.g. he (Hebrew, RTL)")
         p.add_argument("--screens", action="store_true", help="real rendering: save PNG screenshots (slower)"); p.add_argument("--timeout", type=int, default=None, help="whole-run limit in s (default: from the number of scenarios, at least 900)"); p.add_argument("--resume", action="store_true", help="keep the results of an earlier run of the same command and run only the missing scenarios"); p.add_argument("--xmx", default="2g"); p.add_argument("--out", default=None)
+        p.add_argument("--no-retry", action="store_true", help="do not run failed scenarios a 2nd time (a FAIL that passes on retry is WARN [flaky])")
         p.add_argument("--no-gms-fake", action="store_true", help="simulate a phone WITHOUT Google Play services (default: Play services present, its availability check answers SUCCESS)")
     s = sp.add_parser("setup"); s.add_argument("--api", type=int, nargs="*", default=[34])
     i = sp.add_parser("inspect"); i.add_argument("apk"); i.add_argument("--api", type=int, default=34); i.add_argument("--json", action="store_true"); i.add_argument("--out", default=None)

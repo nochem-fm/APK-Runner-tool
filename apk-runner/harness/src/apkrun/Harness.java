@@ -803,6 +803,15 @@ public class Harness {
         }
     }
 
+    /** the current screen as screenshot() renders it (same size and settling), not saved: the "before" picture of a tap */
+    private android.graphics.Bitmap renderNow() {
+        frames(40);
+        View v = activity().getWindow().getDecorView();
+        v.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY));
+        v.layout(0, 0, 720, 1280);
+        return render(v, 720, 1280);
+    }
+
     private void screenshot(JsonObject st) throws Throwable {
         if (!"true".equals(System.getProperty("apkrun.screens"))) { events.add("screenshot skipped (run with --screens)"); return; }
         frames(st.has("frames") ? st.get("frames").getAsInt() : 40);
@@ -819,6 +828,46 @@ public class Harness {
         screenshots.add(f.getName());
         events.add("screenshot saved " + f.getName() + " (" + lastRender + ")");
         if (blank(bmp)) events.add("NOTE: screenshot " + f.getName() + " is one plain color: nothing was drawn (" + lastRender + ")");
+        else {
+            int[] ink = ink(bmp);
+            if (ink[0] * 1000L < 5L * ink[2] || ink[1] < 150)
+                events.add("NOTE: screenshot " + f.getName() + " is almost empty: " + String.format("%.2f", 100.0 * ink[0] / ink[2])
+                        + "% of it differs from the background and " + ink[1] + " pixel(s) look like text or lines (a drawn screen has "
+                        + "at least 0.5% and 150). Still loading, waiting for data this simulator does not give, or drawing failed.");
+        }
+        lastBmp = bmp; lastBmpOwner = activity;
+    }
+
+    private android.graphics.Bitmap lastBmp; private Object lastBmpOwner;
+
+    static int lum(int c) { return (299 * ((c >> 16) & 255) + 587 * ((c >> 8) & 255) + 114 * (c & 255)) / 1000; }
+
+    /** {pixels not of the background color, pixels far from the background's luminance (text, lines), all pixels}.
+     *  The background is the most common color. Thresholds as Gesher's e2e check of a first frame: a drawn screen has at
+     *  least 0.5% non-background pixels and 150 "text" pixels. */
+    static int[] ink(android.graphics.Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight(); int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        Map<Integer, Integer> freq = new java.util.HashMap<>();
+        for (int i = 0; i < px.length; i += 97) freq.merge(px[i] | 0xff000000, 1, Integer::sum);
+        int bg = 0, best = -1;
+        for (Map.Entry<Integer, Integer> e : freq.entrySet()) if (e.getValue() > best) { best = e.getValue(); bg = e.getKey(); }
+        int lb = lum(bg), other = 0, text = 0;
+        for (int c : px) {
+            if ((c | 0xff000000) != bg) other++;
+            if (Math.abs(lum(c) - lb) > 96) text++;
+        }
+        return new int[]{other, text, px.length};
+    }
+
+    /** pixels whose luminance differs by more than 24 between two renders of the same size, or -1 */
+    static int changedPixels(android.graphics.Bitmap a, android.graphics.Bitmap b) {
+        if (a == null || b == null || a.getWidth() != b.getWidth() || a.getHeight() != b.getHeight()) return -1;
+        int w = a.getWidth(), h = a.getHeight(); int[] pa = new int[w * h], pb = new int[w * h];
+        a.getPixels(pa, 0, w, 0, 0, w, h); b.getPixels(pb, 0, w, 0, 0, w, h);
+        int n = 0;
+        for (int i = 0; i < pa.length; i++) if (Math.abs(lum(pa[i]) - lum(pb[i])) > 24) n++;
+        return n;
     }
 
     private String lastRender = "software";
@@ -1159,6 +1208,8 @@ public class Harness {
             if (!tg.kind.equals("tap")) gestures++;
             int acts = startedIntents.size(), toastsBefore = toasts.size();
             List<String> before = screenTexts();
+            android.graphics.Bitmap pre = lastBmpOwner == activity ? lastBmp : null;   // this screen's last render, before the tap
+            if (shots && pre == null) { try { pre = renderNow(); } catch (Throwable ignore) { } }   // first tap on this screen
             StringBuilder r = new StringBuilder("#" + taps + " " + tg.full() + " -> ");
             taps++;
             try {
@@ -1190,12 +1241,20 @@ public class Harness {
                         r.append("screen changed").append(a.isEmpty() ? " " : ": " + (a.length() > 160 ? a.substring(0, 160) : a) + " ");
                     }
                 }
-                if (r.toString().endsWith("-> ")) r.append("no visible effect");
-                results.add(r.toString().trim());
                 if (shots && activity != null && !activity.isFinishing()) {
                     JsonObject sc = new JsonObject(); sc.addProperty("name", "explore-" + short_(st) + "-" + (taps - 1));
                     try { screenshot(sc); } catch (Throwable ignore) { }
                 }
+                if (r.toString().endsWith("-> ")) {
+                    // same text: compare the picture too (a theme, a selection, a color: the emulator backend does the same).
+                    // Gesher counts 30 changed pixels as a click's effect on a desktop window; here a text caret alone changes
+                    // ~100 (good.apk's EditText), so 0.2% of the screen, as the emulator backend, with 30 as the floor.
+                    int ch = (pre != null && lastBmp != pre && lastBmpOwner == activity) ? changedPixels(pre, lastBmp) : -1;
+                    if (ch >= Math.max(30, lastBmp.getWidth() * lastBmp.getHeight() / 500)) r.append(String.format("same text, but the picture changed (%.1f%% of the screen: e.g. colors, selection, theme)",
+                            100.0 * ch / (lastBmp.getWidth() * lastBmp.getHeight())));
+                    else r.append("no visible effect");
+                }
+                results.add(r.toString().trim());
             } catch (Throwable t) {
                 results.add(r + "CRASH " + rootCause(t));
                 if (firstFail == null) { firstFail = t; failedOn = tg.full(); }

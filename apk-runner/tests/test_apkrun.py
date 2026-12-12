@@ -103,5 +103,65 @@ class PackedTest(unittest.TestCase):
         self.assertEqual(res[0]["status"], "FAIL")
 
 
+class RetryTest(unittest.TestCase):
+    def run_with(self, second, n_fail=2, env=None, no_retry=False):
+        calls = []
+        def fake_execute(wd, meta, sc, *a, **k):
+            calls.append((sc, k.get("run_name"))); return [dict(status=second.pop(0))], 0, ""
+        old = A.execute; A.execute = fake_execute
+        oldenv = dict(os.environ); os.environ.update(env or {})
+        try:
+            sc = [{"name": f"s{i}"} for i in range(n_fail + 1)]
+            res = [{"name": f"s{i}", "status": "FAIL", "category": "exception", "stack": "boom"} for i in range(n_fail)]
+            res.append({"name": "ok", "status": "PASS"})
+            class Args: pass
+            ar = Args(); ar.no_retry = no_retry
+            A.retry_failures("wd", {}, sc, res, 34, None, "2g", ar)
+            return res, calls
+        finally:
+            A.execute = old; os.environ.clear(); os.environ.update(oldenv)
+
+    def test_pass_on_retry_is_flaky_not_pass(self):
+        res, calls = self.run_with(["PASS", "FAIL"])
+        self.assertEqual([len(c[0]) for c in calls], [1, 1])            # each alone, in its own JVM
+        self.assertTrue(all(c[1] == "run-retry" for c in calls))         # never the main run's folder (screens stay)
+        self.assertEqual((res[0]["status"], res[0]["category"]), ("WARN", "flaky"))
+        self.assertIn("First failure:\nboom", res[0]["stack"])
+        self.assertEqual(res[1]["status"], "FAIL"); self.assertIn("reproducible", res[1]["notes"][0])
+        self.assertEqual(res[2]["status"], "PASS")
+
+    def test_limits_and_off(self):
+        res, calls = self.run_with(["FAIL"], n_fail=3, env={"APKRUN_RETRY_MAX": "1"})
+        self.assertEqual(len(calls), 1); self.assertIn("not retried", res[2]["notes"][0])
+        res, calls = self.run_with([], no_retry=True)
+        self.assertEqual(calls, []); self.assertEqual(res[0]["status"], "FAIL")
+
+    def test_deterministic_categories_are_not_retried(self):
+        calls = []
+        old = A.execute; A.execute = lambda *a, **k: calls.append(1)
+        try:
+            res = [{"name": "x", "status": "FAIL", "category": c} for c in ("not_run", "hang", "packed", "native")]
+            class Args: no_retry = False
+            A.retry_failures("wd", {}, [{}] * 4, res, 34, None, "2g", Args())
+        finally:
+            A.execute = old
+        self.assertEqual(calls, [])
+
+
+class CoverageTest(unittest.TestCase):
+    def test_levels(self):
+        launch = [{"name": "a", "steps": [{"op": "launch"}, {"op": "rotate"}, {"op": "deliver_receiver"}]}]
+        c = A.coverage(launch, [{"status": "PASS"}])
+        self.assertEqual((c["level"], c["functional_status"]), ("launch", "not_tested")); self.assertIn("LAUNCH ONLY", c["text"])
+        ex = [{"name": "e", "steps": [{"op": "explore"}]}]
+        c = A.coverage(ex, [{"status": "PASS", "extra": {"explore_Main": ["#0 OK -> opened B", "BACK", "#1 Go -> no visible effect"]}}])
+        self.assertEqual((c["level"], c["explore_taps"]), ("explored", 2))
+        fn = [{"name": "f", "steps": [{"op": "set_text", "id": "x"}, {"op": "click", "id": "go"}, {"op": "assert_text", "id": "t"}]},
+              {"name": "g", "steps": [{"op": "call", "expect": "1"}]}]
+        c = A.coverage(fn, [{"status": "PASS"}, {"status": "FAIL"}])
+        self.assertEqual((c["level"], c["checks_passed"], c["scenarios_with_failed_checks"]), ("functional", 1, 1))
+        self.assertEqual(c["functional_status"], "tested")
+
+
 if __name__ == "__main__":
     unittest.main()
