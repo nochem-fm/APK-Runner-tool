@@ -220,6 +220,26 @@
     "fail": 0,
     "warn": 0
    }
+  },
+  {
+   "name": "webview: smoke + explore (WebView content is WARN, a page missing from the APK is FAIL)",
+   "args": [
+    "smoke",
+    "samples/webview.apk",
+    "--locale",
+    "he",
+    "--explore"
+   ],
+   "report": "webview",
+   "expect": {
+    "pass": 1,
+    "fail": 2,
+    "warn": 2
+   },
+   "report_contains": [
+    "JS bridge Android (com.example.webview.MainActivity$Bridge): showToast(String), version()",
+    "[MISSING: assets/help.html is not in the APK]"
+   ]
   }
  ]
 }

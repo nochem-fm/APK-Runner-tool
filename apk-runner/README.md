@@ -227,6 +227,16 @@ Apps that ran clean from the start: the small `com.ogen.*` apps (Compose: at the
 buttons and runs scenarios on them, see "Jetpack Compose" above), Phone/Wallet/Minyanim, SwiftKey installer, עוזר אישי אופליין. WebView apps (עזרה ראשונה, מרכז התוכן)
 are WARN in Robolectric (no WebView there): check them in the emulator.
 
+### WebView (1.1.23)
+Robolectric's WebView loads no page: no HTML, CSS or JavaScript runs, so nothing inside the page can be tapped. Until
+1.1.22 such a screen was a silent PASS. Now every scenario whose screen has a WebView is a WARN (category `webview`) that
+says what the app gave it: `loadUrl(...)` (a web address is marked "not fetched here"), or `loadData` /
+`loadDataWithBaseURL` with the size of the HTML, whether JavaScript is on, each JS bridge (`addJavascriptInterface`) with
+its `@JavascriptInterface` methods, and the app's own WebViewClient / WebChromeClient. A WARN sends the app to the emulator
+in GitHub's `backend: auto`. A `file:///android_asset/` page that is not in the APK is a FAIL (`webview-missing-page`):
+a phone shows an error page there. Measured on `samples/webview.apk` (2026-12-12): on the emulator (real WebView 83) explore
+tapped its HTML buttons and links, the JS bridge answered, and an external link opened the browser.
+
 ### Emulator: accessibility services, keyboards, system dialogs
 * `--a11y`: finds the app's AccessibilityService (`cmd package query-services`; dumpsys is unusable once the watchdog guard has
   deferred a kill), reads its config XML with aapt2 (event types, flags, can-perform-gestures, touch exploration, key filtering),

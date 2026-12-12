@@ -145,6 +145,10 @@ public class Harness {
     private final List<String> toasts = new ArrayList<>();
     private final List<String> screenshots = new ArrayList<>();
     private final List<String> notes = new ArrayList<>();
+    /** WebViews seen in this scenario (by identity): what each one loaded. Robolectric's WebView runs no page at all
+     *  (no HTML, CSS or JavaScript), so a WebView screen is a WARN to check on the emulator, not a silent PASS. */
+    private final java.util.LinkedHashMap<Integer, String> webViews = new java.util.LinkedHashMap<>();
+    private final java.util.LinkedHashSet<String> webViewMissing = new java.util.LinkedHashSet<>();
     private long shellStart = 0;
 
     /** threads alive when this scenario started; a thread started later belongs to the app's work in this scenario */
@@ -461,6 +465,19 @@ public class Harness {
             if (root != t) events.add("ROOT CAUSE " + root.getClass().getName() + ": " + root.getMessage());
         }
         try { collect(); } catch (Throwable ignore) { }
+        if (!webViews.isEmpty()) {
+            StringBuilder w = new StringBuilder();
+            if (!webViewMissing.isEmpty()) w.append("The WebView loads a page that is NOT in the APK (on a phone it shows an error page, "
+                    + "net::ERR_FILE_NOT_FOUND): ").append(String.join(", ", webViewMissing)).append("\n");
+            w.append("WebView content is not run here: Robolectric's WebView loads no page (no HTML, CSS or JavaScript), so the "
+                    + "page's buttons, links and JS bridge calls were not tried. What the app gave its WebView(s):\n");
+            for (String d : webViews.values()) w.append("  ").append(d).append("\n");
+            w.append("Check the page on the emulator (apkrun android run app.apk --explore 25, or the GitHub route): there the "
+                    + "real WebView shows it and explore taps its HTML buttons and links.");
+            if (!webViewMissing.isEmpty() && !"FAIL".equals(status)) { status = "FAIL"; category = "webview-missing-page"; stack = w.toString(); }
+            else if ("PASS".equals(status)) { status = "WARN"; category = "webview"; stack = w.toString(); }
+            else stack = (stack != null ? stack + "\n" : "") + w;   // the app's own error stays first
+        }
         List<String> fake = counted(FAKE_CALLS);
         List<String> setByScenario = counted(SCENARIO_CALLS);
         FAKE_CALLS.clear(); SCENARIO_CALLS.clear(); SCENARIO_SET.clear();   // the next scenario starts from nothing
@@ -1882,7 +1899,81 @@ public class Harness {
         return sb.toString();
     }
 
+    private void scanWebViews() {
+        if (activity == null) return;
+        View r;
+        try { r = activity.getWindow().getDecorView(); } catch (Throwable t) { return; }
+        List<android.webkit.WebView> ws = new ArrayList<>();
+        findWebViews(r, ws);
+        for (android.webkit.WebView w : ws) webViews.put(System.identityHashCode(w), describeWebView(w));
+    }
+
+    private static void findWebViews(View v, List<android.webkit.WebView> out) {
+        if (v instanceof android.webkit.WebView) { out.add((android.webkit.WebView) v); return; }
+        if (v instanceof ViewGroup) { ViewGroup g = (ViewGroup) v; for (int i = 0; i < g.getChildCount(); i++) findWebViews(g.getChildAt(i), out); }
+    }
+
+    private String describeWebView(android.webkit.WebView w) {
+        org.robolectric.shadows.ShadowWebView sw = Shadows.shadowOf(w);
+        StringBuilder d = new StringBuilder("WebView");
+        try { if (w.getId() != View.NO_ID) d.append(" @id/").append(w.getResources().getResourceEntryName(w.getId())); } catch (Throwable ignore) { }
+        d.append(" in ").append(activity.getClass().getSimpleName()).append(": ");
+        String url = sw.getLastLoadedUrl();
+        org.robolectric.shadows.ShadowWebView.LoadDataWithBaseURL lb = sw.getLastLoadDataWithBaseURL();
+        org.robolectric.shadows.ShadowWebView.LoadData ld = sw.getLastLoadData();
+        if (url != null) {
+            d.append("loadUrl(").append(clip(url, 160)).append(")");
+            if (url.startsWith("http://") || url.startsWith("https://")) d.append(" [web page: not fetched here]");
+            String miss = missingLocalPage(url);
+            if (miss != null) { webViewMissing.add(url); d.append(" [MISSING: ").append(miss).append("]"); }
+        } else if (lb != null) {
+            d.append("loadDataWithBaseURL(base ").append(clip(String.valueOf(lb.baseUrl), 100)).append(", ")
+             .append(lb.data == null ? 0 : lb.data.length()).append(" chars of ").append(lb.mimeType).append(")");
+        } else if (ld != null) {
+            d.append("loadData(").append(ld.data == null ? 0 : ld.data.length()).append(" chars of ").append(ld.mimeType).append(")");
+        } else d.append("nothing loaded yet");
+        try { d.append("; JavaScript ").append(w.getSettings().getJavaScriptEnabled() ? "on" : "off"); } catch (Throwable ignore) { }
+        try {
+            java.lang.reflect.Field f = org.robolectric.shadows.ShadowWebView.class.getDeclaredField("javascriptInterfaces");
+            f.setAccessible(true);
+            @SuppressWarnings("unchecked") Map<String, Object> js = (Map<String, Object>) f.get(sw);
+            for (Map.Entry<String, Object> e : new java.util.TreeMap<>(js).entrySet()) {
+                List<String> ms = new ArrayList<>();
+                for (java.lang.reflect.Method m : e.getValue().getClass().getMethods())
+                    if (m.isAnnotationPresent(android.webkit.JavascriptInterface.class)) {
+                        StringBuilder sig = new StringBuilder(m.getName()).append("(");
+                        Class<?>[] pt = m.getParameterTypes();
+                        for (int i = 0; i < pt.length; i++) sig.append(i > 0 ? ", " : "").append(pt[i].getSimpleName());
+                        ms.add(sig.append(")").toString());
+                    }
+                java.util.Collections.sort(ms);
+                d.append("; JS bridge ").append(e.getKey()).append(" (").append(e.getValue().getClass().getName()).append("): ")
+                 .append(ms.isEmpty() ? "no @JavascriptInterface method" : String.join(", ", ms));
+            }
+        } catch (Throwable t) { d.append("; JS bridges unreadable (").append(t.getClass().getSimpleName()).append(")"); }
+        android.webkit.WebViewClient c = sw.getWebViewClient();
+        if (c != null && c.getClass() != android.webkit.WebViewClient.class) d.append("; WebViewClient ").append(c.getClass().getName());
+        android.webkit.WebChromeClient cc = sw.getWebChromeClient();
+        if (cc != null && cc.getClass() != android.webkit.WebChromeClient.class) d.append("; WebChromeClient ").append(cc.getClass().getName());
+        return d.toString();
+    }
+
+    /** a file:///android_asset/ or file:///android_res/ page the APK does not have, else null */
+    private String missingLocalPage(String url) {
+        String u = url.replaceAll("[?#].*$", "");
+        try { u = java.net.URLDecoder.decode(u, "UTF-8"); } catch (Throwable ignore) { }
+        if (u.startsWith("file:///android_asset/")) {
+            String path = u.substring("file:///android_asset/".length());
+            try (java.io.InputStream in = activity.getAssets().open(path)) { return null; }
+            catch (Throwable t) { return "assets/" + path + " is not in the APK"; }
+        }
+        return null;
+    }
+
+    private static String clip(String s, int n) { return s.length() <= n ? s : s.substring(0, n) + "..."; }
+
     private void collect() {
+        try { scanWebViews(); } catch (Throwable ignore) { }
         Application app = RuntimeEnvironment.getApplication();
         org.robolectric.shadows.ShadowApplication sa = Shadows.shadowOf(app);
         Intent i;
