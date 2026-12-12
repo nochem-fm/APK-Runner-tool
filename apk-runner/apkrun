@@ -181,7 +181,7 @@ def graft_first(first, wd):
     copy of the same classes (JarFix --graft). Built once per app and kept in the work dir; on any error the plain jar."""
     app_jar = os.path.join(wd, "app.jar"); out = []
     for j in first:
-        g = os.path.join(wd, "first-" + os.path.basename(j))
+        g = os.path.join(wd, "first-g3-" + os.path.basename(j))   # g3: only what the app uses, never final; opened as R8 opened it
         if not (os.path.exists(g) and os.path.getmtime(g) >= os.path.getmtime(app_jar)):
             cp = ":".join([os.path.join(HOME, "harness-classes")] + asm_tools() + cp_libs())
             try: rc, o = sh(["java", "-Xmx1g", "-cp", cp, "apkrun.JarFix", "--graft", g + ".tmp", j, app_jar], timeout=300)
@@ -395,6 +395,11 @@ def prepare(apk, args):
                     notes.append(f"{fix['version_bumped']} class(es) raised to class version 52: they have static/private interface methods or call interface methods statically, which older versions forbid")
                 if fix.get("interface_call_fixed"):
                     notes.append(f"{fix['interface_call_fixed']} class(es): static/direct calls to interface methods marked as interface calls (dex has no such flag; the JVM requires it)")
+                if fix.get("hidden_api_bypass"):
+                    notes.append("the app uses LSPosed HiddenApiBypass, which writes into ART's own objects (impossible on the JVM); "
+                                 "here it does nothing and reports success, as the JVM has no hidden-API limits to lift; "
+                                 f"its reflection helpers use plain reflection (methods: {', '.join(fix.get('hidden_api_methods') or [])})"
+                                 + (f"; left as they are: {', '.join(fix['hidden_api_left'])}" if fix.get("hidden_api_left") else ""))
                 if fix.get("constructors_added"):
                     notes.append(f"{fix['constructors_added']} class(es) had constructors R8 removed while calls to them stayed (Android resolves "
                                  f"them to the superclass, the JVM does not); added back: {fix['constructor_examples'][:3]}")
@@ -450,7 +455,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 23   # bump when prepare() output changes, so cached work dirs are rebuilt (23: packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 28   # bump when prepare() output changes, so cached work dirs are rebuilt (28: both lines merged, packer detection from main, version 1.1.17; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))

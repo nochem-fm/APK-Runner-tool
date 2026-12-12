@@ -476,6 +476,10 @@ def _run(a):
     else: add("no crash / ANR in logcat", "PASS", "no FATAL EXCEPTION / ANR for this package")
     shot = os.path.join(out, "screen.png")
     if screencap(shot): add("screenshot", "PASS", shot)
+    elif secure_window(pkg):
+        # wa_logger mobile (corpus 2026-12-12): screencap fails for a window with FLAG_SECURE, on a phone too
+        add("screenshot", "WARN", "no screenshot: the app marks its screen secure (FLAG_SECURE), so Android blocks screenshots of it "
+            "(on a phone too). Not a tool problem; the screen's texts are still read for taps.")
     else: add("screenshot", "WARN", "screencap failed")
     # ---- interaction: the point of the tool is to USE the app (taps), not only to open it
     shots = os.path.join(out, "screens"); taps = []
@@ -530,6 +534,16 @@ def screencap(path):
     except subprocess.TimeoutExpired: return False
     if r.returncode == 0 and r.stdout[:4] == b"\x89PNG":
         open(path, "wb").write(r.stdout); return True
+    return False
+
+def secure_window(pkg):
+    """True if a window of the package on screen has FLAG_SECURE (screenshots of it are blocked by Android)"""
+    if not pkg: return False
+    rc, o = adb("shell", "dumpsys window windows", timeout=60)
+    cur = False
+    for l in (o or "").splitlines():
+        if re.match(r"\s*Window #\d+ Window\{", l): cur = pkg in l
+        if cur and re.search(r"\bfl=.*\bSECURE\b", l): return True
     return False
 
 def ui_nodes():

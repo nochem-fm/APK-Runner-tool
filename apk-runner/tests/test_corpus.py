@@ -27,6 +27,11 @@ class VerdictTest(unittest.TestCase):
         self.assertFalse(E.verdict(rep(("adb install", "FAIL", "adb: device offline")))[0])
         self.assertTrue(E.verdict(rep(("adb install", "FAIL", "Failure [INSTALL_FAILED_NO_MATCHING_ABIS: x]")))[0])
 
+    def test_secure_screen_is_not_an_emulator_problem(self):
+        r = rep(*OK_RUN[:5], ("screenshot", "WARN", "no screenshot: the app marks its screen secure (FLAG_SECURE), ..."))
+        self.assertEqual(E.verdict(r)[:2], (True, True))
+        self.assertFalse(E.verdict(rep(*OK_RUN[:5], ("screenshot", "WARN", "screencap failed")))[0])
+
     def test_no_launcher(self):
         r = rep(("adb install", "PASS", ""), ("launch launcher activity", "FAIL", "** No activities found to run, monkey aborted."))
         self.assertEqual(E.verdict(r)[:2], (True, True))

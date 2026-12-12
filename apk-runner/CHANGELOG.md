@@ -4,6 +4,27 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.17 (2026-12-12)
+
+What the F-Droid corpus still found after 1.1.14, in the six apps it was re-run on: now 91 pass, 3 fail (was 68 and
+26), and every app starts (Neo Store 0 of 16 is now 16 of 16, wa_logger mobile 0 of 7 is 7 of 7). `samples/r8.apk`
+reproduces each case.
+
+- **Graft only what the app uses, never final.** The harness's guava/gson copy now gets exactly the members the app's
+  code uses and it lacks (`first-g3-*.jar` in the work dir). Copying every extra member broke the test runner itself
+  (Keep it up: R8 had made a method final that the harness's own subclass overrides). A static field added this way
+  is set by the app's own static initialiser, run after the harness's in try/catch.
+- **Opened as R8 opened it.** When the app's copy of a library class or method is public and the harness's is not
+  (wa_logger's okhttp `ConnectionPool` implemented guava's private `Splitter.Strategy`: `IllegalAccessError`), the
+  harness's copy is opened too.
+- **LSPosed HiddenApiBypass** writes into ART's own objects. Its static initialiser does nothing here, the exemption
+  methods answer true, and `invoke`, `newInstance`, `getDeclaredMethods` and the rest do the same job with plain
+  reflection (`apkrun.HiddenApiJvm`), also when R8 dropped or narrowed their parameters (Neo Store: R8 inlined
+  `setHiddenApiExemptions` into the app and left `invoke` without its class argument).
+- **Emulator: a screen marked secure** (`FLAG_SECURE`) cannot be captured, on a phone either. The screenshot step
+  says so instead of "screencap failed", and a scenario's screenshot step does not fail on it.
+- **Corpus summary:** stacks skip the JUnit preamble, and an app that does not start shows its prepare notes.
+
 ## 1.1.16 (2026-12-12)
 
 - **Launcher screens open as a launcher opens them**: smoke started every activity with an empty Intent; a launcher icon
