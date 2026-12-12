@@ -56,6 +56,10 @@ gh api repos/OWNER/REPO/actions/jobs/JOB_ID/logs | grep -E "\[(PASS|FAIL|WARN|SK
 - A job is red when its backend reported a FAIL. In `auto`, a Robolectric FAIL starts the emulator: when the emulator
   passes, the Robolectric FAIL was most likely a simulator or conversion limit; look at the FAIL's category in the
   Robolectric report before deciding.
+- When the emulator runs after Robolectric, each Robolectric FAIL/WARN of an exported screen is opened once more on the
+  emulator, and the emulator summary ends with a table, screen by screen: "tool" (it opens on the device, so the
+  Robolectric FAIL was a simulator limit) or "app" (it fails on the device too). Internal screens are listed as not
+  checked. The table is also `recheck.md` in the emulator artifact.
 
 ## Calling it from your own workflow
 

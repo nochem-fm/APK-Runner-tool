@@ -242,6 +242,14 @@ jobs:
           done
           echo "::error::the emulator did not boot"; exit 1
 
+      - name: Get the Robolectric report (to check its failed screens on the device)
+        if: needs.robolectric.result == 'failure' || needs.robolectric.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.report-name }}-robolectric
+          path: rob
+
       - name: Run apkrun (emulator)
         id: run
         working-directory: tool/apk-runner
@@ -249,7 +257,13 @@ jobs:
           test -f "$APP" || { echo "::error::app file not found: $APP"; exit 1; }
           set +e
           args=""
-          if [ -n "$SCENARIOS" ]; then args="--scenarios $GITHUB_WORKSPACE/app/$SCENARIOS"; fi
+          SC=""
+          if [ -n "$SCENARIOS" ]; then SC="$GITHUB_WORKSPACE/app/$SCENARIOS"; args="--scenarios $SC"; fi
+          # every Robolectric FAIL/WARN of an exported screen is opened once more here (py/recheck.py)
+          if [ -f "$GITHUB_WORKSPACE/rob/report.json" ]; then
+            n=$(python3 py/recheck.py make "$GITHUB_WORKSPACE/rob/report.json" "$RUNNER_TEMP/recheck.json" $SC | tee /dev/stderr | grep -o '^[0-9]*')
+            if [ "${n:-0}" -gt 0 ]; then args="--scenarios $RUNNER_TEMP/recheck.json"; fi
+          fi
           if [ "$EXPLORE" -gt 0 ]; then args="$args --explore $EXPLORE --explore-minutes $EXPLORE_MINUTES"; fi
           python3 apkrun android run "$APP" $args --tap-wait 4 --out "$OUT"
           echo "rc=$?" >> "$GITHUB_OUTPUT"
@@ -275,6 +289,10 @@ jobs:
           print(line)
           PY
           cp ~/apkrun-emulator.log "$OUT/" 2>/dev/null || true
+          if [ -f "$GITHUB_WORKSPACE/rob/report.json" ] && [ -f "$OUT/report.json" ]; then
+            python3 tool/apk-runner/py/recheck.py compare "$GITHUB_WORKSPACE/rob/report.json" "$OUT/report.json" "$OUT/recheck.md" >/dev/null || true
+            cat "$OUT/recheck.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          fi
 
       - name: Screenshots in the log (read back with py/log_screens.py fetch)
         if: always() && inputs.screens-in-log > 0

@@ -179,6 +179,26 @@ jobs:
           PY
           test $rc -eq 1
 
+      - name: Robolectric failures checked on the device (py/recheck.py, broken.apk)
+        working-directory: apk-runner
+        run: |
+          # a Robolectric report as if MainActivity (fine on a phone) and CrashActivity (null pointer) had failed there
+          mkdir -p /tmp/rc && cat > /tmp/rc/rob.json <<'JSON'
+          {"meta": {"package": "com.example.broken", "activities": [
+             {"name": "com.example.broken.MainActivity", "exported": true},
+             {"name": "com.example.broken.CrashActivity", "exported": true}]},
+           "results": [{"name": "activity .MainActivity (launcher)", "status": "FAIL", "category": "simulator-limit"},
+                       {"name": "activity .CrashActivity (exported)", "status": "FAIL", "category": "exception"}]}
+          JSON
+          python3 py/recheck.py make /tmp/rc/rob.json /tmp/rc/sc.json
+          set +e
+          python3 apkrun android run samples/broken.apk --scenarios /tmp/rc/sc.json --tap-wait 4 --out apkrun-report/broken-recheck
+          set -e
+          python3 py/recheck.py compare /tmp/rc/rob.json apkrun-report/broken-recheck/report.json /tmp/rc/recheck.md
+          cat /tmp/rc/recheck.md >> "$GITHUB_STEP_SUMMARY"
+          grep -q "MainActivity.*tool: opens on the real device" /tmp/rc/recheck.md
+          grep -q "CrashActivity.*app: fails on the real device too" /tmp/rc/recheck.md
+
       - name: Diagnostics when the emulator fails
         if: failure()
         run: |
