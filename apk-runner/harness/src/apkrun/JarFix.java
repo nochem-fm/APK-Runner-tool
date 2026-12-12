@@ -194,6 +194,20 @@ public class JarFix {
      * was overridden by the harness's own subclass (IncompatibleClassChangeError, ImmutableList$Itr, Keep it up).
      * A static field added this way is set by the app's static initialiser, run after the harness's in try/catch.
      */
+    /** Make the harness's member public when the app's copy of it is (R8 opened it), so the app's calls can reach it. */
+    static boolean widenMember(ClassNode h, ClassNode p, String[] r) {
+        if (h == null || p == null) return false;
+        int pa = -1;
+        if (r[3].equals("f")) { for (FieldNode f : p.fields) if (f.name.equals(r[1]) && f.desc.equals(r[2])) pa = f.access; }
+        else for (MethodNode m : p.methods) if (m.name.equals(r[1]) && m.desc.equals(r[2])) pa = m.access;
+        if (pa < 0 || (pa & Opcodes.ACC_PUBLIC) == 0) return false;
+        int mask = Opcodes.ACC_PRIVATE | Opcodes.ACC_PROTECTED;
+        if (r[3].equals("f")) { for (FieldNode f : h.fields) if (f.name.equals(r[1]) && f.desc.equals(r[2]) && (f.access & Opcodes.ACC_PUBLIC) == 0) { f.access = (f.access & ~mask) | Opcodes.ACC_PUBLIC; return true; } }
+        else for (MethodNode m : h.methods) if (m.name.equals(r[1]) && m.desc.equals(r[2]) && (m.access & Opcodes.ACC_PUBLIC) == 0) {
+            if (m.name.equals("<init>") || (m.access & Opcodes.ACC_PRIVATE) == 0) { m.access = (m.access & ~mask) | Opcodes.ACC_PUBLIC; return true; } }
+        return false;
+    }
+
     static int graft(String out, String lib, String appJar) throws IOException {
         Map<String, byte[]> l = read(lib);
         Map<String, ClassNode> hc = new HashMap<>(), ac = new HashMap<>();
@@ -219,12 +233,15 @@ public class JarFix {
                 return null;
             };
             Deque<String[]> todo = new ArrayDeque<>();   // {owner, name, desc, "m"|"f"}
+            Set<String> used = new TreeSet<>();          // library classes the app's code names
             java.util.function.Consumer<MethodNode> scan = m -> {
                 for (AbstractInsnNode i = m.instructions.getFirst(); i != null; i = i.getNext()) {
                     if (i instanceof MethodInsnNode) { MethodInsnNode mi = (MethodInsnNode) i;
-                        if (l.containsKey(mi.owner + ".class")) todo.add(new String[]{mi.owner, mi.name, mi.desc, "m"}); }
+                        if (l.containsKey(mi.owner + ".class")) { todo.add(new String[]{mi.owner, mi.name, mi.desc, "m"}); used.add(mi.owner); } }
                     else if (i instanceof FieldInsnNode) { FieldInsnNode fi = (FieldInsnNode) i;
-                        if (l.containsKey(fi.owner + ".class")) todo.add(new String[]{fi.owner, fi.name, fi.desc, "f"}); }
+                        if (l.containsKey(fi.owner + ".class")) { todo.add(new String[]{fi.owner, fi.name, fi.desc, "f"}); used.add(fi.owner); } }
+                    else if (i instanceof TypeInsnNode) { String t = ((TypeInsnNode) i).desc;
+                        if (l.containsKey(t + ".class")) used.add(t); }
                 }
             };
             // the app's own code (every class the harness's copy does not replace) is where the uses start
@@ -233,6 +250,8 @@ public class JarFix {
                 if (!n.endsWith(".class") || l.containsKey(n)) continue;
                 ClassNode cn = A.apply(n.substring(0, n.length() - 6)); if (cn == null) continue;
                 for (MethodNode m : cn.methods) scan.accept(m);
+                if (cn.superName != null && l.containsKey(cn.superName + ".class")) used.add(cn.superName);
+                for (String i : cn.interfaces) if (l.containsKey(i + ".class")) used.add(i);
                 ac.remove(cn.name);   // keep memory flat: app classes are scanned once
             }
             Set<String> seen = new HashSet<>();
@@ -240,7 +259,12 @@ public class JarFix {
             while (!todo.isEmpty()) {
                 String[] r = todo.poll();
                 if (!seen.add(String.join(" ", r))) continue;
-                if (where.apply(H, r) != null) continue;           // the harness's copy has it
+                String hd0 = where.apply(H, r);
+                if (hd0 != null) {                                  // the harness's copy has it: is it as open as the app's?
+                    String ad = where.apply(A, r);
+                    if (ad != null && ad.equals(hd0) && widenMember(H.apply(hd0), A.apply(ad), r)) changed.add(hd0);
+                    continue;
+                }
                 String d = where.apply(A, r);                       // the app's copy: which class declares it
                 if (d == null || H.apply(d) == null) continue;      // nowhere, or inherited from the JDK
                 ClassNode h = H.apply(d), p = A.apply(d);
@@ -290,6 +314,17 @@ public class JarFix {
                 ClassNode h = H.apply(d), p = A.apply(d);
                 if (r[3].equals("f")) { for (FieldNode f : p.fields) if (f.name.equals(r[1]) && f.desc.equals(r[2])) { f.access &= ~Opcodes.ACC_FINAL; h.fields.add(f); } }
                 else for (MethodNode m : p.methods) if (m.name.equals(r[1]) && m.desc.equals(r[2])) { m.access &= ~Opcodes.ACC_FINAL; h.methods.add(m); scan.accept(m); }
+                changed.add(d);
+            }
+            // R8 (allowaccessmodification) makes library classes public when it merges into them or moves code
+            // next to them: okhttp3.ConnectionPool implemented guava's package-private Splitter$Strategy, and the
+            // harness's copy failed with IllegalAccessError (wa_logger, 2026-12-12). Open what the app's copy opens.
+            for (String d : used) {
+                ClassNode h = H.apply(d), p = A.apply(d);
+                if (h == null || p == null || (h.access & Opcodes.ACC_PUBLIC) != 0 || (p.access & Opcodes.ACC_PUBLIC) == 0) continue;
+                h.access = (h.access & ~(Opcodes.ACC_PRIVATE | Opcodes.ACC_PROTECTED)) | Opcodes.ACC_PUBLIC;
+                for (InnerClassNode ic : h.innerClasses)
+                    if (ic.name.equals(d)) ic.access = (ic.access & ~(Opcodes.ACC_PRIVATE | Opcodes.ACC_PROTECTED)) | Opcodes.ACC_PUBLIC;
                 changed.add(d);
             }
         }

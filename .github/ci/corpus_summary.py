@@ -28,7 +28,12 @@ def suspect(r, pkg):
 
 def short_stack(stack, top=12):
     """the first lines and every 'Caused by' with the line under it: enough to see the cause in a job log"""
-    ls = stack.strip().splitlines(); keep = ls[:top]
+    ls = [l for l in stack.strip().splitlines() if "WARNING" not in l]
+    # skip the JUnit preamble ("JUnit version", ".E.E", "Time:", "There were N failures", "1) run[...]"):
+    # the exception and its first frames are what tell the cause
+    s = next((i for i, l in enumerate(ls) if l.startswith("1) ")), None)
+    if s is not None: ls = ls[:1] + ls[s + 1:]
+    keep = ls[:top]
     for i, l in enumerate(ls[top:], top):
         if l.lstrip().startswith("Caused by"): keep += ["  ..."] + ls[i:i + 4]
     return "\n".join(keep)

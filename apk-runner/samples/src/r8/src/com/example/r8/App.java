@@ -7,5 +7,6 @@ public class App extends Application {
     @Override public void onCreate() {
         super.onCreate();
         if (!HiddenApiBypass.addHiddenApiExemptions("")) throw new IllegalStateException("bypass refused");
+        if (!new Pool().hello().equals("pool")) throw new IllegalStateException("pool");
     }
 }
