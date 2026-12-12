@@ -237,6 +237,24 @@ in GitHub's `backend: auto`. A `file:///android_asset/` page that is not in the 
 a phone shows an error page there. Measured on `samples/webview.apk` (2026-12-12): on the emulator (real WebView 83) explore
 tapped its HTML buttons and links, the JS bridge answered, and an external link opened the browser.
 
+Since 1.1.24 the app's **Java side of the page** is run too (`-Dapkrun.webviewdrive=false` turns it off), and the WARN lists
+what each part did:
+* the page-load callbacks: the app's `WebViewClient.onPageStarted` / `onPageFinished` (and `WebChromeClient.onReceivedTitle`
+  with the page's `<title>`);
+* each `<a href>` of the page through the app's `shouldOverrideUrlLoading`: `true` with the intent it started (an external
+  link opening the browser), or `false` (the WebView loads it). A local page it loads is read and run the same way, up to 5
+  pages (`-Dapkrun.webviewpages`); one missing from the APK is a FAIL;
+* each JS bridge call written in the page (`Android.showToast('hi')` in an `onclick` or a `<script>`) whose arguments are
+  literals: the `@JavascriptInterface` method is called and its return value, toast or started activity is listed. A call
+  whose argument is JavaScript code (`Store.save(document.title)`) is listed as not called. A bridge method that throws is a
+  FAIL (`webview-java`): on a phone the page gets a JavaScript error and the button does nothing.
+
+The page is read from the APK's assets or from the string given to `loadData` / `loadDataWithBaseURL`; a web page
+(`https://...`) is not fetched. Still not run: the page's own JavaScript (DOM changes, other scripts), and how it looks.
+On a phone bridge methods run on a background thread, here on the main thread. Measured on `samples/webview.apk`
+(2026-12-12): the bridge's toast and return value, the external link's VIEW intent, page2 followed, and the planted
+`Store.save('')` exception were all found.
+
 ### Emulator: accessibility services, keyboards, system dialogs
 * `--a11y`: finds the app's AccessibilityService (`cmd package query-services`; dumpsys is unusable once the watchdog guard has
   deferred a kill), reads its config XML with aapt2 (event types, flags, can-perform-gestures, touch exploration, key filtering),
