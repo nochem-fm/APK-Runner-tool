@@ -1,0 +1,9 @@
+<resources>
+  <string name="app_name">Guard</string>
+  <string name="stopped">stopped</string>
+  <string name="auto">Start at boot</string>
+  <string name="start">Start</string>
+  <string name="root">Check root</string>
+  <string name="minus">−</string>
+  <string name="link">Forum</string>
+</resources>

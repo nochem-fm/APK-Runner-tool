@@ -4,6 +4,36 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.18 (2026-12-12)
+
+From a field report (ChargeGuard, a root app that limits the charging current: built with the deps' toolchain, tested on
+Robolectric and on a GitHub Actions Android 14 emulator). `samples/guard.apk` + `scenarios/guard.json` reproduce each gap.
+
+- **Services the app starts run.** startService / startForegroundService of the app's own service (a "Start" button)
+  only recorded the Intent: onStartCommand never ran, the 2nd tap read as "no visible effect" and explore could not reach
+  any screen that depends on the service. Now it is created and started (again on a 2nd start), stopService / stopSelf
+  destroy it, and a crash there fails the step. `APKRUN_RUN_SERVICES=0` brings back record-only.
+- **Explore taps a Switch / CheckBox with only an OnCheckedChangeListener**, and reports `checked false -> true`.
+- **A toast under its own tap.** Explore taps and `click` steps wait (up to 1.5 s) while a thread the app started still
+  works: the "root granted" toast of tap #0 was reported under tap #1. The busy-thread check also missed every sleeping
+  thread on JDK 21 (top frame `Thread.beforeSleep`) and a thread waiting for a `su` process; `waitShell` gains the same.
+- **Scriptable fake `su`.** `--su deny` / `APKRUN_SU=deny`: su exits 1 with no output (root refused). `--su-answers
+  file.json` / `APKRUN_SU_ANSWERS` and the step `sim_su` (`match`, `stdout`, `exit`; `deny`, `grant`): a sysfs probe can
+  answer, without a test hook in the app. The stdin form (`su` + script) honours `exit N`.
+- **`sim_battery` on Robolectric** (same op as the emulator): the sticky ACTION_BATTERY_CHANGED Intent, BatteryManager
+  CAPACITY / CURRENT_NOW / CURRENT_AVERAGE / STATUS, isCharging, POWER_CONNECTED / DISCONNECTED and the fake `dumpsys
+  battery`. Every scenario now starts with a battery (80 %, unplugged): Robolectric had no battery Intent at all.
+- **`assert_activity_started` by `action` / `data_contains`** (a browser link), on both backends.
+- **Report:** `screens/` of the `--out` folder is cleared first (an earlier run's PNGs stayed); Robolectric's
+  `Unknown element under <service>: property` (Android 14's PROPERTY_SPECIAL_USE_FGS_SUBTYPE) is one NOTE, not a log line
+  per result; the root NOTE says when root was refused.
+- **Emulator:** scenario steps scroll to find an element below the fold; explore reports a toggle (uiautomator's
+  `checked`) and an Intent to another app (`START u0 {act=... dat=...}`, with a note when lite mode disabled Chrome)
+  instead of "screen did not change"; a scenario file's `locale` is set as the app's language on Android 13+;
+  `sim_battery` takes `plugged`, `temp`, `status`. `log_screens.py fetch` skips jobs that were skipped (no 404 line).
+- **Building an app here:** START_HERE.md has the section; `build_sample.sh` stops on a javac or dex error (a pipe to
+  grep hid it and built an APK without code).
+
 ## 1.1.17 (2026-12-12)
 
 What the F-Droid corpus still found after 1.1.14, in the six apps it was re-run on: now 91 pass, 3 fail (was 68 and

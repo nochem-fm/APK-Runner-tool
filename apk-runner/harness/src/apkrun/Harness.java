@@ -38,6 +38,7 @@ import org.robolectric.shadows.ShadowLog;
 import org.robolectric.shadows.ShadowToast;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -169,8 +170,13 @@ public class Harness {
             Thread.State st = t.getState();
             if (st == Thread.State.RUNNABLE) return true;
             StackTraceElement[] f = e.getValue();
-            if (st == Thread.State.TIMED_WAITING && f.length > 0 && f[0].getClassName().equals("java.lang.Thread")
-                    && f[0].getMethodName().startsWith("sleep")) return true;
+            // Thread.sleep: on JDK 21 the top frame is Thread.beforeSleep / sleep0 / sleepNanos, not sleep itself
+            if (st == Thread.State.TIMED_WAITING)
+                for (int k = 0; k < Math.min(f.length, 4); k++)
+                    if (f[k].getClassName().equals("java.lang.Thread") && f[k].getMethodName().toLowerCase(java.util.Locale.ROOT).contains("sleep")) return true;
+            // waiting for a child process (`su`, `sh`): Process.waitFor() parks the thread (WAITING), but the app's work goes on
+            for (int k = 0; k < Math.min(f.length, 8); k++)
+                if (f[k].getClassName().startsWith("java.lang.ProcessImpl") || f[k].getClassName().startsWith("java.lang.ProcessHandleImpl")) return true;
         }
         return false;
     }
@@ -190,6 +196,13 @@ public class Harness {
     private final List<Intent> startedIntents = new ArrayList<>();
     private Activity activity;
     private final List<ServiceController<? extends Service>> services = new ArrayList<>();
+    /** Intents of startService/startForegroundService the app sent and the harness has not run yet (see runStartedServices) */
+    private final List<Intent> pendingServices = new ArrayList<>();
+    private boolean inServices = false;
+    private int startId = 0;
+    /** rules of the fake `su` added by sim_su / sim_battery in this scenario (ahead of the run's base rules) */
+    private final List<String> suRules = new ArrayList<>();
+    private boolean suGrant = false;
 
     /** Robolectric's getSystemAvailableFeatures() returns null while no feature was registered; a device always returns
      *  an array (Windroid 2026-12-10: `pm.systemAvailableFeatures.firstOrNull{}` -> NPE, its home screen never opened).
@@ -374,6 +387,7 @@ public class Harness {
         // the shell log is NOT truncated per scenario: apps often run `su` on a background thread that finishes after
         // the scenario's last step; truncating made those calls vanish from the report. Each scenario reads from its own offset.
         if (shellLogPath != null) shellStart = new File(shellLogPath).length();
+        try { writeSuRules(); } catch (Throwable ignore) { }   // the previous scenario's sim_su rules end with it
         String status = "PASS";
         String category = null;
         String stack = null;
@@ -386,6 +400,7 @@ public class Harness {
             FAKE_CALLS.clear();
             phoneFeatures(app);
             deviceAbis();
+            defaultBattery();
             playServices(app);
             List<String> stubs = stubServices();
             if (System.getenv("APKRUN_PROBE_SERVICES") != null) events.add("NOTE: services added as empty stubs: " + stubs);
@@ -526,9 +541,13 @@ public class Harness {
                     events.add("clicked compose " + h.label());
                     break;
                 }
+                Boolean was = v instanceof android.widget.Checkable ? ((android.widget.Checkable) v).isChecked() : null;
                 if (!v.performClick()) events.add("click: view has no click handler: " + describe(v));
                 idle();
-                events.add("clicked " + describe(v));
+                collect();
+                long bg = settleBackground();
+                events.add("clicked " + describe(v) + (was != null ? " (checked " + was + " -> " + ((android.widget.Checkable) v).isChecked() + ")" : "")
+                        + (bg > 0 ? " (waited " + bg + " ms for the app's background work)" : ""));
                 break;
             }
             case "set_text": {
@@ -548,15 +567,7 @@ public class Harness {
             }
             case "assert_text": assertText(st); break;
             case "assert_exists": if (findOrNull(st) == null && composeFind(st, null) == null) find(st); break;
-            case "assert_activity_started": {
-                String want = component(str(st, "activity"));
-                collect();
-                boolean ok = false;
-                String shortForm = want.startsWith(pkg + ".") ? "/." + want.substring(pkg.length() + 1) : want;
-                for (String s : startedActivities) if (s.contains(want) || s.contains(shortForm)) ok = true;
-                if (!ok) throw new AssertionError("activity not started: " + want + "; started=" + startedActivities);
-                break;
-            }
+            case "assert_activity_started": assertActivityStarted(st); break;
             case "assert_toast": {
                 collect();
                 String c = str(st, "contains");
@@ -583,6 +594,8 @@ public class Harness {
             case "dump": extra.put("view_tree_" + extra.size(), dumpTree()); break;
             case "sim_telephony": simTelephony(st); break;
             case "sim_network": simNetwork(st); break;
+            case "sim_su": simSu(st); break;
+            case "sim_battery": simBattery(st); break;
             case "sim_boot": {
                 Intent bi = new Intent(Intent.ACTION_BOOT_COMPLETED).setPackage(pkg);
                 RuntimeEnvironment.getApplication().sendBroadcast(bi); idle(); events.add("BOOT_COMPLETED broadcast"); break;
@@ -686,6 +699,224 @@ public class Harness {
         c.pause(); c.stop(); c.destroy(); idle();
         events.add("destroyed");
         ctl = null; activity = null;
+    }
+
+    /** A service of this app that the Intent starts, else null (another app's service, or a class that is not a Service). */
+    private Class<? extends Service> ownService(Intent in) {
+        try {
+            String c = null;
+            if (in.getComponent() != null) {
+                if (!pkg.equals(in.getComponent().getPackageName())) return null;
+                c = in.getComponent().getClassName();
+            } else {
+                List<ResolveInfo> r = RuntimeEnvironment.getApplication().getPackageManager().queryIntentServices(new Intent(in).setPackage(pkg), 0);
+                if (r.isEmpty()) return null;
+                c = r.get(0).serviceInfo.name;
+            }
+            Class<?> k = Class.forName(c);
+            return Service.class.isAssignableFrom(k) ? k.asSubclass(Service.class) : null;
+        } catch (Throwable t) { return null; }
+    }
+
+    /**
+     * Run the services the app started itself (startService / startForegroundService), as Android does. Robolectric only
+     * records such an Intent, so onStartCommand never ran: a "Start" button that starts the app's foreground service
+     * did nothing, its second tap read as "no visible effect", and no screen that depends on the service could be
+     * reached (ChargeGuard field report, 2026-12-12). Now: a new service is created, an already running one gets
+     * onStartCommand again; stopService and stopSelf destroy it. APKRUN_RUN_SERVICES=0 turns this off (record only).
+     * A crash in the service fails the step, as it would crash the app's process on a phone.
+     */
+    private void runStartedServices() {
+        if (inServices) return;
+        if ("0".equals(System.getenv("APKRUN_RUN_SERVICES"))) { pendingServices.clear(); return; }
+        inServices = true;
+        try {
+            for (int round = 0; round < 20 && !pendingServices.isEmpty(); round++) {
+                Intent in = pendingServices.remove(0);
+                Class<? extends Service> cls = ownService(in);
+                if (cls == null) continue;
+                ServiceController<? extends Service> sc = null;
+                for (ServiceController<? extends Service> x : services) if (x.get().getClass() == cls) sc = x;
+                String what = (sc == null ? "service started by the app: " : "service started again by the app: ") + cls.getName();
+                try {
+                    if (sc == null) { sc = Robolectric.buildService(cls, in); services.add(sc); sc.create(); }
+                    else sc.withIntent(in);
+                    sc.startCommand(0, ++startId);
+                    idle();
+                } catch (Throwable t) {
+                    services.remove(sc);
+                    throw new RuntimeException("the app started its service " + cls.getName() + " and it crashed: " + rootCause(t), t);
+                }
+                events.add(what + (in.getAction() != null ? " (" + in.getAction() + ")" : "") + " -> onStartCommand ran");
+                collectStarted();
+            }
+            org.robolectric.shadows.ShadowApplication sa = Shadows.shadowOf(RuntimeEnvironment.getApplication());
+            Intent stop;
+            while ((stop = sa.getNextStoppedService()) != null) {
+                Class<? extends Service> cls = ownService(stop);
+                for (ServiceController<? extends Service> x : new ArrayList<>(services))
+                    if (cls != null && x.get().getClass() == cls) { x.destroy(); services.remove(x); idle(); events.add("service stopped by the app (stopService): " + cls.getName()); }
+            }
+            for (ServiceController<? extends Service> x : new ArrayList<>(services)) {
+                try {
+                    if (Shadows.shadowOf(x.get()).isStoppedBySelf()) { x.destroy(); services.remove(x); idle(); events.add("service stopped itself (stopSelf): " + x.get().getClass().getName()); }
+                } catch (Throwable ignore) { }
+            }
+        } finally { inServices = false; }
+    }
+
+    /** after a tap or click: wait while a thread the app started in this scenario still works (a `su` call, a network
+     *  read), up to apkrun.tapwait ms (default 1500), so what it shows (a toast, a text) is reported under the tap that
+     *  started it and not under the next one (ChargeGuard: the "root granted" toast of tap #0 was reported for tap #1).
+     *  Returns how long it waited (0: nothing was running). */
+    private long settleBackground() {
+        long t0 = System.currentTimeMillis(), until = t0 + Long.getLong("apkrun.tapwait", 1500);
+        boolean waited = false;
+        try {
+            while (System.currentTimeMillis() < until && appThreadBusy()) { frames(2); Thread.sleep(20); waited = true; }
+        } catch (InterruptedException ignore) { }
+        idle();
+        return waited ? Math.max(1, System.currentTimeMillis() - t0) : 0;
+    }
+
+    private void assertActivityStarted(JsonObject st) {
+        collect();
+        String want = st.has("activity") ? component(str(st, "activity")) : null;
+        String action = st.has("action") ? str(st, "action") : null;
+        String data = st.has("data_contains") ? str(st, "data_contains") : null;
+        if (want == null && action == null && data == null)
+            throw new IllegalArgumentException("assert_activity_started needs \"activity\", \"action\" or \"data_contains\" (e.g. "
+                    + "{\"op\":\"assert_activity_started\",\"action\":\"android.intent.action.VIEW\",\"data_contains\":\"example.org\"})");
+        String shortForm = want == null ? null : want.startsWith(pkg + ".") ? "/." + want.substring(pkg.length() + 1) : want;
+        List<String> seen = new ArrayList<>();
+        for (int k = 0; k < startedIntents.size(); k++) {
+            Intent in = startedIntents.get(k);
+            String s = startedActivities.get(k);
+            seen.add(s + (in.getDataString() != null && !s.contains(in.getDataString()) ? " data=" + in.getDataString() : ""));
+            if (want != null && !(s.contains(want) || s.contains(shortForm)
+                    || (in.getComponent() != null && in.getComponent().getClassName().equals(want)))) continue;
+            if (action != null && !action.equals(in.getAction())) continue;
+            if (data != null && (in.getDataString() == null || !in.getDataString().contains(data))) continue;
+            events.add("activity started: " + s);
+            return;
+        }
+        throw new AssertionError("no started activity matches" + (want != null ? " activity=" + want : "") + (action != null ? " action=" + action : "")
+                + (data != null ? " data_contains=" + data : "") + "; started=" + seen);
+    }
+
+    // ------------------------------------------------------------ fake su: scripted answers
+    private static String suLine(String match, String stdout, int exit) {
+        if (match == null || match.isEmpty() || match.contains("\t") || match.contains("\n"))
+            throw new IllegalArgumentException("sim_su: \"match\" must be a one-line regex, got " + match);
+        String o = stdout == null ? "" : stdout.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "").replace("\n", "\\n");
+        return match + "\t" + exit + "\t" + o;
+    }
+
+    /** this JVM's rule file for the fake su = this scenario's rules first, then the run's (APKRUN_SU, APKRUN_SU_ANSWERS) */
+    private void writeSuRules() throws IOException {
+        String f = System.getProperty("apkrun.surules"), base = System.getProperty("apkrun.surules.base");
+        if (f == null) return;
+        StringBuilder sb = new StringBuilder();
+        for (String r : suRules) sb.append(r).append('\n');
+        if (base != null && new File(base).exists())
+            for (String l : Files.readAllLines(new File(base).toPath(), StandardCharsets.UTF_8))
+                if (!(suGrant && l.equals("DENY"))) sb.append(l).append('\n');
+        Files.write(new File(f).toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * sim_su: script the fake root shell for this scenario. {"match": "<regex on the command line>", "stdout": "...",
+     * "exit": 0} answers a command (`su -c ...` or a line the app writes to su's stdin); the newest rule wins.
+     * {"deny": true}: root is refused (su exits 1 with no output); {"grant": true}: root is given again.
+     */
+    private void simSu(JsonObject st) throws IOException {
+        if (System.getProperty("apkrun.surules") == null) throw new IllegalStateException("sim_su: this run has no fake-su rule file (run through apkrun)");
+        if (st.has("deny") && st.get("deny").getAsBoolean()) { suRules.remove("DENY"); suRules.add(0, "DENY"); suGrant = false; events.add("su: root will be refused (exit 1, no output)"); }
+        else if (st.has("grant") && st.get("grant").getAsBoolean()) { suRules.remove("DENY"); suGrant = true; events.add("su: root is granted"); }
+        if (st.has("match")) {
+            int ex = st.has("exit") ? st.get("exit").getAsInt() : 0;
+            suRules.add(0, suLine(str(st, "match"), st.has("stdout") ? str(st, "stdout") : "", ex));
+            events.add("su: commands matching /" + str(st, "match") + "/ answer exit " + ex + (st.has("stdout") ? " with " + str(st, "stdout").length() + " chars" : ""));
+        }
+        writeSuRules();
+    }
+
+    // ------------------------------------------------------------ battery
+    /**
+     * sim_battery, as on the emulator: {"level": 41, "charging": true, "plugged": "ac|usb|wireless|none", "current_ua": 1620000,
+     * "current_avg_ua": ..., "temp": 315 (tenths of a degree C), "voltage": 4180 (mV), "status": 2|"charging"|"discharging"|"full"|"not_charging"}.
+     * Sets what an app reads: the sticky ACTION_BATTERY_CHANGED Intent (registerReceiver(null, filter) and receivers of it),
+     * BatteryManager.getIntProperty (CAPACITY, CURRENT_NOW, CURRENT_AVERAGE, STATUS) and isCharging(), sends
+     * ACTION_POWER_CONNECTED / DISCONNECTED when the charger changes, and the fake shell's `dumpsys battery`.
+     * Fields left out keep their last value.
+     */
+    /** A phone always has the sticky battery Intent; Robolectric has none, so registerReceiver(null, BATTERY_CHANGED)
+     *  returned null and BatteryManager.getIntProperty answered Integer.MIN_VALUE. Start every scenario with a battery
+     *  at 80%, not charging, 25 C, 3.9 V, -350 mA; sim_battery changes it. */
+    private void defaultBattery() {
+        try {
+            JsonObject d = new JsonObject();
+            d.addProperty("level", 80); d.addProperty("plugged", "none"); d.addProperty("temp", 250); d.addProperty("voltage", 3900);
+            d.addProperty("current_ua", -350000);
+            int before = events.size();
+            simBattery(d);
+            while (events.size() > before) events.remove(events.size() - 1);
+        } catch (Throwable t) { events.add("NOTE: could not set the default battery state: " + rootCause(t)); }
+    }
+
+    private void simBattery(JsonObject st) {
+        Application app = RuntimeEnvironment.getApplication();
+        android.os.BatteryManager bm = (android.os.BatteryManager) app.getSystemService(Context.BATTERY_SERVICE);
+        org.robolectric.shadows.ShadowBatteryManager sbm = Shadows.shadowOf(bm);
+        Intent prev = app.registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int oldPlug = prev != null ? prev.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) : 0;
+        int level = st.has("level") ? st.get("level").getAsInt() : prev != null ? prev.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, 80) : 80;
+        int plug;
+        if (st.has("plugged")) {
+            String p = str(st, "plugged").toLowerCase(java.util.Locale.ROOT);
+            plug = p.equals("ac") ? android.os.BatteryManager.BATTERY_PLUGGED_AC : p.equals("usb") ? android.os.BatteryManager.BATTERY_PLUGGED_USB
+                 : p.equals("wireless") ? android.os.BatteryManager.BATTERY_PLUGGED_WIRELESS : 0;
+            if (plug == 0 && !p.equals("none") && !p.equals("unplugged") && !p.isEmpty()) throw new IllegalArgumentException("sim_battery: plugged must be ac, usb, wireless or none, got " + p);
+        } else if (st.has("charging")) plug = st.get("charging").getAsBoolean() ? (oldPlug != 0 ? oldPlug : android.os.BatteryManager.BATTERY_PLUGGED_AC) : 0;
+        else plug = oldPlug;
+        boolean charging = st.has("charging") ? st.get("charging").getAsBoolean() : plug != 0;
+        int status;
+        if (st.has("status")) {
+            JsonElement e = st.get("status");
+            String v = e.getAsString().toLowerCase(java.util.Locale.ROOT);
+            status = v.matches("\\d+") ? Integer.parseInt(v) : v.equals("charging") ? 2 : v.equals("discharging") ? 3 : v.equals("not_charging") ? 4 : v.equals("full") ? 5 : 1;
+        } else status = charging ? (level >= 100 ? android.os.BatteryManager.BATTERY_STATUS_FULL : android.os.BatteryManager.BATTERY_STATUS_CHARGING)
+                                 : (plug != 0 ? android.os.BatteryManager.BATTERY_STATUS_NOT_CHARGING : android.os.BatteryManager.BATTERY_STATUS_DISCHARGING);
+        int temp = st.has("temp") ? st.get("temp").getAsInt() : prev != null ? prev.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 250) : 250;
+        int volt = st.has("voltage") ? st.get("voltage").getAsInt() : prev != null ? prev.getIntExtra(android.os.BatteryManager.EXTRA_VOLTAGE, 3900) : 3900;
+        sbm.setIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY, level);
+        sbm.setIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_STATUS, status);
+        sbm.setIsCharging(charging);
+        if (st.has("current_ua")) {
+            sbm.setIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW, st.get("current_ua").getAsInt());
+            if (!st.has("current_avg_ua")) sbm.setIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE, st.get("current_ua").getAsInt());
+        }
+        if (st.has("current_avg_ua")) sbm.setIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE, st.get("current_avg_ua").getAsInt());
+        Intent bi = new Intent(Intent.ACTION_BATTERY_CHANGED);
+        bi.putExtra(android.os.BatteryManager.EXTRA_LEVEL, level).putExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+          .putExtra(android.os.BatteryManager.EXTRA_STATUS, status).putExtra(android.os.BatteryManager.EXTRA_PLUGGED, plug)
+          .putExtra(android.os.BatteryManager.EXTRA_HEALTH, android.os.BatteryManager.BATTERY_HEALTH_GOOD)
+          .putExtra(android.os.BatteryManager.EXTRA_PRESENT, true).putExtra(android.os.BatteryManager.EXTRA_TECHNOLOGY, "Li-ion")
+          .putExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, temp).putExtra(android.os.BatteryManager.EXTRA_VOLTAGE, volt);
+        app.sendStickyBroadcast(bi);
+        if ((oldPlug != 0) != (plug != 0))
+            app.sendBroadcast(new Intent(plug != 0 ? Intent.ACTION_POWER_CONNECTED : Intent.ACTION_POWER_DISCONNECTED));
+        idle();
+        // the fake shell's `dumpsys battery` (also through su) says the same
+        suRules.removeIf(r -> r.startsWith("^dumpsys battery\t"));
+        String dump = "Current Battery Service state:\n  AC powered: " + (plug == 1) + "\n  USB powered: " + (plug == 2) + "\n  Wireless powered: " + (plug == 4)
+                + "\n  status: " + status + "\n  health: 2\n  present: true\n  level: " + level + "\n  scale: 100\n  voltage: " + volt + "\n  temperature: " + temp
+                + "\n  technology: Li-ion";
+        suRules.add(suLine("^dumpsys battery", dump, 0));
+        try { writeSuRules(); } catch (Throwable ignore) { }
+        String[] plugName = {"none", "ac", "usb", "?", "wireless"};
+        events.add("battery: level " + level + "%, " + (charging ? "charging" : "not charging") + ", plugged " + (plug < plugName.length ? plugName[plug] : String.valueOf(plug))
+                + ", status " + status + (st.has("current_ua") ? ", current_now " + st.get("current_ua").getAsInt() + " uA" : "") + ", " + (temp / 10.0) + " C, " + volt + " mV");
     }
 
     private void startService(JsonObject st) {
@@ -960,7 +1191,9 @@ public class Harness {
     /** clickable, visible, enabled views in traversal order */
     private void clickables(View v, List<View> out) {
         if (v.getVisibility() != View.VISIBLE) return;
-        if (v.isClickable() && v.isEnabled() && v.hasOnClickListeners()) out.add(v);
+        // a Switch / CheckBox / RadioButton often has only an OnCheckedChangeListener: performClick() toggles it all the same
+        // (ChargeGuard: Switch#sw_autostart was never tapped, though the report said every element was tried)
+        if (v.isClickable() && v.isEnabled() && (v.hasOnClickListeners() || v instanceof android.widget.Checkable)) out.add(v);
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) clickables(g.getChildAt(i), out);
@@ -1257,14 +1490,24 @@ public class Harness {
             if (!tg.kind.equals("tap")) gestures++;
             int acts = startedIntents.size(), toastsBefore = toasts.size();
             List<String> before = screenTexts();
+            java.util.Map<View, Boolean> checkedBefore = checkedStates();
             android.graphics.Bitmap pre = lastBmpOwner == activity ? lastBmp : null;   // this screen's last render, before the tap
             if (shots && pre == null) { try { pre = renderNow(); } catch (Throwable ignore) { } }   // first tap on this screen
             StringBuilder r = new StringBuilder("#" + taps + " " + tg.full() + " -> ");
             taps++;
             try {
                 click(tg);
-                idle(); frames(20); collect();
-                if (toasts.size() > toastsBefore) r.append("toast \"").append(toasts.get(toasts.size() - 1)).append("\" ");
+                idle(); frames(20);
+                int toastsNow = ShadowToast.shownToastCount();
+                collect();                     // runs a service the tap started
+                long bg = settleBackground();  // then waits for what the tap and that service started in the background
+                collect();
+                if (toasts.size() > toastsBefore) r.append("toast \"").append(toasts.get(toasts.size() - 1)).append("\" ")
+                        .append(bg > 0 && ShadowToast.shownToastCount() > toastsNow ? "(after " + bg + " ms of the app's background work) " : "");
+                for (java.util.Map.Entry<View, Boolean> e : checkedStates().entrySet()) {
+                    Boolean was = checkedBefore.get(e.getKey());
+                    if (was != null && !was.equals(e.getValue())) r.append("toggled ").append(describe(e.getKey())).append(": checked ").append(was).append(" -> ").append(e.getValue()).append(' ');
+                }
                 android.app.Dialog d = org.robolectric.shadows.ShadowDialog.getLatestDialog();
                 if (d != null && d.isShowing()) { r.append("dialog shown (closed) "); try { d.dismiss(); } catch (Throwable ignore) { } }
                 if (startedIntents.size() > acts) {
@@ -1322,6 +1565,19 @@ public class Harness {
         extra.put("explore_" + short_(st), results);
         for (String r : results) events.add("explore " + r);
         if (firstFail != null) throw new AssertionError("explore: tapping " + failedOn + " crashed the app", firstFail);
+    }
+
+    /** checked state of every visible Checkable view (Switch, CheckBox, RadioButton, ToggleButton, CheckedTextView) */
+    private java.util.Map<View, Boolean> checkedStates() {
+        java.util.Map<View, Boolean> m = new java.util.IdentityHashMap<>();
+        try { checkedWalk(root(), m); } catch (Throwable ignore) { }
+        return m;
+    }
+
+    private void checkedWalk(View v, java.util.Map<View, Boolean> m) {
+        if (v.getVisibility() != View.VISIBLE) return;
+        if (v instanceof android.widget.Checkable) m.put(v, ((android.widget.Checkable) v).isChecked());
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) checkedWalk(((ViewGroup) v).getChildAt(i), m);
     }
 
     private String short_(JsonObject st) {
@@ -1600,7 +1856,7 @@ public class Harness {
         org.robolectric.shadows.ShadowApplication sa = Shadows.shadowOf(app);
         Intent i;
         while ((i = sa.getNextStartedActivity()) != null) { startedActivities.add(String.valueOf(i)); startedIntents.add(i); }
-        while ((i = sa.getNextStartedService()) != null) startedServices.add(String.valueOf(i));
+        while ((i = sa.getNextStartedService()) != null) { startedServices.add(String.valueOf(i)); pendingServices.add(i); }
         for (Intent b : sa.getBroadcastIntents()) {
             String s = String.valueOf(b);
             if (!broadcasts.contains(s)) broadcasts.add(s);
@@ -1610,6 +1866,15 @@ public class Harness {
             String t = ShadowToast.getTextOfLatestToast();
             if (t != null && !toasts.contains(t)) toasts.add(t);
         }
+        runStartedServices();
+    }
+
+    /** what the services that just ran started in turn (activities, more services), without running them recursively */
+    private void collectStarted() {
+        org.robolectric.shadows.ShadowApplication sa = Shadows.shadowOf(RuntimeEnvironment.getApplication());
+        Intent i;
+        while ((i = sa.getNextStartedActivity()) != null) { startedActivities.add(String.valueOf(i)); startedIntents.add(i); }
+        while ((i = sa.getNextStartedService()) != null) { startedServices.add(String.valueOf(i)); pendingServices.add(i); }
     }
 
     private void idle() {

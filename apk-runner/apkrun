@@ -91,7 +91,13 @@ def open_bundle(a):
     log(f"bundle: using {b['base']}" + (f" (+{len(b['splits'])} splits not loaded by Robolectric)" if b["splits"] else ""))
     a.apk = b["base"]
 
-LOG_NOISE = ("WindowOnBackDispatcher", "Unknown element under <manifest>", "Unknown element under <application>")
+LOG_NOISE = ("WindowOnBackDispatcher", "Unknown element under <manifest>", "Unknown element under <application>",
+             "Unknown element under <service>: property", "Unknown element under <activity>: property",
+             "Unknown element under <receiver>: property", "Unknown element under <provider>: property")
+# Android 12+ manifests put <property> under a component (Android 14's PROPERTY_SPECIAL_USE_FGS_SUBTYPE of a specialUse
+# foreground service); Robolectric's PackageParser does not know the tag and warned on every result line. Harmless:
+# the report says so once.
+PROPERTY_NOISE = re.compile(r"Unknown element under <(service|activity|receiver|provider)>: property")
 
 def log(*a): print(*a, file=sys.stderr, flush=True)
 
@@ -713,6 +719,35 @@ def ensure_shellsim():
         if not w or os.path.dirname(os.path.realpath(w)) != os.path.realpath(d):
             sys.exit(f"REFUSING TO RUN: `{c}` resolves to {w}, not to the simulated {d}/{c}. The app's shell commands would execute for real.")
 
+def su_rule(match, stdout="", exit=0):
+    """one line of the fake su's rule file (shellsim/_generic): extended regex, exit code, stdout with \\n escapes"""
+    if not match or "\t" in match or "\n" in match: raise ValueError(f"su answer: bad regex {match!r} (empty, or has a tab/new line)")
+    out = str(stdout or "").replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "").replace("\n", "\\n")
+    return f"{match}\t{int(exit)}\t{out}"
+
+def su_base_rules():
+    """Rules for the fake `su` from APKRUN_SU=deny (root refused: su exits 1 with no output) and APKRUN_SU_ANSWERS=file.json:
+    [{"match": "cat .*current_now", "stdout": "1520000", "exit": 0}, ...] or {"<regex>": "<stdout>" | {"stdout", "exit"}}.
+    The regex (POSIX extended, as grep -E) is tried on each command line `su` gets (`su -c ...`, or a line on its stdin);
+    the first match answers. The scenario step sim_su adds rules for one scenario, ahead of these."""
+    lines = []
+    mode = os.environ.get("APKRUN_SU", "").strip().lower()
+    if mode in ("deny", "denied", "refuse", "none", "0", "no"): lines.append("DENY")
+    elif mode not in ("", "grant", "granted", "1", "yes"): sys.exit(f"APKRUN_SU={mode!r}: use deny or grant")
+    p = os.environ.get("APKRUN_SU_ANSWERS")
+    if p:
+        try: spec = json.load(open(p, encoding="utf-8"))
+        except Exception as e: sys.exit(f"APKRUN_SU_ANSWERS={p}: cannot read it as JSON: {e}")
+        if isinstance(spec, dict) and "answers" in spec: spec = spec["answers"]
+        try:
+            items = list(spec.items()) if isinstance(spec, dict) else [(x.get("match"), x) for x in spec]
+            for m, v in items:
+                v = v if isinstance(v, dict) else {"stdout": v}
+                lines.append(su_rule(m, v.get("stdout", ""), v.get("exit", 0)))
+        except (ValueError, TypeError, AttributeError) as e:
+            sys.exit(f"APKRUN_SU_ANSWERS={p}: {e}. Expected [{{\"match\": \"<regex>\", \"stdout\": \"...\", \"exit\": 0}}, ...]")
+    return lines
+
 def make_cfg(wd, meta, api, locale, screens=False):
     cfg = os.path.join(wd, f"cfg-{api}-{locale or 'default'}" + ("-gfx" if screens else ""))
     pkgdir = os.path.join(cfg, "com", "android", "tools")
@@ -876,6 +911,8 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     ensure_shellsim()
     for f in glob.glob(os.path.join(run_dir, "shell*.log")) + glob.glob(os.path.join(run_dir, "jvm-*.log")): os.remove(f)
     for d in glob.glob(os.path.join(run_dir, "hs-*")): shutil.rmtree(d, ignore_errors=True)
+    su_base = os.path.join(run_dir, "su-rules-base.tsv")
+    with open(su_base, "w", encoding="utf-8") as f: f.write("".join(l + "\n" for l in su_base_rules()))
     for f in glob.glob(os.path.join(run_dir, "hs_err_*.log")): os.remove(f)
     abis = (meta.get("native_libs") or {}).get("abis") or []
     todo = [i for i in range(len(scenarios)) if i not in done]
@@ -897,8 +934,10 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         open(shell_log, "a").close()
         LOGS.append(shell_log)
         hs = os.path.join(run_dir, f"hs-{tag}"); os.makedirs(hs, exist_ok=True)
-        env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log)
-        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-Djava.security.manager=allow"] + OPENS + [
+        su_rules = os.path.join(run_dir, f"su-rules-{tag}.tsv")   # this JVM's: the base rules + the running scenario's sim_su
+        shutil.copyfile(su_base, su_rules)
+        env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log, APKRUN_SU_RULES=su_rules)
+        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.surules={su_rules}", f"-Dapkrun.surules.base={su_base}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-Djava.security.manager=allow"] + OPENS + [
                "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true", "-Drobolectric.pixelCopyRenderMode=hardware",
                # tests run one after another in this JVM: no need for the JIT's top tier on short runs, and parallel GC threads
                # would only compete with the other JVMs of this run
@@ -1325,9 +1364,12 @@ def render(meta, results, api, locale, dur, mode):
     if allsh:
         L.append(f"SIMULATED ROOT/SHELL: the app ran {len(allsh)} shell command(s) through the fake su/shell (recorded, NOT executed): "
                  + " | ".join(allsh[:10]) + (" ..." if len(allsh) > 10 else ""))
-        if any(c.startswith(("su", "su<")) for c in allsh):
-            L.append("NOTE: `su` answered as root (uid=0) because it is simulated. Anything the screens show about root (e.g. 'root: active') "
-                     "is the simulator's answer, NOT real root on a device.")
+        if any(c.startswith("su: DENIED") for c in allsh):
+            L.append("NOTE: `su` REFUSED root (exit 1, no output) in this run (--su deny / APKRUN_SU=deny / sim_su deny): the app's no-root path was tested.")
+        if any(c.startswith(("su ", "su<")) for c in allsh) and os.environ.get("APKRUN_SU", "").lower() != "deny":
+            L.append("NOTE: `su` answered as root (uid=0) because it is simulated" + (" (with the scripted answers of --su-answers / sim_su)" if os.environ.get("APKRUN_SU_ANSWERS") else "")
+                     + ". Anything the screens show about root (e.g. 'root: active') is the simulator's answer, NOT real root on a device. "
+                     "Test the no-root path with --su deny (or the step {\"op\":\"sim_su\",\"deny\":true}).")
     nl = meta.get("native_libs", {})
     if nl.get("count"):
         L.append(f"NOTE: app ships {nl['count']} native .so file(s) for ABIs {nl['abis']}; native code does not run here.")
@@ -1336,6 +1378,9 @@ def render(meta, results, api, locale, dur, mode):
         L.append(f"NOTE: {df['reason']}. Test it on the real emulator first: apkrun android run APP "
                  "(or backend: auto in the GitHub workflow, which goes straight to the emulator for such apps).")
     for n in meta.get("notes", []) + BUNDLE_NOTES: L.append("NOTE: " + n)
+    if any(PROPERTY_NOISE.search(x) for r in results for x in r.get("logs", [])):
+        L.append("NOTE: Robolectric's PackageParser warns 'Unknown element under <service>: property' (a <property> tag of the manifest, "
+                 "e.g. Android 14's PROPERTY_SPECIAL_USE_FGS_SUBTYPE). Harmless: Android 12+ reads it; the line is left out of the results above.")
     return "\n".join(L), (P, F, S)
 
 def finish(args, meta, results, dur, mode, api, locale, jvm_out):
@@ -1348,6 +1393,9 @@ def finish(args, meta, results, dur, mode, api, locale, jvm_out):
                "not_tested": NOT_TESTED, "coverage": meta.get("coverage"), "meta": meta, "results": results}, open(os.path.join(out, "report.json"), "w"), ensure_ascii=False, indent=1)
     open(os.path.join(out, "jvm-output.txt"), "w").write(jvm_out)
     src_s = os.path.join(workdir(meta['apk']), "run", "results", "screens")
+    # PNGs of an earlier run into the same --out folder stayed next to the new ones (ChargeGuard: smoke files mixed into a
+    # scenario run). The work dir already holds exactly this run's screens (with --resume: the kept ones too).
+    shutil.rmtree(os.path.join(out, "screens"), ignore_errors=True)
     if os.path.isdir(src_s):
         shutil.copytree(src_s, os.path.join(out, "screens"), dirs_exist_ok=True)
         text += "\nSCREENSHOTS (real rendering, " + os.path.join(out, "screens") + "): " + ", ".join(sorted(os.listdir(src_s)))
@@ -1525,6 +1573,8 @@ def main():
         p.add_argument("--api", type=int, default=34); p.add_argument("--locale", default=None, help="e.g. he (Hebrew, RTL)")
         p.add_argument("--screens", action="store_true", help="real rendering: save PNG screenshots (slower)"); p.add_argument("--timeout", type=int, default=None, help="whole-run limit in s (default: from the number of scenarios, at least 900)"); p.add_argument("--resume", action="store_true", help="keep the results of an earlier run of the same command and run only the missing scenarios"); p.add_argument("--xmx", default="2g"); p.add_argument("--out", default=None)
         p.add_argument("--no-retry", action="store_true", help="do not run failed scenarios a 2nd time (a FAIL that passes on retry is WARN [flaky])")
+        p.add_argument("--su", choices=("grant", "deny"), default=None, help="the fake root shell: grant (default: `su` answers as root) or deny (`su` exits 1 with no output, as when root is refused). Same as APKRUN_SU")
+        p.add_argument("--su-answers", default=None, metavar="FILE.json", help='scripted answers of the fake `su`: [{"match": "<regex on the command line>", "stdout": "...", "exit": 0}]. Same as APKRUN_SU_ANSWERS')
         p.add_argument("--no-gms-fake", action="store_true", help="simulate a phone WITHOUT Google Play services (default: Play services present, its availability check answers SUCCESS)")
     s = sp.add_parser("setup"); s.add_argument("--api", type=int, nargs="*", default=[34])
     i = sp.add_parser("inspect"); i.add_argument("apk"); i.add_argument("--api", type=int, default=34); i.add_argument("--json", action="store_true"); i.add_argument("--out", default=None)
@@ -1559,6 +1609,9 @@ def main():
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
         return {"setup": E.setup, "boot": E.boot, "status": E.status, "run": E.run, "stop": E.stop}[a.acmd](a)
     if a.cmd == "setup": setup(a.api); return 0
+    if getattr(a, "su", None): os.environ["APKRUN_SU"] = a.su
+    if getattr(a, "su_answers", None): os.environ["APKRUN_SU_ANSWERS"] = os.path.abspath(a.su_answers)
+    if a.cmd in ("smoke", "run"): su_base_rules()   # a bad answers file stops here, before the run
     if getattr(a, "no_gms_fake", False): os.environ["APKRUN_NO_GMS_FAKE"] = "1"   # read by the harness and the patched check
     if a.cmd in ("inspect", "smoke", "run"): open_bundle(a)
     return {"inspect": cmd_inspect, "smoke": cmd_smoke, "run": cmd_run, "selftest": cmd_selftest}[a.cmd](a)

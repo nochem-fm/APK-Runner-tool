@@ -11,11 +11,15 @@ Steps (fields in brackets are optional):
   launch_main                          open the launcher activity, wait until the app's screen can be read
   launch {activity}                    open one activity (".Second" or the full class name), as `am start` does
   click / long_click {id|text|desc|x,y}  wait for the element (up to [timeout] s), tap it (long: 0.8 s press)
+                                       click, set_text, assert_text and assert_exists scroll the screen's scrollable
+                                       area to find an element below the fold, as a person would ([scroll: false]: no)
   set_text {id|text|desc} {value}      focus the field, clear it, paste the value (any language: through the clipboard)
   assert_text [{id|text|desc}] {equals|contains|regex}   the element's text, or any text on the screen
                                        (regex must match the whole text, as in Robolectric; matches: a part)
   assert_exists {id|text|desc}         the element is on the screen;  assert_gone: it is not
   assert_activity_started {activity}   the activity was created since the scenario started
+  assert_activity_started {action} [data_contains]   an Intent was started (e.g. a link: android.intent.action.VIEW);
+                                       Android 14 logs only scheme://host/ of its data
   assert_log {contains} [tag]          logcat since the scenario started has the text
   start_service {service} / broadcast {action} / deliver_receiver {receiver, action} / grant {permission}
   back / home / wait {ms} / screenshot [name] / dump / rotate [{landscape: true|false}] / fail [message]
@@ -24,7 +28,8 @@ Device simulation (through the emulator console or system services; each step ch
   sim_sms {from, text}                 an incoming SMS
   sim_network {connected} [wifi] [mobile]       network off or on (Wi-Fi and mobile data)
   sim_location {lat, lon}              GPS fix
-  sim_battery {level} [charging]       battery level and charger; reset after the scenarios
+  sim_battery {level} [charging] [plugged: ac|usb|wireless|none] [temp] [status]   battery and charger; reset after
+                                       the scenarios (current_ua and voltage cannot be set on the emulator: listed, not failed)
   sim_telephony {call_state, incoming_number}   the Robolectric step; call_state 1 = ring, 2 = accept, 0 = end
 Robolectric-only steps (call, assert_shell, lifecycle steps, provider, ...) and assert_toast are listed as not run and
 make the scenario a WARN, so a PASS always means every step ran.
@@ -71,16 +76,50 @@ def _what(st):
     return ", ".join(f"{k}={st[k]!r}" for k in ("id", "text", "desc") if st.get(k)) or "?"
 
 
+def _scroller(nodes):
+    """the largest scrollable element on the screen (a ScrollView, a list, a Compose verticalScroll), or None"""
+    sc = [n for n in nodes if n.get("scroll") and n.get("rect")]
+    return max(sc, key=lambda n: (n["rect"][2] - n["rect"][0]) * (n["rect"][3] - n["rect"][1])) if sc else None
+
+
+def _scroll_search(pred, nodes, max_swipes=8):
+    """Scroll the screen's scrollable area down, then back up to the top, until pred(nodes) is true; uiautomator only
+    sees what is on the screen (ChargeGuard: limit_value and btn_plus below the fold failed). Returns (result, nodes)."""
+    sc = _scroller(nodes)
+    if not sc: return None, nodes
+    x1, y1, x2, y2 = sc["rect"]; cx, h = (x1 + x2) // 2, y2 - y1
+    for down in (True, False):
+        prev = E.screen_texts(nodes)
+        for _ in range(max_swipes):
+            a, b = (y1 + int(h * 0.75), y1 + int(h * 0.25)) if down else (y1 + int(h * 0.25), y1 + int(h * 0.75))
+            _sh(f"input swipe {cx} {a} {cx} {b} 400"); time.sleep(0.8)
+            nodes = E.ui_nodes() or nodes
+            r = pred(nodes)
+            if r: return r, nodes
+            now = E.screen_texts(nodes)
+            if now == prev: break   # the end of the list
+            prev = now
+    return None, nodes
+
+
 def _find(st, until=None, want=True):
     """Poll the screen until an element matching st is there (want=True) or gone (want=False)."""
     until = until or time.time() + _timeout(st)
-    nodes = []
-    while True:
-        nodes = E.ui_nodes() or []
+    nodes = []; scrolled = not want or st.get("scroll") is False
+    def pick(nodes):
         hit = [n for n in nodes if _matches(n, st)]
         # prefer a clickable/editable match: a label inside a button matches too
         hit.sort(key=lambda n: (not n["clickable"], "EditText" not in n["cls"]))
-        if want and hit: return hit[0], nodes
+        return hit[0] if hit else None
+    while True:
+        nodes = E.ui_nodes() or []
+        h = pick(nodes)
+        if want and h: return h, nodes
+        if not scrolled and nodes:
+            scrolled = True
+            h, nodes = _scroll_search(pick, nodes)
+            if h: return h, nodes
+        hit = [h] if h else [n for n in nodes if _matches(n, st)]
         if not want and not hit and nodes: return None, nodes
         if time.time() > until: break
         time.sleep(1)
@@ -133,6 +172,26 @@ def _paste(text):
     _sh("input keyevent 279")   # KEYCODE_PASTE
 
 
+def _what_intent(st):
+    return ", ".join(f"{k}={st[k]!r}" for k in ("action", "data_contains") if st.get(k))
+
+
+def set_app_locale(pkg, loc):
+    """Android 13+ per-app language (`cmd locale set-app-locales`), as Settings > Apps > Language does. Returns
+    (ok, detail). On Android 11 the emulator keeps its system language."""
+    try: api = int(_sh("getprop ro.build.version.sdk")[1].strip() or 0)
+    except ValueError: api = 0
+    if api < 33:
+        return False, (f"the file asks for locale {loc!r}; Android {api or '?'} has no per-app language, so the emulator keeps its "
+                       "system language (English) and texts from translated resources differ from a Robolectric run with --locale")
+    _sh(f"cmd locale set-app-locales {pkg} --locales {loc}")
+    got = _sh(f"cmd locale get-app-locales {pkg}")[1].strip()
+    want = {"he": "iw", "iw": "he"}.get(loc.split("-")[0], loc.split("-")[0])
+    if loc.split("-")[0] in got or want in got:
+        return True, f"app language set to {loc} (Android 13+ per-app language, as Settings does): {got}"
+    return False, f"could not set the app language to {loc!r} (`cmd locale` answered {got[:160]!r}); texts may be in English"
+
+
 def step(pkg, st, ctx):
     op = st.get("op")
     T = _timeout(st)
@@ -174,20 +233,36 @@ def step(pkg, st, ctx):
             else: raise
         return f"{_what(st)} = {value!r}"
     if op == "assert_text":
-        def check():
-            nodes = E.ui_nodes() or []
+        def found(nodes):
             cand = [n for n in nodes if _matches(n, st)] if (st.get("id") or st.get("desc")) else nodes
             texts = [n["text"] or n["desc"] for n in cand]
             for t in texts:
                 if ("equals" in st and t == st["equals"]) or ("contains" in st and st["contains"] in t) or \
-                   ("matches" in st and re.search(st["matches"], t)) or ("regex" in st and re.fullmatch(st["regex"], t)): return True, t
-            return False, " | ".join(t for t in texts if t)
+                   ("matches" in st and re.search(st["matches"], t)) or ("regex" in st and re.fullmatch(st["regex"], t)): return t
+            return None
+        scrolled = [st.get("scroll") is False]
+        def check():
+            nodes = E.ui_nodes() or []
+            t = found(nodes)
+            if t is None and not scrolled[0] and nodes:   # below the fold: scroll once through the screen
+                scrolled[0] = True; t, nodes = _scroll_search(found, nodes)
+            if t is not None: return True, t
+            cand = [n for n in nodes if _matches(n, st)] if (st.get("id") or st.get("desc")) else nodes
+            return False, " | ".join(x for x in (n["text"] or n["desc"] for n in cand) if x)
         want = st.get("equals", st.get("contains", st.get("matches", st.get("regex"))))
         return "found " + repr(_poll(check, T, f"text {want!r} not shown" + (f" in {_what(st)}" if st.get("id") or st.get("desc") else "")))
     if op == "assert_exists":
         n, _ = _find(st); return f"{_what(st)} at {n['x']},{n['y']}"
     if op == "assert_gone":
         _find(st, want=False); return f"{_what(st)} not on the screen"
+    if op == "assert_activity_started" and not st.get("activity"):
+        if not (st.get("action") or st.get("data_contains")): raise StepFail("assert_activity_started needs activity, action or data_contains")
+        def check():
+            got = E.intents_started(ctx.get("since_time"))
+            ok = [x for x in got if (not st.get("action") or f"act={st['action']}" in x) and (not st.get("data_contains") or st["data_contains"] in x)]
+            return bool(ok), (ok[0] if ok else " | ".join(got) or "no Intent started")
+        r = _poll(check, T, f"no started Intent with {_what_intent(st)}")
+        return r + E.no_browser_note([r])
     if op == "assert_activity_started":
         c = _cls(pkg, st["activity"])
         def check():
@@ -264,13 +339,22 @@ def step(pkg, st, ctx):
         _emu("geo", "fix", str(st["lon"]), str(st["lat"]))
         return f"GPS fix {st['lat']},{st['lon']}"
     if op == "sim_battery":
+        # the same step as Robolectric's; the emulator's battery takes level, charger, temperature and status
         if "level" in st: _sh(f"dumpsys battery set level {int(st['level'])}")
-        if "charging" in st:
-            _sh("dumpsys battery set ac 1" if st["charging"] else "dumpsys battery unplug")
+        plug = str(st.get("plugged", "")).lower() or ("ac" if st.get("charging") else "none" if "charging" in st else "")
+        if plug and plug not in ("ac", "usb", "wireless", "none", "unplugged"): raise StepFail(f"plugged must be ac, usb, wireless or none, not {plug!r}")
+        if plug in ("none", "unplugged"): _sh("dumpsys battery unplug")
+        elif plug:
+            for k in ("ac", "usb", "wireless"): _sh(f"dumpsys battery set {k} {1 if k == plug else 0}")
+        if "temp" in st: _sh(f"dumpsys battery set temp {int(st['temp'])}")
+        if "status" in st:
+            sv = {"charging": 2, "discharging": 3, "not_charging": 4, "full": 5}.get(str(st["status"]).lower(), st["status"])
+            _sh(f"dumpsys battery set status {int(sv)}")
         ctx["battery_changed"] = True
-        o = _sh("dumpsys battery | grep -E 'level|AC powered'")[1]
+        o = _sh("dumpsys battery | grep -E 'level|powered|temperature|status'")[1]
         if "level" in st and f"level: {int(st['level'])}" not in o: raise StepFail("battery level not taken: " + o.strip())
-        return " ".join(o.split())
+        skip = [k for k in ("current_ua", "current_avg_ua", "voltage") if k in st]
+        return " ".join(o.split()) + (f" (not settable on the emulator, left as they are: {', '.join(skip)})" if skip else "")
     raise NotImplementedError(NOT_ON_EMULATOR.get(op) or f"unknown step {op!r}")
 
 
@@ -279,14 +363,15 @@ def run_all(pkg, path, shots, wait, add):
     spec = json.load(open(path, encoding="utf-8"))
     scenarios = spec["scenarios"] if isinstance(spec, dict) else spec
     if isinstance(spec, dict) and spec.get("locale"):
-        add("scenario locale", "WARN", f"the file asks for locale {spec['locale']!r}; the emulator keeps its system language "
-            "(English), so texts from translated resources differ from a Robolectric run with --locale")
+        ok, why = set_app_locale(pkg, spec["locale"])
+        add("scenario locale", "PASS" if ok else "WARN", why)
     os.makedirs(shots, exist_ok=True)
     ctx = {"wait": wait, "shots": shots, "screens": [], "pkg": pkg}
     for n, sc in enumerate(scenarios, 1):
         ctx["n"] = n
         _sh(f"am force-stop {pkg}")
         since = _sh("date '+%m-%d %H:%M:%S.000'")[1].strip()
+        ctx["since_time"] = since if re.fullmatch(r"\d\d-\d\d \d\d:\d\d:\d\d\.000", since) else None
         since = ["-T", since] if re.fullmatch(r"\d\d-\d\d \d\d:\d\d:\d\d\.000", since) else []
         if not since: E.adb("logcat", "-b", "all", "-c")   # no device time: start from an empty log instead
         ctx["logcat"] = lambda bufs, since=since: ["logcat", "-d", "-b", ",".join(bufs), "-v", "threadtime"] + since
