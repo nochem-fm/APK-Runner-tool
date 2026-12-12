@@ -221,7 +221,10 @@ def step(pkg, st, ctx):
     if op == "screenshot":
         tag = re.sub(r"[^\w-]", "_", st.get("name", "step"))[:30]
         p = os.path.join(ctx["shots"], f"scen{ctx['n']:02d}-{tag}.png")
-        if not E.screencap(p): raise StepFail("screencap failed")
+        if not E.screencap(p):
+            if E.secure_window(ctx.get("pkg")):   # Android blocks screenshots of such a screen, on a phone too
+                return "no screenshot: the app marks this screen secure (FLAG_SECURE)"
+            raise StepFail("screencap failed")
         ctx["screens"].append(p); return p
     if op == "dump":
         return " | ".join(E.screen_texts(E.ui_nodes() or []))[:400]
@@ -279,7 +282,7 @@ def run_all(pkg, path, shots, wait, add):
         add("scenario locale", "WARN", f"the file asks for locale {spec['locale']!r}; the emulator keeps its system language "
             "(English), so texts from translated resources differ from a Robolectric run with --locale")
     os.makedirs(shots, exist_ok=True)
-    ctx = {"wait": wait, "shots": shots, "screens": []}
+    ctx = {"wait": wait, "shots": shots, "screens": [], "pkg": pkg}
     for n, sc in enumerate(scenarios, 1):
         ctx["n"] = n
         _sh(f"am force-stop {pkg}")

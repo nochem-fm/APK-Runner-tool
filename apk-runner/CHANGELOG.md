@@ -7,7 +7,7 @@ changes meaning or is removed; new fields keep the number.
 ## 1.1.14 (2026-12-12)
 
 Fixes for what the F-Droid corpus run found in real apps (Shelter, wa_logger mobile, Forkyz). `samples/r8.apk`
-reproduces each one; before this version it had 1 pass, 2 fail and 3 warn, now 4 pass and 2 skip.
+reproduces each one; before this version it had 6 fail (its Application did not start), now 4 pass and 2 skip.
 
 - **Constructors R8 removed.** R8 drops a constructor that only calls its superclass's (a Kotlin `object`, a
   subclass of androidx FileProvider) and keeps the call: Android resolves it to the superclass, the JVM threw
@@ -16,7 +16,14 @@ reproduces each one; before this version it had 1 pass, 2 fail and 3 warn, now 4
 - **Classes R8 merged into a library class.** When the app bundles guava or gson, the harness puts its own copy
   first (the test runner needs it). R8 had merged other classes into the app's guava `Joiner`, so the app's code
   called a constructor only the app's copy had, and `Application.onCreate` failed (wa_logger mobile: 0 of 7). The
-  harness's copy now gets the app's extra members added (`first-*.jar` in the work dir, built once per app).
+  harness's copy now gets exactly the members the app's code uses and it lacks, never final (`first-g2-*.jar` in the
+  work dir, built once per app). Copying every extra member broke the test runner itself (Keep it up: R8 had made
+  a method final that the harness's own subclass overrides).
+- **LSPosed HiddenApiBypass** (Neo Store: 0 of 16) writes into ART's own objects, so its static initialiser failed
+  on the JVM and the app's `Application.onCreate` with it. Here it does nothing and reports success: the JVM has no
+  hidden-API limits to lift.
+- **Emulator: a screen marked secure** (`FLAG_SECURE`) cannot be captured, on a phone either. The screenshot step
+  says so instead of "screencap failed", and a scenario's screenshot step does not fail on it.
 - **A provider declared `android:enabled="false"`** (the app turns it on itself) got a default ProviderInfo, so
   `DocumentsProvider` threw `Provider must be exported`. Its own manifest entry is used now.
 - **Components that do not run on this Android are SKIP, not WARN:** one declared disabled whose class is not in
