@@ -116,12 +116,17 @@ def setup(a=None):
         fetch("android-manifest.json", os.path.join(tmp, "android-manifest.json"))
         man = json.load(open(os.path.join(tmp, "android-manifest.json")))
         groups = {}
-        for f in man["files"]:
+        def get(f):
             dest = os.path.join(tmp, f["name"]); log("download", f["name"], f"{f['bytes']/1e6:.0f} MB")
             if not (os.path.exists(dest) and sha256(dest) == f["sha256"]):
                 fetch(f["name"], dest)
                 if sha256(dest) != f["sha256"]: sys.exit("sha256 mismatch: " + f["name"])
-            groups.setdefault(f["name"].split(".tar.gz.part")[0], []).append(dest)
+        # the parts come down 4 at a time (one stream from the release host is slower than the runner's network)
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+            for _ in ex.map(get, man["files"]): pass
+        for f in man["files"]:
+            groups.setdefault(f["name"].split(".tar.gz.part")[0], []).append(os.path.join(tmp, f["name"]))
         for g, parts in groups.items():
             log("extract", g)
             rc, out = sh("cat " + " ".join(sorted(parts)) + f" | tar -xz -C '{SDK}'", timeout=280, shell=True)
@@ -609,11 +614,28 @@ def visual_change(a, b):
     except Exception:
         return None
 
+def settle(wait):
+    """After a tap: with KVM, read the screen as soon as it is idle and two reads in a row are the same (usually 1-3 s),
+    never longer than `wait` s. It used to sleep the whole --tap-wait (4-8 s) after every tap: in CI, explore of good.apk
+    spent most of its 125 s waiting. Without KVM one uiautomator dump alone takes ~15 s, so the fixed wait stays there.
+    Returns the nodes it read last (None if none could be read). APKRUN_FIXED_WAIT=1 brings back the fixed wait."""
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK) or os.environ.get("APKRUN_FIXED_WAIT"):
+        time.sleep(wait); return None
+    t0 = time.time(); time.sleep(min(1.0, wait)); prev = n = None
+    while True:
+        n = ui_nodes()
+        if n is not None:
+            sig = [(x["pkg"], x["text"], x["desc"], x["x"], x["y"]) for x in n]
+            if sig == prev: return n
+            prev = sig
+        if time.time() - t0 >= wait: return n
+        time.sleep(0.5)
+
 def after_tap(pkg, i, label, shots, wait, add, before):
-    time.sleep(wait)
+    settled = settle(wait)
     alive = bool(adb("shell", "pidof", pkg)[1].strip())
     path = os.path.join(shots, f"tap-{i:02d}.png"); shot_ok = screencap(path)
-    raw = ui_nodes(); nodes = raw or []
+    raw = settled if settled is not None else ui_nodes(); nodes = raw or []
     now = screen_texts(nodes); fg = {n["pkg"] for n in nodes}
     if not alive: what = "APP PROCESS GONE (crash or exit)"
     elif raw is None: what = "screen could not be read (UI not idle: animation or progress) - see the screenshot"
@@ -861,7 +883,7 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
                 if exhausted: add("explore finished", "PASS", f"every element found was tried ({len(out)} taps and gestures); BACK then left the app")
                 else: add("explore stopped", "WARN", "could not get back into the app with BACK (it is in the background or its screen could not be read)")
                 break
-            adb("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(wait); nodes = ui_nodes() or []; continue
+            adb("shell", "input", "keyevent", "KEYCODE_BACK"); nodes = settle(wait) or ui_nodes() or []; continue
         # a screen is identified by its clickable elements, not all its text: a status/error line appearing after a tap
         # (e.g. "cannot open the privacy policy") must not make the same buttons look new (K-tune: re-tapped in a loop)
         sig = tuple(sorted(n["label"] or n["bounds"] for n in nodes if n["clickable"] and n["pkg"] == pkg))
@@ -880,8 +902,8 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
         if not cand:
             backs += 1
             if backs > 3: break
-            adb("shell", "input", "keyevent", "KEYCODE_BACK"); time.sleep(wait)
-            nodes = ui_nodes() or []
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            nodes = settle(wait) or ui_nodes() or []
             if not bool(adb("shell", "pidof", pkg)[1].strip()): break
             continue
         backs = 0

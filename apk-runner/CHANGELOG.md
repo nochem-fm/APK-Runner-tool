@@ -4,6 +4,34 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.13 (2026-12-12)
+
+- **Much faster Robolectric runs.** Measured on ApiDemos (354 scenarios, 4 CPU, same results 345 pass / 8 fail / 1 warn):
+  616 s before, 107 s with one JVM, 38 s now.
+  - Each scenario waited 1.5 s at its end for background shell commands, even in apps that never run one. It now
+    waits only while a thread the scenario started is still running or sleeping (at most 1.5 s, as before).
+  - The scenarios run in several JVMs at once: one per CPU, as many as the free memory holds (about the `-Xmx` plus
+    0.7 GB each), and at least 6 scenarios per JVM. `APKRUN_JOBS=N` sets the number (`1` = one JVM, as before).
+    Each JVM has its own shell log, crash folder and `jvm-pN.log`; a crash or a hang re-runs only that JVM's rest.
+  - JVM flags for short runs: client JIT only (`-XX:TieredStopAtLevel=1`) and the serial GC (`APKRUN_FULL_JIT=1`
+    brings back the full JIT). ApiDemos: 59 s with the full JIT, 38 s without.
+  - Preparing a new APK: enjarify (single-threaded Python) now translates each dex in shares of about 1 MB at the
+    same time and merges them (byte-for-byte the same jar). ApiDemos cold prepare: 29 s before, 18 s now.
+- **Services and receivers of apps that refuse a second Application start** (WorkManager, Room and more: F-Droid
+  corpus 2026-12-12): those scenarios ran alone in a new JVM only for the first 8; now up to 12 per JVM slot (48 on
+  4 CPU), several at once. A 17-scenario test app: 1 PASS + 15 WARN `harness-reentry` before, 17 PASS now.
+- **An activity that closes itself in onCreate** (an import, share or shortcut screen) is no longer started after it
+  was destroyed: that threw `FragmentHostCallback.getHandler() because this.mHost is null` inside the framework
+  (forkyz `ForkyzSettingsImporter`, farebot, metajammer). It PASSes with a NOTE, and the smoke steps after the launch
+  (rotate, pause, screenshot, explore) are skipped for it. `broken.apk` has such a screen now (`ImportActivity`).
+- **`--add-opens` for java.io, java.lang, java.lang.reflect, java.net, java.nio, sun.nio.ch, java.util.concurrent**:
+  `androidx.profileinstaller.ProfileInstallReceiver` (in most apps) reads `FileDescriptor.fd` by reflection and got
+  `InaccessibleObjectException`; on a phone nothing is closed.
+- **Emulator with KVM: no fixed wait after each tap.** The screen is read as soon as it is idle and two reads in a
+  row are the same, at most `--tap-wait` seconds (before: always `--tap-wait`). Without KVM (a uiautomator read alone
+  takes about 15 s) the fixed wait stays; `APKRUN_FIXED_WAIT=1` brings it back anywhere. `apkrun android setup`
+  downloads the image parts 4 at a time.
+
 ## 1.1.12 (2026-12-11)
 
 - **Simulated Google Play services**: a phone has the Play services and Play Store apps, Robolectric had neither, so

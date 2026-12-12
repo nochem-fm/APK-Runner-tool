@@ -97,7 +97,7 @@
    ],
    "report": "broken",
    "expect": {
-    "pass": 2,
+    "pass": 3,
     "fail": 2,
     "warn": 0,
     "skip": 1

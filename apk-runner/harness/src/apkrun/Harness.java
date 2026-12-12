@@ -140,6 +140,39 @@ public class Harness {
     private final List<String> notes = new ArrayList<>();
     private long shellStart = 0;
 
+    /** threads alive when this scenario started; a thread started later belongs to the app's work in this scenario */
+    private final java.util.Set<Thread> threadsAtStart = new java.util.HashSet<>(Thread.getAllStackTraces().keySet());
+
+    /** An app often runs `su` on a background thread that is still working when the scenario's last step returns. This
+     *  used to sleep 1.5 s after every scenario that had no shell command yet: most apps never run one, so that was 1.5 s
+     *  of every scenario (good.apk: 7.5 of 11.4 s; ApiDemos about 12 minutes). Now it waits only while a thread started in
+     *  this scenario is still running or sleeping (an idle pool thread is parked and does not count), up to 1.5 s. */
+    private String waitShell() throws InterruptedException {
+        long until = System.currentTimeMillis() + Long.getLong("apkrun.shellwait", 1500);
+        while (true) {
+            idle();
+            String sh = shellSince();
+            if (!sh.isEmpty() || System.currentTimeMillis() >= until || !appThreadBusy()) return sh;
+            Thread.sleep(25);
+        }
+    }
+
+    private boolean appThreadBusy() {
+        Thread me = Thread.currentThread();
+        for (Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
+            Thread t = e.getKey();
+            if (t == me || threadsAtStart.contains(t) || !t.isAlive()) continue;
+            String n = t.getName();
+            if (n.startsWith("apkrun-") || n.startsWith("Robolectric") || n.startsWith("Common-Cleaner") || n.startsWith("Attach Listener")) continue;
+            Thread.State st = t.getState();
+            if (st == Thread.State.RUNNABLE) return true;
+            StackTraceElement[] f = e.getValue();
+            if (st == Thread.State.TIMED_WAITING && f.length > 0 && f[0].getClassName().equals("java.lang.Thread")
+                    && f[0].getMethodName().startsWith("sleep")) return true;
+        }
+        return false;
+    }
+
     /** simulated shell commands recorded since this scenario started */
     private String shellSince() {
         String lp = System.getProperty("apkrun.shelllog");
@@ -367,7 +400,7 @@ public class Harness {
         if (shellLogPath != null) {
             try {
                 String sh = shellSince();
-                if (sh.isEmpty()) { Thread.sleep(1500); idle(); sh = shellSince(); }   // give background `su` threads a moment
+                if (sh.isEmpty()) sh = waitShell();   // give background `su` threads a moment
                 List<String> cmds = new ArrayList<>();
                 for (String l : sh.split("\n")) if (!l.isEmpty()) cmds.add(l);
                 if (!cmds.isEmpty()) res.add("shell_commands", GSON.toJsonTree(cmds));
@@ -384,6 +417,13 @@ public class Harness {
     private void step(JsonObject st) throws Throwable {
         String op = str(st, "op");
         Application app = RuntimeEnvironment.getApplication();
+        // an activity that closed itself in onCreate (launch() destroyed it, as a device would) has no screen to rotate,
+        // pause or explore; the smoke steps after the launch used to throw "No activity" from the framework's FragmentManager
+        if (activity != null && activity.isDestroyed() && java.util.Set.of("lifecycle_full", "pause", "resume", "stop", "destroy",
+                "recreate", "rotate", "set_qualifiers", "back", "screenshot", "explore").contains(op)) {
+            events.add("skipped " + op + ": the activity already closed itself");
+            return;
+        }
         switch (op) {
             case "launch": launch(st, false); break;
             case "launch_main": launch(st, true); break;
@@ -552,6 +592,14 @@ public class Harness {
                 launchIntent(st2, next);
                 return;
             }
+            // no screen of its own to follow (an import/share/shortcut activity that does its work and closes): stop here.
+            // Going on to onStart after onDestroy threw NPE "FragmentHostCallback.getHandler() because this.mHost is null"
+            // inside the framework (F-Droid corpus 2026-12-12: forkyz ForkyzSettingsImporter, farebot, metajammer).
+            notes.add("activity called finish() in onCreate" + (next != null && next.getComponent() != null
+                    ? " and opened " + next.getComponent().getClassName() + " (another app's screen: not followed)" : "")
+                    + ": it closed itself before it was shown, as on a device (e.g. an import, share or shortcut screen, or a "
+                    + "missing extra). Not a simulator crash.");
+            return;
         }
         ctl.start();
         ctl.postCreate(null);
