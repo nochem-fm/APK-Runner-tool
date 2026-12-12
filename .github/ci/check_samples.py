@@ -26,6 +26,11 @@ for r in spec["runs"]:
         for k, v in r["expect"].items():
             if got.get(k) != v:
                 problems.append(f"{k}={got.get(k)} (expected {v})")
+    txt_p = rep.replace("report.json", "report.txt")
+    txt = open(txt_p, encoding="utf-8").read() if os.path.exists(txt_p) else ""
+    for want in r.get("report_contains", []):   # lines the report must have (e.g. a FAKE ANSWERS line)
+        if want not in txt:
+            problems.append(f"report.txt lacks {want!r}")
     shots = 0
     sd = os.path.join(TOOL, "apkrun-report", r["report"], "screens")
     if os.path.isdir(sd):
@@ -37,9 +42,8 @@ for r in spec["runs"]:
     if problems:
         bad += 1
         print("      " + "; ".join(problems))
-        txt = rep.replace("report.json", "report.txt")
-        if os.path.exists(txt):
-            print("      report.txt:\n" + "".join("        " + l for l in open(txt, encoding="utf-8").readlines()[:60]))
+        if txt:
+            print("      report.txt:\n" + "".join("        " + l for l in txt.splitlines(True)[:60]))
     exp = ", ".join(f"{k}={v}" for k, v in r["expect"].items())
     gotS = ", ".join(f"{k}={got.get(k)}" for k in r["expect"]) if got else "-"
     summary.append(f"| {r['name']} | {exp} | {gotS} | {shots} | {status} |")

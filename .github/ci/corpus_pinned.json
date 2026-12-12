@@ -1,0 +1,153 @@
+{
+ "comment": "Real, unmodified apps from F-Droid, pinned by versionCode and SHA-256 (corpus_pinned.py, pinned.yml). expect: the measured baseline of `apkrun smoke` (Robolectric, API 34, apkrun 1.1.15, 2026-12-12): fewer passes or more fails is a regression. knownFailure: why an app does not pass everything yet; it still runs every time and its FAILs are in the baseline.",
+ "repo": "https://f-droid.org/repo",
+ "archive": "https://f-droid.org/archive",
+ "mirrors": [
+  "https://ftp.fau.de/fdroid/repo",
+  "https://ftp.fau.de/fdroid/archive"
+ ],
+ "apps": [
+  {
+   "package": "com.ath0.rpn",
+   "name": "RPN",
+   "versionName": "2.0.4",
+   "versionCode": 18,
+   "file": "com.ath0.rpn_18.apk",
+   "sha256": "52e1f234710ebdf087e6760d0a0e4ff5d969f142b44ab61d1ce05ff526bd2bda",
+   "source": "https://github.com/lpar/RPN",
+   "why": "A calculator: one Activity of plain framework Buttons, pure Java, no AndroidX.",
+   "expect": {
+    "pass": 2,
+    "fail": 0
+   }
+  },
+  {
+   "package": "org.billthefarmer.editor",
+   "name": "Editor",
+   "versionName": "1.98",
+   "versionCode": 198,
+   "file": "org.billthefarmer.editor_198.apk",
+   "sha256": "343d17e11d0914e1a7708df2781580a0413e52501c0a41d91f7ef725d9615fe9",
+   "source": "https://github.com/billthefarmer/editor",
+   "why": "A text editor: a full-window EditText, menus, SharedPreferences, files; pure Java.",
+   "expect": {
+    "pass": 4,
+    "fail": 1
+   },
+   "knownFailure": "Editor.onCreate switches on the launch Intent's action, which smoke leaves null (a phone's launcher sends ACTION_MAIN): probably a tool gap, to fix in apkrun."
+  },
+  {
+   "package": "org.billthefarmer.currency",
+   "name": "Currency",
+   "versionName": "1.58",
+   "versionCode": 158,
+   "file": "org.billthefarmer.currency_158.apk",
+   "sha256": "fb2583289e09bea7f1c8c3ed742db3a118769f7dc9df312adcb88a3d198a21aa",
+   "source": "https://github.com/billthefarmer/currency",
+   "why": "A converter: ListView with an adapter, SharedPreferences, a network fetch that must fail gracefully.",
+   "expect": {
+    "pass": 8,
+    "fail": 0
+   }
+  },
+  {
+   "package": "com.nononsenseapps.notepad",
+   "name": "NoNonsense Notes",
+   "versionName": "7.2.7",
+   "versionCode": 72700,
+   "file": "com.nononsenseapps.notepad_72700.apk",
+   "sha256": "0d79884020f2a09e0787282e345d7e8808826e0fb09135f620007015b30630b0",
+   "source": "https://github.com/spacecowboy/NotePad",
+   "why": "Notes and to-do lists: SQLite through its own ContentProvider, AndroidX AppCompat and Material, widgets, receivers.",
+   "expect": {
+    "pass": 19,
+    "fail": 2
+   },
+   "knownFailure": "ActivitySearchDeleted: FragmentSearchDeleted has no empty constructor, so the rotate step cannot recreate it; NotificationHelper's DELETE broadcast reads a null Cursor (no notification rows in a fresh database). Both reproducible."
+  },
+  {
+   "package": "com.physphil.android.unitconverterultimate",
+   "name": "Unit Converter Ultimate",
+   "versionName": "5.7.3",
+   "versionCode": 50703,
+   "file": "com.physphil.android.unitconverterultimate_50703.apk",
+   "sha256": "2569924fcb71d96699f48cbc06620bb5708b88b36624df72c4badb7a2c6ebbcb",
+   "source": "https://github.com/physphil/UnitConverterUltimate",
+   "why": "AndroidX AppCompat, Material (navigation drawer, toolbar), RecyclerView, fragments, Java and Kotlin.",
+   "expect": {
+    "pass": 4,
+    "fail": 0
+   }
+  },
+  {
+   "package": "com.github.muellerma.coffee",
+   "name": "Coffee",
+   "versionName": "2.27",
+   "versionCode": 47,
+   "file": "com.github.muellerma.coffee_47.apk",
+   "sha256": "ae4688fe48e751517e7a1d56aed27bff10b87daac0d7e28993fb193a7dc8f223",
+   "source": "https://github.com/mueller-ma/Coffee",
+   "why": "Kotlin app with a quick-settings tile, a foreground service and app shortcuts.",
+   "expect": {
+    "pass": 10,
+    "fail": 0
+   }
+  },
+  {
+   "package": "org.secuso.privacyfriendlydicer",
+   "name": "Dicer (Privacy Friendly)",
+   "versionName": "2.0.0",
+   "versionCode": 101,
+   "file": "org.secuso.privacyfriendlydicer_101.apk",
+   "sha256": "f2b4d3f021c3a6207c3c9e75a75fa325b88847bd46b4f99e41e28dc3be8fae7f",
+   "source": "https://github.com/SecUSo/privacy-friendly-dicer",
+   "why": "Kotlin, AndroidX, a sensor (shake to roll), tutorial screens, preferences.",
+   "expect": {
+    "pass": 22,
+    "fail": 0
+   }
+  },
+  {
+   "package": "app.olauncher",
+   "name": "Olauncher",
+   "versionName": "v6.10.27",
+   "versionCode": 114,
+   "file": "app.olauncher_114.apk",
+   "sha256": "27d02910287065256f2e4df8cbf28fc7cbfa6c865294d5773158b633f250bdb8",
+   "source": "https://github.com/tanujnotes/Olauncher",
+   "why": "A home-screen launcher (HOME category): LauncherApps, gestures, Kotlin, Navigation, WorkManager.",
+   "expect": {
+    "pass": 20,
+    "fail": 0
+   }
+  },
+  {
+   "package": "org.secuso.privacyfriendlynotes",
+   "name": "Notes (Privacy Friendly)",
+   "versionName": "2.2.2",
+   "versionCode": 105,
+   "file": "org.secuso.privacyfriendlynotes_105.apk",
+   "sha256": "71e874f45fa4655f14296fce13791a82f994ea9bc26699f433383f0b4d334037",
+   "source": "https://github.com/SecUSo/privacy-friendly-notes",
+   "why": "Room database, many screens (text, checklist, sketch, audio notes), Kotlin and Java.",
+   "expect": {
+    "pass": 31,
+    "fail": 0
+   }
+  },
+  {
+   "package": "org.fossify.notes",
+   "name": "Fossify Notes Beta",
+   "versionName": "1.7.0",
+   "versionCode": 13,
+   "file": "org.fossify.notes_13.apk",
+   "sha256": "5a56e0e39cc488e1f3b947d3801006d3b7450ec73c67f03195c64c5fd3b6bced",
+   "source": "https://github.com/FossifyOrg/Notes",
+   "why": "Fossify Commons: Kotlin, Material 3, native libraries for every ABI (not run by Robolectric), widgets.",
+   "expect": {
+    "pass": 20,
+    "fail": 0
+   }
+  }
+ ]
+}
