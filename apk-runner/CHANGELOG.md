@@ -4,6 +4,13 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.7 (2026-12-11)
+
+- **Corpus run** (`.github/workflows/corpus.yml`): each night apkrun runs on 40 apps picked from F-Droid (other apps
+  each night; `workflow_dispatch` takes a count, a seed and explore). The summary page has one line per app and lists
+  every result that points at the tool rather than the app (hang, harness, JVM crash, simulator limit, not run, or a
+  FAIL with no app frame in the stack). Scripts: `.github/ci/corpus_pick.py`, `.github/ci/corpus_summary.py`.
+
 ## 1.1.6 (2026-12-11)
 
 - **Big apps on a weak sandbox** (ApiDemos, 685 scenarios, 1 CPU): scenarios that the whole-run limit cut off are

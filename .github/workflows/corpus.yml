@@ -1,0 +1,122 @@
+# Runs apkrun on a sample of real apps from F-Droid, to find the tool's own bugs before a user meets them
+# (Nova and ApiDemos were found by hand). Each night picks other apps (the seed is the date).
+# The summary page lists one line per app and every result that points at the tool rather than the app.
+name: Corpus (F-Droid apps)
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: Number of apps
+        type: number
+        default: 40
+      seed:
+        description: Sample seed (empty = today's date)
+        type: string
+        default: ""
+      explore:
+        description: Also explore every screen (slower)
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/corpus.yml
+      - .github/ci/corpus_*.py
+permissions:
+  contents: read
+concurrency:
+  group: corpus-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  pick:
+    name: Pick apps
+    runs-on: ubuntu-24.04
+    outputs:
+      chunks: ${{ steps.pick.outputs.chunks }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: pick
+        env:
+          COUNT: ${{ github.event_name == 'pull_request' && '6' || inputs.count || '40' }}
+          SEED: ${{ inputs.seed }}
+        run: |
+          curl -sSfL --retry 3 -o /tmp/index-v2.json https://f-droid.org/repo/index-v2.json
+          python3 .github/ci/corpus_pick.py /tmp/index-v2.json "$COUNT" "${SEED:-$(date -u +%F)}" apps.json --chunks 4
+          python3 -c "import json; print('chunks=' + json.dumps(sorted({a['chunk'] for a in json.load(open('apps.json'))})))" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with: { name: corpus-apps, path: apps.json, retention-days: 7 }
+
+  run:
+    name: Robolectric, chunk ${{ matrix.chunk }}
+    needs: pick
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: ${{ fromJSON(needs.pick.outputs.chunks) }}
+    env:
+      APKRUN_HOME: /home/runner/apkrun-home
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - name: Dependency cache key
+        run: grep -E '^RELEASE|robolectric-.*-i7\.jar' apk-runner/apkrun > .deps-key
+      - uses: actions/cache@v4
+        with:
+          path: /home/runner/apkrun-home/deps
+          key: apkrun-deps-api34-${{ hashFiles('.deps-key') }}
+      - uses: actions/download-artifact@v4
+        with: { name: corpus-apps, path: /tmp/corpus }
+      - name: Run each app
+        env:
+          CHUNK: ${{ matrix.chunk }}
+          EXPLORE: ${{ inputs.explore && '--explore' || '' }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, urllib.request
+          chunk = int(os.environ["CHUNK"]); out = "/tmp/reports"
+          for a in [x for x in json.load(open("/tmp/corpus/apps.json")) if x["chunk"] == chunk]:
+              d = os.path.join(out, a["package"]); os.makedirs(d, exist_ok=True)
+              apk = f"/tmp/corpus/{a['package']}.apk"
+              try:
+                  data = urllib.request.urlopen(a["url"], timeout=120).read()
+                  if hashlib.sha256(data).hexdigest() != a["sha256"]:
+                      open(os.path.join(d, "download.txt"), "w").write("sha256 does not match the index"); continue
+                  open(apk, "wb").write(data)
+              except Exception as e:
+                  open(os.path.join(d, "download.txt"), "w").write(f"download failed: {e}"); continue
+              cmd = ["python3", "apk-runner/apkrun", "smoke", apk, "--out", d] + os.environ["EXPLORE"].split()
+              print("::group::" + a["package"] + "  " + a["name"], flush=True)
+              try:
+                  r = subprocess.run(cmd, timeout=1500, capture_output=True, text=True, errors="replace")
+                  print("\n".join(l for l in r.stdout.splitlines() if l.startswith(("SUMMARY", "RESULT", "[FAIL]", "[WARN]"))))
+                  if not os.path.exists(os.path.join(d, "report.json")):
+                      open(os.path.join(d, "download.txt"), "w").write("apkrun wrote no report: " + (r.stdout + r.stderr)[-300:].replace("\n", " "))
+              except subprocess.TimeoutExpired:
+                  open(os.path.join(d, "download.txt"), "w").write("apkrun took over 25 min")
+              print("::endgroup::", flush=True)
+              os.remove(apk) if os.path.exists(apk) else None
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: corpus-reports-${{ matrix.chunk }}
+          path: |
+            /tmp/reports/*/report.json
+            /tmp/reports/*/download.txt
+          retention-days: 14
+
+  summary:
+    name: Summary
+    needs: run
+    if: always() && needs.run.result != 'skipped'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: corpus-reports-*, path: /tmp/reports, merge-multiple: true }
+      - name: Apps and tool-suspect results
+        run: python3 .github/ci/corpus_summary.py /tmp/reports summary.md && cat summary.md >> "$GITHUB_STEP_SUMMARY"
