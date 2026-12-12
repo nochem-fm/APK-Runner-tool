@@ -77,5 +77,14 @@ class WorkdirTest(unittest.TestCase):
             self.assertTrue(os.path.basename(A.workdir(os.path.join(d, "app (1).apk"))).startswith("app_1-"))
 
 
+class RunTimeoutTest(unittest.TestCase):
+    def test_scales_with_scenarios(self):
+        plain = [{"name": f"a{i}", "steps": [{"op": "launch"}]} for i in range(400)]
+        ex = [{"name": f"e{i}", "steps": [{"op": "explore"}]} for i in range(300)]
+        self.assertEqual(A.run_timeout(plain[:10], None), 900)
+        self.assertGreater(A.run_timeout(plain + ex, None), 2 * 400 + 4 * 300)
+        self.assertEqual(A.run_timeout(plain + ex, 60), 60)
+
+
 if __name__ == "__main__":
     unittest.main()

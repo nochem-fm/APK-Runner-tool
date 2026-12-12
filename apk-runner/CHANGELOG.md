@@ -4,6 +4,16 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.6 (2026-12-11)
+
+- **Big apps on a weak sandbox** (ApiDemos, 685 scenarios, 1 CPU): scenarios that the whole-run limit cut off are
+  `SKIP` with category `not_run` and one `NOT RUN` line in the report, not 234 `FAIL [harness]` lines.
+- `--timeout` now defaults to an estimate from the number of scenarios (2 s each, 4 s per explore, x1.5, at least
+  900 s), printed before the run starts.
+- `--resume` (smoke and run): keeps the results of an earlier run of the same command and runs only the missing
+  scenarios, e.g. after a sandbox restart.
+- A `progress:` line every few percent of the scenarios (or every minute), and a last `RESULT:` line with the counts.
+
 ## 1.1.5 (2026-12-11)
 
 - **Where a hung screen waits:** before a hung scenario is stopped, the JVM prints every thread's stack (SIGQUIT).
