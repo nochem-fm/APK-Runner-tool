@@ -21,4 +21,10 @@ public class Probe {
     android.hardware.ConsumerIrManager ir=(android.hardware.ConsumerIrManager)c.getSystemService(Context.CONSUMER_IR_SERVICE);
     return "ir="+ir.hasIrEmitter();
   }
+  /** no sim_* step sets these: Robolectric's own simulation answers (the report lists them as FAKE ANSWERS) */
+  public static String device(Context c) {
+    android.telephony.TelephonyManager t=(android.telephony.TelephonyManager)c.getSystemService(Context.TELEPHONY_SERVICE);
+    android.location.LocationManager lm=(android.location.LocationManager)c.getSystemService(Context.LOCATION_SERVICE);
+    return "sim="+t.getSimState()+" gps="+lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER);
+  }
 }

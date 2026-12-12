@@ -97,6 +97,23 @@ exit code but is counted separately: verify it on a device. Try another `--api` 
   really makes is recorded (`consumer_ir.hasIrEmitter`), and so is a bind of Play services client code to the simulated
   Play services (it never answers). Per scenario in `report.txt` and `fake_answers` in `report.json`; one summary line. A
   PASS of such a scenario rests on the simulation.
+  Since 1.1.19 the list also covers services Robolectric simulates itself (`harness/src/apkrun/RecordingShadows.java`,
+  41 methods: the ones that say what the device has, where it is and whether it is connected): `telephony.*` (operator,
+  SIM state/operator/country, line number, network type, call state, roaming), `connectivity.*` (active network and its
+  info/capabilities, all networks, metered, network callbacks), `wifi.*` (enabled, state, connection info, scan results),
+  `location.*` (last known location, providers, location enabled, best provider, location updates, current location),
+  `bluetooth.*` (default adapter, enabled, state, bonded devices, BluetoothManager.getAdapter), `sensor.*` (default
+  sensor, sensor list), `camera.*` (camera ids, characteristics). Each is a subclass of Robolectric's shadow that records
+  the call and returns super's answer, so the app gets exactly what it got before (e.g. `telephony.getSimState` answers
+  5 = SIM ready, `location.getLastKnownLocation` null: a made-up device). Only calls the app's code (or a library it
+  bundles: androidx, kotlin, Play services client code) makes directly are listed: not the framework's own, even on the
+  app's behalf (`Linkify` reads the SIM country to find phone numbers in a TextView with `autoLink`: not listed), and not
+  apkrun's. A call made inside another recorded call is listed once. `APKRUN_NO_SHADOW_RECORDING=1` turns the recording off.
+- **`SET BY THE SCENARIO`** (`scenario_answers` in `report.json`): a `sim_telephony` / `sim_network` step chose the answer
+  before the app asked (`operator` -> `telephony.getNetworkOperatorName`, `number` -> `getLine1Number`, `country` ->
+  `getNetworkCountryIso`, `sim_state` -> `getSimState`, `call_state` -> `getCallState`; `sim_network` ->
+  `connectivity.getActiveNetworkInfo`, `getActiveNetwork`, `getNetworkInfo`). Those calls are not fake answers and are
+  not counted in the `FAKE ANSWERS` summary. The same call made before the step is still a fake answer.
 - **`COVERAGE`** (`coverage` in `report.json`): `launch` (screens opened, nothing used), `explored` (taps by `--explore`
   or click steps, nothing checked what they did) or `functional` (an `assert_*` step or a `call ... expect` passed).
   `functional_status` stays `not_tested` below `functional`: a launch-only PASS means "did not crash on opening".

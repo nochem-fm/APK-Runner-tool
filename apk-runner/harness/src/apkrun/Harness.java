@@ -48,6 +48,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Generic scenario runner. One Robolectric sandbox (fresh Application) per scenario.
@@ -57,7 +58,10 @@ import java.util.Map;
  * Never throws out of a scenario: every outcome is written to the result file.
  */
 @RunWith(ParameterizedRobolectricTestRunner.class)
-@Config(shadows = {StartupProviders.class, LauncherState.class})
+@Config(shadows = {StartupProviders.class, LauncherState.class,
+        RecordingShadows.Telephony.class, RecordingShadows.Connectivity.class, RecordingShadows.Wifi.class,
+        RecordingShadows.LocationMgr.class, RecordingShadows.Bluetooth.class, RecordingShadows.BluetoothMgr.class,
+        RecordingShadows.Sensors.class, RecordingShadows.Camera.class})
 public class Harness {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
@@ -307,8 +311,29 @@ public class Harness {
 
     /** Fake answers the app really received in this scenario: "service.method" -> calls. A stub answers 0/false/null, so a
      *  PASS that went through one rests on the simulation (Gesher lists the stand-in methods each app called, for the same
-     *  reason). Static: the binder registry outlives one Harness instance; cleared at the start of each scenario. */
+     *  reason). Static: the binder registry outlives one Harness instance; cleared once a scenario's result is built (so the
+     *  next scenario keeps what its Application.onCreate called). Robolectric's own services add theirs via shadowCall(). */
     static final Map<String, Integer> FAKE_CALLS = Collections.synchronizedMap(new LinkedHashMap<>());
+
+    /** Answers of Robolectric's own simulated services (RecordingShadows) that a sim_telephony / sim_network step of this
+     *  scenario set before the app asked: the scenario chose them, so they are not fake from the user's point of view.
+     *  SCENARIO_SET holds the "service.method" keys the steps set so far; SCENARIO_CALLS the app's calls to them. */
+    static final Set<String> SCENARIO_SET = Collections.synchronizedSet(new java.util.HashSet<>());
+    static final Map<String, Integer> SCENARIO_CALLS = Collections.synchronizedMap(new LinkedHashMap<>());
+
+    /** an app call to a method of a Robolectric shadow (see RecordingShadows): fake, unless the scenario set the answer */
+    static void shadowCall(String key) {
+        (SCENARIO_SET.contains(key) ? SCENARIO_CALLS : FAKE_CALLS).merge(key, 1, Integer::sum);
+    }
+
+    @SuppressWarnings("unchecked")
+    static <E extends Throwable> E sneaky(Throwable t) throws E { throw (E) t; }
+
+    static List<String> counted(Map<String, Integer> m) {
+        List<String> out = new ArrayList<>();
+        synchronized (m) { for (Map.Entry<String, Integer> e : m.entrySet()) out.add(e.getKey() + (e.getValue() > 1 ? " x" + e.getValue() : "")); }
+        return out;
+    }
 
     static IInterface recordingStub(String service, Class<?> iface) {
         java.lang.reflect.InvocationHandler h = (proxy, m, args) -> {
@@ -383,7 +408,8 @@ public class Harness {
             Application app = RuntimeEnvironment.getApplication();
             events.add("Application ready: " + app.getClass().getName());
             for (String r : StartupProviders.REPORT) events.add("NOTE: " + r);
-            FAKE_CALLS.clear();
+            // FAKE_CALLS is NOT cleared here: Application.onCreate already ran (before this method) and its calls to the
+            // simulated services belong to this scenario. It is cleared after the previous scenario's result was written.
             phoneFeatures(app);
             deviceAbis();
             playServices(app);
@@ -420,8 +446,9 @@ public class Harness {
             if (root != t) events.add("ROOT CAUSE " + root.getClass().getName() + ": " + root.getMessage());
         }
         try { collect(); } catch (Throwable ignore) { }
-        List<String> fake = new ArrayList<>();
-        synchronized (FAKE_CALLS) { for (Map.Entry<String, Integer> e : FAKE_CALLS.entrySet()) fake.add(e.getKey() + (e.getValue() > 1 ? " x" + e.getValue() : "")); }
+        List<String> fake = counted(FAKE_CALLS);
+        List<String> setByScenario = counted(SCENARIO_CALLS);
+        FAKE_CALLS.clear(); SCENARIO_CALLS.clear(); SCENARIO_SET.clear();   // the next scenario starts from nothing
         for (String b : playServicesBindings()) fake.add("Play services binding " + b + " (never answered)");
 
         JsonObject res = new JsonObject();
@@ -438,6 +465,7 @@ public class Harness {
         if (!screenshots.isEmpty()) res.add("screenshots", GSON.toJsonTree(screenshots));
         if (!notes.isEmpty()) res.add("notes", GSON.toJsonTree(notes));
         if (!fake.isEmpty()) res.add("fake_answers", GSON.toJsonTree(fake));
+        if (!setByScenario.isEmpty()) res.add("scenario_answers", GSON.toJsonTree(setByScenario));
         List<String> logs = new ArrayList<>();
         try {
             for (ShadowLog.LogItem l : ShadowLog.getLogs()) {
@@ -812,11 +840,12 @@ public class Harness {
     private void simTelephony(JsonObject st) {
         android.telephony.TelephonyManager tm = (android.telephony.TelephonyManager) RuntimeEnvironment.getApplication().getSystemService(Context.TELEPHONY_SERVICE);
         org.robolectric.shadows.ShadowTelephonyManager sh = Shadows.shadowOf(tm);
-        if (st.has("operator")) sh.setNetworkOperatorName(str(st, "operator"));
-        if (st.has("number")) sh.setLine1Number(str(st, "number"));
-        if (st.has("country")) sh.setNetworkCountryIso(str(st, "country"));
-        if (st.has("sim_state")) sh.setSimState(st.get("sim_state").getAsInt());
+        if (st.has("operator")) { sh.setNetworkOperatorName(str(st, "operator")); SCENARIO_SET.add("telephony.getNetworkOperatorName"); }
+        if (st.has("number")) { sh.setLine1Number(str(st, "number")); SCENARIO_SET.add("telephony.getLine1Number"); }
+        if (st.has("country")) { sh.setNetworkCountryIso(str(st, "country")); SCENARIO_SET.add("telephony.getNetworkCountryIso"); }
+        if (st.has("sim_state")) { sh.setSimState(st.get("sim_state").getAsInt()); SCENARIO_SET.add("telephony.getSimState"); }
         if (st.has("call_state")) {
+            SCENARIO_SET.add("telephony.getCallState");
             int cs = st.get("call_state").getAsInt(); String num = str(st, "incoming_number", "");
             sh.setCallState(cs, num);
             Intent i = new Intent(TelephonyManager_ACTION_PHONE_STATE_CHANGED);
@@ -840,6 +869,8 @@ public class Harness {
                 connected ? android.net.NetworkInfo.DetailedState.CONNECTED : android.net.NetworkInfo.DetailedState.DISCONNECTED,
                 wifi ? android.net.ConnectivityManager.TYPE_WIFI : android.net.ConnectivityManager.TYPE_MOBILE, 0, true, connected);
         sh.setActiveNetworkInfo(ni);
+        // setActiveNetworkInfo also sets the active Network and the NetworkInfo per type; capabilities stay Robolectric's
+        SCENARIO_SET.addAll(Arrays.asList("connectivity.getActiveNetworkInfo", "connectivity.getActiveNetwork", "connectivity.getNetworkInfo"));
         events.add("network simulated: connected=" + connected + " wifi=" + wifi + " (no real traffic)");
     }
 

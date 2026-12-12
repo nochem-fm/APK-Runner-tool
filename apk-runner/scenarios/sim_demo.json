@@ -5,5 +5,6 @@
  {"name":"incoming call reaches the PHONE_STATE receiver","steps":[{"op":"sim_telephony","call_state":1,"incoming_number":"0501112222"},{"op":"assert_log","contains":"phone state=RINGING number=0501112222"}]},
  {"name":"network: offline then online (wifi)","steps":[{"op":"sim_network","connected":false},{"op":"call","class":"com.example.sim.Probe","method":"online","args":["ctx"],"expect":"offline"},{"op":"sim_network","connected":true,"wifi":true},{"op":"call","class":"com.example.sim.Probe","method":"online","args":["ctx"],"expect":"online:type1"}]},
  {"name":"consumer IR: the stub service answers false and the report lists it as a fake answer","steps":[{"op":"call","class":"com.example.sim.Probe","method":"ir","args":["ctx"],"expect":"ir=false"}]},
+ {"name":"device: SIM state and last GPS location with no sim_* step come from Robolectric's simulation (listed as fake answers)","steps":[{"op":"call","class":"com.example.sim.Probe","method":"device","args":["ctx"],"expect":"sim=5 gps=null"}]},
  {"name":"MUST FAIL: wrong expectation on simulated root","steps":[{"op":"call","class":"com.example.sim.Probe","method":"root","args":[],"expect":"uid=1000(system)"}]}
 ]}
