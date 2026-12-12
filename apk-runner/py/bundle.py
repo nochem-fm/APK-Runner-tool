@@ -105,3 +105,32 @@ def abi_of(split):
     """ABI of a config/split APK from its name, or None (density/language splits)."""
     m = re.search(r"(arm64_v8a|armeabi_v7a|armeabi|x86_64|x86|mips64|mips)", os.path.basename(split).lower())
     return m.group(1) if m else None
+
+
+def native_abis(path):
+    """ABIs of the native code (.so) in an APK or a bundle: lib/<abi>/ dirs of the APK(s), and the ABI names of config
+    splits. Empty set: no native code."""
+    import io
+    abis = set()
+    def scan(z):
+        for n in z.namelist():
+            m = re.match(r"lib/([^/]+)/[^/]+\.so$", n)
+            if m: abis.add(m.group(1).replace("-", "_"))
+    with zipfile.ZipFile(path) as z:
+        scan(z)
+        if is_bundle(path):
+            for n in z.namelist():
+                if not n.lower().endswith(".apk"): continue
+                a = abi_of(n) if _is_split(n) else None
+                if a: abis.add(a); continue
+                if z.getinfo(n).file_size > 400 * 2**20: continue   # a huge base APK: its lib/ dirs only, via the splits
+                try:
+                    with zipfile.ZipFile(io.BytesIO(z.read(n))) as inner: scan(inner)
+                except zipfile.BadZipFile: pass
+    return abis
+
+
+def needs_arm_translation(path):
+    """True when the app has native code only for ARM: an x86_64 emulator can run it only through ARM translation."""
+    abis = native_abis(path)
+    return bool(abis) and not abis & {"x86_64", "x86"}

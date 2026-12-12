@@ -1629,6 +1629,9 @@ def main():
     gr.add_argument("apk"); gr.add_argument("--repo", default=None, help="OWNER/REPO (default: the one `github check` finds)")
     gr.add_argument("--backend", default="auto", choices=("auto", "robolectric", "emulator", "both"))
     gr.add_argument("--emulator-api", type=int, default=30, choices=(30, 34), help="30 = Android 11, 34 = Android 14")
+    gr.add_argument("--emulator-image", default="auto", choices=("auto", "default", "google_apis"), help="auto = google_apis when the "
+                    "app's native code is ARM only, else default; default = plain AOSP Android; google_apis = with Google Play "
+                    "services, Chrome and ARM translation")
     gr.add_argument("--locale", default=None); gr.add_argument("--scenarios", default=None, metavar="FILE.json")
     gr.add_argument("--explore", type=int, default=8, help="emulator: elements to tap screen by screen")
     gr.add_argument("--no-video", action="store_true"); gr.add_argument("--animations", action="store_true", help="keep the emulator's animations on (ask the user first)")
@@ -1643,7 +1646,14 @@ def main():
     av.add_argument("--api", type=int, default=None, choices=(30, 34), help="Android version of the emulator: 30 = Android 11 "
                     "(default; works in a sandbox) or 34 = Android 14 (needs the Android SDK's sdkmanager and KVM, as on GitHub "
                     "runners). Same as APKRUN_EMU_API; give the same value to setup, boot and run.")
-    asp.add_parser("setup", parents=[av]); asp.add_parser("status", parents=[av]); asp.add_parser("stop", parents=[av])
+    av.add_argument("--image", default=None, choices=("default", "google_apis"), help="system image: default = plain AOSP "
+                    "Android with no Google apps (the default; Android 11 comes from release android-v2) or google_apis = with Google "
+                    "Play services and Chrome, no Play Store (release android-v1). Same as APKRUN_EMU_IMAGE; give the same value to "
+                    "setup, boot and run.")
+    asu = asp.add_parser("setup", parents=[av]); asu.add_argument("--for", dest="for_apk", default=None, metavar="APK",
+                    help="pick the image this app needs (google_apis when its native code is ARM only, else default)")
+    asp.add_parser("image-for", help="print the image an app needs: default, or google_apis when its native code is ARM only").add_argument("apk")
+    asp.add_parser("status", parents=[av]); asp.add_parser("stop", parents=[av])
     ab = asp.add_parser("boot", parents=[av]); ab.add_argument("--wait", type=int, default=240, help="seconds to wait per call (tool calls die at 300s; call again until BOOTED)"); ab.add_argument("--fresh", action="store_true", help="wipe /data first")
     ab.add_argument("--full", action="store_true", help="keep all Google apps (default: disable the ones not needed for testing, to save CPU)")
     ab.add_argument("--no-gms", action="store_true", help="also disable Google Play services (faster; apps that need Play services will fail)")
@@ -1667,7 +1677,15 @@ def main():
         sys.path.insert(0, os.path.join(ROOT, "py")); import gh_route
         return gh_route.main(a)
     if a.cmd == "android":
-        if a.api: os.environ["APKRUN_EMU_API"] = str(a.api)
+        if getattr(a, "api", None): os.environ["APKRUN_EMU_API"] = str(a.api)
+        if a.acmd == "image-for":
+            sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
+            return E.image_for_cmd(a)
+        if getattr(a, "for_apk", None) and not getattr(a, "image", None):
+            sys.path.insert(0, os.path.join(ROOT, "py")); import bundle
+            a.image = "google_apis" if bundle.needs_arm_translation(a.for_apk) else "default"
+            log(f"--for {os.path.basename(a.for_apk)}: the {a.image} image" + (" (ARM-only native code needs ARM translation)" if a.image == "google_apis" else ""))
+        if getattr(a, "image", None): os.environ["APKRUN_EMU_IMAGE"] = a.image
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
         return {"setup": E.setup, "boot": E.boot, "status": E.status, "run": E.run, "stop": E.stop}[a.acmd](a)
     if a.cmd == "setup": setup(a.api); return 0

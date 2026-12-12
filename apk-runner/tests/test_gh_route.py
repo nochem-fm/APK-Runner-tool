@@ -60,6 +60,9 @@ class GhRouteTest(unittest.TestCase):
         self.assertIn("emulator-api: 34", y)
         self.assertIn("animations: true", y)
         self.assertIn('apk: ".apkrun/app.apk"', y)
+        self.assertNotIn("emulator-image", y)   # older tool-refs have no such input: only written when asked
+        y = G.workflow_yaml("apkrun-test/1", ".apkrun/app.apk", emulator_image="google_apis")
+        self.assertIn('emulator-image: "google_apis"', y)
 
     def test_report_lines_from_a_job_log(self):
         log = G.clean_log("\n".join("2026-12-12T20:00:00.1234567Z " + l for l in [

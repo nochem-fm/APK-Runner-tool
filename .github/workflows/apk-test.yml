@@ -52,6 +52,13 @@ on:
         description: "Android version of the emulator: 30 (Android 11, default) or 34 (Android 14, image from Google's sdkmanager)"
         type: number
         default: 30
+      emulator-image:
+        description: >-
+          System image of the emulator: auto (default; google_apis when the app's native code is ARM only, else default),
+          default (plain AOSP Android, no Google apps, no ARM translation) or google_apis (Google Play services, Chrome
+          and ARM translation; no Play Store). Apps that need Play services need google_apis.
+        type: string
+        default: auto
       video:
         description: >-
           Also make a video: the emulator records its real screen (video.mp4); Robolectric makes walkthrough.mp4, a
@@ -255,6 +262,14 @@ jobs:
           repository: nochem-fm/APK-Runner-tool
           ref: ${{ inputs.tool-ref }}
           path: tool
+
+      - name: Emulator image
+        working-directory: tool/apk-runner
+        run: |
+          IMG="${{ inputs.emulator-image }}"
+          if [ "$IMG" = auto ]; then IMG=$(python3 apkrun android image-for "$APP"); fi
+          echo "APKRUN_EMU_IMAGE=$IMG" >> "$GITHUB_ENV"
+          echo "emulator image: $IMG"
 
       - name: Enable KVM
         run: |
