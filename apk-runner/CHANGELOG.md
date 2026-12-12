@@ -29,8 +29,10 @@ changes meaning or is removed; new fields keep the number.
   `InaccessibleObjectException`; on a phone nothing is closed.
 - **Emulator with KVM: no fixed wait after each tap.** The screen is read as soon as it is idle and two reads in a
   row are the same, at most `--tap-wait` seconds (before: always `--tap-wait`). Without KVM (a uiautomator read alone
-  takes about 15 s) the fixed wait stays; `APKRUN_FIXED_WAIT=1` brings it back anywhere. `apkrun android setup`
-  downloads the image parts 4 at a time.
+  takes about 15 s) the fixed wait stays; `APKRUN_FIXED_WAIT=1` brings it back anywhere. With KVM, a screen with
+  nothing to tap is polled every 3 s instead of 10 (good.apk's static second screen cost 34 s in CI), and the app is
+  watched 10 s after its start instead of 20 (`--observe` sets it). `apkrun android setup` downloads the image parts
+  4 at a time.
 
 ## 1.1.12 (2026-12-11)
 

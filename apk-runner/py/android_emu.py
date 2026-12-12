@@ -437,6 +437,7 @@ def _run(a):
             "(am_kill ... start timeout). Software emulation is 10-50x slower than a phone; the tool launched it again." + (" The next start worked." if pid else ""))
     add("process started", "PASS" if pid else "FAIL", f"pid {pid} after {time.time()-t_start:.0f}s" if pid else
         ("the app process never appeared" + (" (killed by start timeout each time)" if timeouts else "")))
+    if a.observe is None: a.observe = 10 if kvm_fast() else 20   # a start crash under KVM shows within seconds
     time.sleep(a.observe)
     rc, o = adb("shell", "pidof", pkg); alive = bool(o.strip())
     add("process alive after %ds" % a.observe, "PASS" if alive else "FAIL", "pid " + o.strip() if alive else "process is not running (crashed or exited)")
@@ -614,12 +615,16 @@ def visual_change(a, b):
     except Exception:
         return None
 
+def kvm_fast():
+    """the emulator runs with KVM, so a screen read takes about 2 s (15 s without); APKRUN_FIXED_WAIT=1 says no"""
+    return os.access("/dev/kvm", os.R_OK | os.W_OK) and not os.environ.get("APKRUN_FIXED_WAIT")
+
 def settle(wait):
     """After a tap: with KVM, read the screen as soon as it is idle and two reads in a row are the same (usually 1-3 s),
     never longer than `wait` s. It used to sleep the whole --tap-wait (4-8 s) after every tap: in CI, explore of good.apk
     spent most of its 125 s waiting. Without KVM one uiautomator dump alone takes ~15 s, so the fixed wait stays there.
     Returns the nodes it read last (None if none could be read). APKRUN_FIXED_WAIT=1 brings back the fixed wait."""
-    if not os.access("/dev/kvm", os.R_OK | os.W_OK) or os.environ.get("APKRUN_FIXED_WAIT"):
+    if not kvm_fast():
         time.sleep(wait); return None
     t0 = time.time(); time.sleep(min(1.0, wait)); prev = n = None
     while True:
@@ -709,15 +714,17 @@ def wait_progress(pkg, nodes, shots, tag, add, until, wait, still_polls=3):
     the screen moved on (buttons appeared or the app left this screen), else (nodes, False)."""
     t0 = time.time(); shot = os.path.join(shots, f"wait-{tag}.png"); shot = shot if screencap(shot) else ""
     first = screen_texts(nodes); last = first; still = 0; polls = 0; cpu = cpu_ticks(pkg)
+    # with KVM a poll every 3 s (a static screen cost 34 s in CI: 3 polls x 10 s); the CPU limit per poll scales with it
+    every = 3 if kvm_fast() else max(wait, 10)
     while time.time() < until and still < still_polls:
-        time.sleep(max(wait, 10))
+        time.sleep(every)
         if not app_on_top(pkg): break
         cur = ui_nodes()
         if cur is None: continue   # busy (animation); the app is still on top
         polls += 1; nodes = cur
         if any(n["clickable"] and n["pkg"] == pkg for n in nodes) or pkg not in {n["pkg"] for n in nodes}: break
         texts = screen_texts(nodes); c = cpu_ticks(pkg)
-        busy_cpu = c is not None and cpu is not None and c - cpu > 100   # > 1 s of CPU since the last poll: still working
+        busy_cpu = c is not None and cpu is not None and c - cpu > 10 * every   # > 10% CPU since the last poll: still working
         cpu = c
         still = still + 1 if texts == last and not busy_cpu else 0
         last = texts

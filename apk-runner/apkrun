@@ -1373,7 +1373,7 @@ def main():
     ab = asp.add_parser("boot", parents=[av]); ab.add_argument("--wait", type=int, default=240, help="seconds to wait per call (tool calls die at 300s; call again until BOOTED)"); ab.add_argument("--fresh", action="store_true", help="wipe /data first")
     ab.add_argument("--full", action="store_true", help="keep all Google apps (default: disable the ones not needed for testing, to save CPU)")
     ab.add_argument("--no-gms", action="store_true", help="also disable Google Play services (faster; apps that need Play services will fail)")
-    ar = asp.add_parser("run", parents=[av]); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=20)
+    ar = asp.add_parser("run", parents=[av]); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=None, help="seconds to watch the app after start before the first tap (default 10 with KVM, 20 without)")
     ar.add_argument("--tap", action="append", help="after launch, in order (repeatable): 'x,y' or 'text:<visible text>'; screenshot after each")
     ar.add_argument("--explore", type=int, default=0, metavar="N", help="tap up to N clickable elements, screen by screen (Compose too), screenshot after each")
     ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow; default 8, 4 is recommended: run turns animations off)")
