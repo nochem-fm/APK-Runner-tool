@@ -98,7 +98,8 @@ jobs:
 
 Inputs: `apk` (required), `apk-artifact`, `report-name` (artifact name prefix), `backend` (`auto`, `robolectric`, `emulator`, `both`), `scenarios`
 (scenario JSON, run on both backends), `api` (Robolectric, 28 to 36), `emulator-api` (30 = Android 11, default; 34 = Android 14, its image installed by the
-runner's own sdkmanager), `locale`, `explore` (emulator taps, 0 = launch only),
+runner's own sdkmanager), `emulator-image` (`auto`, the default: google_apis when the app's native code is ARM only, else
+the default AOSP image; `default`; `google_apis`: Play services, Chrome, ARM translation), `locale`, `explore` (emulator taps, 0 = launch only),
 `explore-minutes`, `screens-in-log` (KB of screenshots printed in the log, 0 = off), `video` (default true),
 `animations` (emulator, default false), `tool-ref` (branch, tag or
 commit of this repository). Outputs: `robolectric` and `emulator`, the

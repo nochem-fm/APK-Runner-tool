@@ -29,7 +29,8 @@ Videos and logcat stay in the run's artifacts: give the user the run's link for 
 - `emulator` (strong sandbox only): `apkrun android setup`, then `apkrun android boot --wait 240` repeatedly until BOOTED,
   then `apkrun android run app.apk --package <pkg>` (tool-call timeout 600 s). Boot ~9 min, first install+launch 5-7 min;
   background jobs die after each tool call (the tool handles it with setsid). The watchdog guard keeps system_server alive.
-  Also run the Robolectric smoke so the user gets a fast result first.
+  Also run the Robolectric smoke so the user gets a fast result first. Set up with `apkrun android setup --for app.apk`:
+  an app whose native code is ARM only needs the google_apis image (ARM translation); the default image cannot install it.
 - If the emulator was chosen but misbehaves (framework restarts, `Can't find service: package`, activity manager unreachable),
   say so and fall back to Robolectric. Never report "tested" for something that did not run.
 
