@@ -63,6 +63,22 @@ jobs:
         if: matrix.api == 34
         run: python3 .github/ci/check_samples.py
 
+      - name: --video (slideshow of the screenshots, captioned per tap)
+        if: matrix.api == 34
+        working-directory: apk-runner
+        run: |
+          sudo apt-get update -qq   # the runner's package lists are stale: without this a mirror answered 404
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg python3-pil fonts-dejavu-core
+          python3 apkrun smoke samples/gestures.apk --explore --video --out apkrun-report/gestures-video > /tmp/video.log 2>&1 || { tail -20 /tmp/video.log; exit 1; }
+          python3 - <<'PY'
+          import json, os
+          d = "apkrun-report/gestures-video"; v = json.load(open(f"{d}/report.json"))["video"]
+          print("video:", v)
+          assert v["ok"] and v["kind"] == "slideshow" and v["path"] == "walkthrough.mp4" and v["frames"] >= 5, v
+          assert os.path.getsize(f"{d}/walkthrough.mp4") > 10000
+          assert "NOT a screen recording" in open(f"{d}/report.txt").read()
+          PY
+
       - name: System services a phone has are not null (Harness.SERVICE_STUBS)
         working-directory: apk-runner
         run: |
@@ -166,9 +182,20 @@ jobs:
         working-directory: apk-runner
         run: python3 apkrun android status
 
-      - name: Run good.apk with --explore
+      - name: ffmpeg and Pillow (--video joins, checks and captions the videos)
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg python3-pil fonts-dejavu-core
+
+      - name: Run good.apk with --explore and --video (real screen recording)
         working-directory: apk-runner
-        run: python3 apkrun android run samples/good.apk --explore 8 --tap-wait 4 --explore-minutes 15
+        run: |
+          python3 apkrun android run samples/good.apk --explore 8 --tap-wait 4 --explore-minutes 15 --video
+          python3 - <<'PY'
+          import json, os
+          d = "apkrun-report/good-android"; v = json.load(open(f"{d}/report.json")).get("video") or {}
+          print("video:", v)
+          assert v.get("ok") and os.path.getsize(os.path.join(d, v["path"])) > 0, "no video"
+          if v["kind"] != "recording": print("::warning::screenrecord did not give a usable recording; the video is a slideshow")
+          PY
 
       - name: Run gestures.apk with --explore (long press, drag, swipes)
         working-directory: apk-runner

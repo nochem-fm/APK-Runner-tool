@@ -58,6 +58,36 @@ before downloads, builds or tests. One or two sentences, include the real number
 - `SKIP [packed]` / "packed with 360 Jiagu ...": the app's code is encrypted; Robolectric cannot test it. Use the emulator or
   GitHub Actions. Do not unpack, patch or bypass it; if it refuses the emulator, tell the user that is its own protection.
 
+## Video (`--video`)
+The user can get a video of the run, next to the screenshots. Add `--video` when they ask for a video, and offer it
+when they ask for screenshots. Two kinds, and the user must be told which one they got:
+- **Emulator** (`apkrun android run ... --video`): a REAL recording of the device screen (Android's `screenrecord`,
+  from the launch to the end of the run) -> `video.mp4`. Software rendering: frames can be few or jumpy. A long
+  recording (slow emulator) also gets `video-fast.mp4`, the same recording sped up (the report gives the factor):
+  send that one first, and say it is sped up.
+- **Robolectric** (`apkrun smoke ... --video`, implies `--screens`): `walkthrough.mp4`, the run's real screenshots
+  one after another, each captioned with what was tapped and what happened. It is NOT a recording, and every frame
+  says so. Robolectric draws single frames, so there is nothing moving to record.
+- If the emulator recording fails (no `screenrecord`, all black), the emulator also falls back to `walkthrough.mp4`,
+  and the report says why (`screen recording` WARN).
+- `report.txt`, `report.json` (`video.kind`: `recording` or `slideshow`) and `report.html` say which kind it is. Send the
+  file to the user and say it in Hebrew, e.g. "זו הקלטה אמיתית של מסך האמולטור" or "זה רצף של צילומי המסך מההרצה, לא הקלטה".
+- ffmpeg makes the MP4 (without it: an animated GIF, if Pillow is installed). If the report says no video was made, say so.
+- NEVER make a video, or a screenshot, from anything but the app running: no screens drawn from the source code
+  (HTML, mockups, the app's icons), even labelled. If the app could not run, say so: there is no video.
+
+**Animations: ask the user, but only where they really can choose.** `run` turns animations off (faster taps), so in
+the recording screens jump instead of sliding. `--animations` keeps them on, as on a phone: real transitions in the
+video, but every tap is slower. Ask the user BEFORE the run, once, ONLY when both are true:
+1. the video will be a real recording: the emulator in this session, or the GitHub workflow you dispatch
+   (input `animations`, `-f 'inputs[animations]=true'`), and
+2. the user has not already said.
+Do NOT ask for Robolectric (no animations exist there: there is nothing to choose), nor for a workflow run started by a
+push (it takes no inputs). Example question (Hebrew, with the real cost):
+"רוצה שאשאיר את האנימציות פועלות? הסרטון ייראה כמו בטלפון (מעברי מסך חלקים), אבל כל לחיצה תיקח יותר זמן
+(בלי KVM: כמה שניות נוספות לכל מעבר, וההרצה כולה עלולה להתארך בהרבה). ברירת המחדל: כבויות, מהיר יותר."
+No answer, or they want speed: run without `--animations`.
+
 ## Weak sandbox (1 CPU, free tier): how to run without losing the session
 - One tool call is cut after about 300 s. On 1 CPU a smoke with `--explore` can take longer (a hung screen costs
   `APKRUN_SCENARIO_STALL`, default 180 s). Start it in the background and poll:
@@ -85,7 +115,7 @@ before downloads, builds or tests. One or two sentences, include the real number
 
 ## Final message to the user (Hebrew)
 Say what really ran and what was only simulated, e.g.: "הרצתי את הקוד של האפליקציה ב-Robolectric (סימולציה של אנדרואיד 14):
-X/Y עברו. פקודות root רק נרשמו ולא רצו באמת. לא נבדק: ...". Include the screenshots. Never call it "tested on a device".
+X/Y עברו. פקודות root רק נרשמו ולא רצו באמת. לא נבדק: ...". Include the screenshots (and the video, saying which kind). Never call it "tested on a device".
 
 ## Never
 Never bypass an app's own protection or environment checks (fake device files, patched APKs, faked root markers) to
