@@ -44,7 +44,7 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 | provider | `class`, `authority`, optional `query` (uri) |
 | call | `class`, `method`, `args`, optional `expect`, `target` ("application"/"activity") |
 | sim_telephony, sim_network, sim_boot, assert_shell | see the Simulated device features table |
-| (clicks) | a `click` and each explore tap wait (up to 1.5 s, `-Dapkrun.tapwait`) while a thread the app started is still working (a `su` call, a sleep, a read), so a toast is reported under the tap that caused it. A Switch/CheckBox reports `checked false -> true` |
+| (clicks) | a `click` and each explore tap wait (up to 1.5 s, `-Dapkrun.tapwait`) while a thread the app started is still working (a `su` call, a sleep, a read), so a toast is reported under the tap that caused it. `assert_toast` also waits up to 1.5 s (`-Dapkrun.toastwait`) for a toast a background thread posts late. A Switch/CheckBox reports `checked false -> true` |
 | rotate, back, pause, resume, stop, destroy, recreate, lifecycle_full, idle, set_qualifiers (`value`) | |
 | grant | `permission` |
 | dump | prints the view tree; any step may also have `"dump": true` |
