@@ -12,7 +12,7 @@ Commands:
 
 Everything the tool executes is reported; nothing is claimed "tested" that did not run.
 """
-import argparse, collections, glob, hashlib, json, os, re, shutil, subprocess, sys, time, urllib.request, zipfile
+import argparse, collections, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, time, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 
 def _utf8_locale():
@@ -658,6 +658,38 @@ def make_cfg(wd, meta, api, locale, screens=False):
 def short(n, pkg):
     return n[len(pkg):] if n and n.startswith(pkg + ".") else n
 
+_LIB = ("java.", "jdk.", "sun.", "kotlin.", "kotlinx.", "android.", "com.android.", "dalvik.", "libcore.", "org.robolectric.",
+        "org.junit.", "apkrun.", "com.google.common.")
+
+def hang_where(text):
+    """Read the JVM's last thread dump (SIGQUIT before a hung scenario is stopped) and say what the app's main thread
+    waited for, with the frames that show it. '' when there is no dump."""
+    i = text.rfind("Full thread dump")
+    if i < 0: return ""
+    threads = []
+    for m in re.finditer(r'^"([^"]+)"[^\n]*\n\s+java\.lang\.Thread\.State: ([^\n]+)\n((?:\t[^\n]*\n?)*)', text[i:], re.M):
+        frames = [l.strip()[3:] for l in m.group(3).splitlines() if l.strip().startswith("at ")]
+        frames = [re.sub(r"\(java\.base@[^/]+/", "(", f) for f in frames if "LambdaForm$" not in f and "DirectMethodHandle$" not in f]
+        threads.append((m.group(1), m.group(2).strip(), frames))
+    main = next((t for t in threads if re.match(r"SDK \d+ Main Thread", t[0])), None) or next((t for t in threads if t[0] == "main"), None)
+    if not main: return ""
+    def app_frame(fr): return next((f for f in fr if not f.startswith(_LIB)), None)
+    name, state, fr = main
+    top = " ".join(fr[:4]); app = app_frame(fr)
+    if re.search(r"Thread\.sleep", top): why = "sleeps (Thread.sleep): usually a loop that waits for something that never comes here"
+    elif re.search(r"socket|Socket|sun\.nio\.ch\.Net|NioSocket|SocketDispatcher|InetAddress|ssl\.", top): why = "waits for the network"
+    elif re.search(r"Unsafe\.park|Object\.wait|LockSupport|CountDownLatch|FutureTask\.get|Semaphore|\.join\(", top):
+        why = "waits for another thread or a lock (another thread never answered or never released it)"
+    elif fr and "Native Method" in fr[0] and not fr[0].startswith(("java.", "jdk.")): why = "is inside native code"
+    elif state.startswith("RUNNABLE"): why = "keeps running without returning (a busy loop)"
+    else: why = "is blocked"
+    L = [f"Where it hung (thread dump before the stop): the main thread {why}" + (f", in {app}" if app else "") + f". State: {state}"]
+    L += ["    at " + f for f in fr[:8]]
+    others = [(n, st, app_frame(f)) for n, st, f in threads if (n, st, f) != main and app_frame(f)]
+    for n, st, a in others[:3]: L.append(f"  other thread '{n}' ({st}) is in {a}")
+    return "\n".join(L)
+
+
 def smoke_scenarios(meta, only=None, screens=False, explore=False):
     pkg = meta["package"]; sc = [{"name": "app_start (Application.onCreate)", "steps": []}]
     WIDGET_CFG = "android.appwidget.action.APPWIDGET_CONFIGURE"
@@ -748,7 +780,17 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                 if n != seen: seen, last = n, time.time(); first = first or last
                 if time.time() - start > timeout: why = "timeout"
                 elif time.time() - (last if first else start) > (stall if first else 3 * stall): why = "stall"   # start-up may be slow
-                if why: p.kill(); p.wait(); break
+                if why:
+                    if why == "stall":
+                        # ask the JVM for every thread's stack before stopping it: the report can then say what the
+                        # hung screen waits for (irgunit 2026-12-11 hung on MainActivity with no clue why)
+                        try:
+                            p.send_signal(signal.SIGQUIT); lf.flush()
+                            for _ in range(10):
+                                time.sleep(0.5)
+                                if "JNI global refs" in open(logf, errors="replace").read()[-20000:]: break
+                        except Exception: pass
+                    p.kill(); p.wait(); break
         o = open(logf, errors="replace").read()
         STALLED[0] = (why == "stall")
         if why == "stall": o += f"\nAPKRUN_STALL no new result for {stall:.0f} s: the scenario that was running did not return (hang)\n"
@@ -791,6 +833,8 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
             crashed[i0] = (f"HANG: this scenario did not return for {os.environ.get('APKRUN_SCENARIO_STALL', '180')} s, so the JVM "
                            "was stopped and the scenarios after it ran in a new JVM. A screen that waits forever here (native player, "
                            "network, a lock): check it in the emulator.")
+            where = hang_where(out)
+            if where: crashed[i0] += "\n" + where
             rest = missing[1:]
             # explore of an activity whose launch already hung hangs again (irgunit 2026-12-11: 2 x 180 s more, 734 s on
             # 1 CPU). Skip it and say why instead of paying the stall time twice.
@@ -993,7 +1037,13 @@ def render(meta, results, api, locale, dur, mode):
             if "PackageParserException" in (r.get("stack") or ""):
                 L.append("       ^ the tool could not read the app's resources (res.apk), so no app code ran. If the path above shows garbled"
                          " letters, Java ran without a UTF-8 locale: run with LC_ALL=C.UTF-8 (apkrun sets it itself since 1.1.4).")
-        if r.get("status") == "WARN":
+        stk = r.get("stack") or ""
+        if r.get("status") == "WARN" and stk.startswith("SKIPPED:"):
+            pass
+        elif r.get("status") == "WARN" and r.get("category") == "hang" and re.search(r"Where it hung [^\n]*, in ", stk):
+            L.append("       ^ the app's own code was waiting (frame above). It may wait for something this simulator does not give "
+                     "(a server, a service, hardware). Check the same screen in the emulator.")
+        elif r.get("status") == "WARN":
             L.append("       ^ probably a Robolectric limitation, not an app bug (no app code in the failing frame). Verify on a device before trusting or dismissing.")
         if r.get("shell_commands"):
             L.append("       simulated shell (recorded, NOT executed): " + " | ".join(r["shell_commands"][:12]))

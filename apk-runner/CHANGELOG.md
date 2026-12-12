@@ -4,6 +4,13 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.5 (2026-12-11)
+
+- **Where a hung screen waits:** before a hung scenario is stopped, the JVM prints every thread's stack (SIGQUIT).
+  The report says what the app's main thread was doing (sleeping in a loop, waiting for another thread or a lock,
+  waiting for the network, inside native code, or a busy loop), names the app's own frame and shows the stack.
+  A hang in the app's own code no longer gets the "probably a Robolectric limitation" line.
+
 ## 1.1.4 (2026-12-11)
 
 - **File names in any language:** an APK named in Hebrew failed on a sandbox with an empty locale (the JVM read the
