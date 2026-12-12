@@ -69,5 +69,12 @@ class GhRouteTest(unittest.TestCase):
                                                "       java.lang.NullPointerException", "SUMMARY: 1 passed, 1 failed, 0 warn"])
 
 
+    def test_report_printed_twice_is_kept_once(self):
+        log = "\n".join(["NOT YET booted (0.5 min)", "BOOTED after 0.9 min since start", "[PASS] adb install",
+                          "APK: app.apk   mode=android-emulator", "[PASS] adb install", "SUMMARY: 1 passed"])
+        self.assertEqual(G.report_lines(log), ["NOT YET booted (0.5 min)", "BOOTED after 0.9 min since start",
+                                               "APK: app.apk   mode=android-emulator", "[PASS] adb install", "SUMMARY: 1 passed"])
+
+
 if __name__ == "__main__":
     unittest.main()

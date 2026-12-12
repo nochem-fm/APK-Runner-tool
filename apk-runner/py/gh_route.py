@@ -288,6 +288,9 @@ def report_lines(log_text):
             out.append(l.rstrip())
         elif out and l.startswith("       ") and not out[-1].startswith(("SUMMARY", "RESULT")):
             out.append(l.rstrip())   # the detail lines under a FAIL / WARN
+    last = max((i for i, l in enumerate(out) if l.startswith("APK: ")), default=None)
+    if last:   # apkrun printed results as it went, then the whole report: keep the boot lines and the report
+        out = [l for l in out[:last] if l.startswith(("##[", "NOT YET", "BOOTED", "boot took"))] + out[last:]
     return out
 
 
@@ -350,7 +353,7 @@ def wait_and_collect(st, out, wait, keep_branch=False, call=api):
         okd, why = delete_branch(st, call)
         st["deleted"] = okd
         print(f"\ntemporary branch {st['branch']}: " + ("deleted (the run and its logs stay)" if okd else
-              f"NOT deleted: this session may not delete branches ({str(why).splitlines()[-1][:160] if why else ''}).\n"
+              "NOT deleted: this session may not delete branches.\n"
               f"TELL THE USER: the branch {st['branch']} stays in {repo}; they can delete it on "
               f"https://github.com/{repo}/branches (the run's logs stay either way)."))
     json.dump(st, open(_state_path(out), "w"), indent=1)
