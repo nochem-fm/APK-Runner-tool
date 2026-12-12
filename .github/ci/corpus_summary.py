@@ -80,7 +80,7 @@ def main():
             if r.get("stack") and (suspect(r, pkg) or (r["status"] == "FAIL" and r["name"].startswith("app_start"))):
                 st_ = short_stack(r["stack"])
                 if r["name"].startswith("app_start"):   # what prepare changed in the app: often the lead
-                    st_ += "".join("\nnote: " + n[:300] for n in ((rep.get("meta") or {}).get("notes") or [])[:8])
+                    st_ += "".join("\nnote: " + n[:900 if "HiddenApiBypass" in n else 300] for n in ((rep.get("meta") or {}).get("notes") or [])[:8])
                 stacks.append((app, r["name"], st_))
         L.append(f"| {app} | {c[0]} | {c[1]} | {c[2]} | {c[3]} | {len(mine)} |")
         for n, why, first in mine: sus.append(f"- **{app}** {n}: {why}" + (f" ({first[0][:140]})" if first else ""))

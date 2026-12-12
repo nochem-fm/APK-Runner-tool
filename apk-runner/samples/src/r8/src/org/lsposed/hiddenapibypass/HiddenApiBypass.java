@@ -20,6 +20,12 @@ public final class HiddenApiBypass {
         if (ART_OFFSET > 0) return methodName;
         return null;
     }
+    /** as R8 leaves it when every caller passes the same class: the class is a constant in the body */
+    public static Object invoke(Object thiz, String methodName, Object... args) {
+        Class<?> c = StringBuilder.class;
+        if (ART_OFFSET > 0) return c;
+        return null;
+    }
     public static Object newInstance(Class<?> clazz) {
         if (ART_OFFSET > 0) return clazz;
         return null;

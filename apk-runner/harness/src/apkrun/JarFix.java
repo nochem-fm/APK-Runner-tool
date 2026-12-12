@@ -223,13 +223,21 @@ public class JarFix {
             else if (at[i].getSort() == Type.OBJECT && thiz < 0 && m.name.equals("invoke")) thiz = i;
             else return false;
         }
-        if (cls < 0 || (m.name.equals("invoke") && name < 0)) return false;
+        // R8 moves an argument every caller passes as the same constant into the body (constant propagation): then
+        // the body loads it itself, and the one class or name constant there is the one the callers passed
+        Type ldcCls = null; String ldcName = null; int nCls = 0, nName = 0;
+        for (AbstractInsnNode i = m.instructions.getFirst(); i != null; i = i.getNext())
+            if (i instanceof LdcInsnNode) { Object c = ((LdcInsnNode) i).cst;
+                if (c instanceof Type && ((Type) c).getSort() == Type.OBJECT) { ldcCls = (Type) c; nCls++; }
+                else if (c instanceof String) { ldcName = (String) c; nName++; } }
+        if (cls < 0 && nCls != 1) return false;
+        if (m.name.equals("invoke") && name < 0 && nName != 1) return false;
         if (rt.getSort() != Type.VOID && rt.getSort() != Type.OBJECT && rt.getSort() != Type.ARRAY) return false;
         InsnList l = new InsnList();
-        l.add(new VarInsnNode(Opcodes.ALOAD, slots[cls]));
+        l.add(cls >= 0 ? new VarInsnNode(Opcodes.ALOAD, slots[cls]) : new LdcInsnNode(ldcCls));
         if (m.name.equals("invoke")) {
             l.add(thiz < 0 ? new InsnNode(Opcodes.ACONST_NULL) : new VarInsnNode(Opcodes.ALOAD, slots[thiz]));
-            l.add(new VarInsnNode(Opcodes.ALOAD, slots[name]));
+            l.add(name >= 0 ? new VarInsnNode(Opcodes.ALOAD, slots[name]) : new LdcInsnNode(ldcName));
         }
         if (arr < 0) { l.add(new InsnNode(Opcodes.ICONST_0)); l.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object")); }
         else l.add(new VarInsnNode(Opcodes.ALOAD, slots[arr]));

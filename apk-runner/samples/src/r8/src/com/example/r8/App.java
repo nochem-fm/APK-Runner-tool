@@ -10,8 +10,9 @@ public class App extends Application {
         if (!HiddenApiBypass.addHiddenApiExemptions("")) throw new IllegalStateException("bypass refused");
         if (!new Pool().hello().equals("pool")) throw new IllegalStateException("pool");
         try {
-            if (!Integer.valueOf(42).equals(HiddenApiBypass.invoke(App.class, null, "hidden", 41))) throw new IllegalStateException("invoke");
+            if (!Integer.valueOf(42).equals(HiddenApiBypass.invoke(App.class, (Object) null, "hidden", 41))) throw new IllegalStateException("invoke");
             if (!"ABC".equals(HiddenApiBypass.invoke(String.class, "abc", "toUpperCase"))) throw new IllegalStateException("invoke narrowed");
+            if (!Integer.valueOf(1).equals(HiddenApiBypass.invoke(new StringBuilder("x"), "length"))) throw new IllegalStateException("invoke constant class");
             if (!(HiddenApiBypass.newInstance(Pool.class) instanceof Pool)) throw new IllegalStateException("newInstance");
         } catch (Exception e) { throw new IllegalStateException(e); }
     }
