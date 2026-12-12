@@ -1,0 +1,82 @@
+# The same real F-Droid apps at the same versions on every change of the tool, compared with a measured baseline
+# (.github/ci/corpus_pinned.json). A change that makes one of them pass fewer scenarios, or fail more, is a regression.
+# The nightly corpus (corpus.yml) tests other apps each night; this one tests the same apps every time.
+name: Pinned apps (regression)
+on:
+  pull_request:
+    paths:
+      - apk-runner/apkrun
+      - apk-runner/harness/**
+      - apk-runner/py/**
+      - .github/ci/corpus_pinned.*
+      - .github/workflows/pinned.yml
+  push:
+    branches: [main]
+    paths:
+      - apk-runner/apkrun
+      - apk-runner/harness/**
+      - apk-runner/py/**
+  schedule:
+    - cron: "43 2 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pinned-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  pinned:
+    name: Robolectric smoke on the pinned apps
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      APKRUN_HOME: /home/runner/apkrun-home
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - name: Dependency cache key
+        run: grep -E '^RELEASE|robolectric-.*-i7\.jar' apk-runner/apkrun > .deps-key
+      - uses: actions/cache@v4
+        with:
+          path: /home/runner/apkrun-home/deps
+          key: apkrun-deps-api34-${{ hashFiles('.deps-key') }}
+      - uses: actions/cache@v4
+        with:
+          path: /tmp/pinned-apks
+          key: pinned-apks-${{ hashFiles('.github/ci/corpus_pinned.json') }}
+      - name: Unit tests of the checker
+        run: python3 -m unittest discover -s .github/ci -p 'test_corpus_pinned.py'
+      - name: Download (SHA-256 checked, also on a cache hit)
+        run: python3 .github/ci/corpus_pinned.py download /tmp/pinned-apks
+      - name: Run each app
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          spec = json.load(open(".github/ci/corpus_pinned.json"))
+          for a in spec["apps"]:
+              d = os.path.join("/tmp/pinned-reports", a["package"]); os.makedirs(d, exist_ok=True)
+              print("::group::" + a["package"] + "  " + a["name"], flush=True)
+              try:
+                  r = subprocess.run(["python3", "apk-runner/apkrun", "smoke", f"/tmp/pinned-apks/{a['package']}.apk", "--out", d] + a.get("args", []),
+                                     timeout=1500, capture_output=True, text=True, errors="replace")
+                  print("\n".join(l for l in r.stdout.splitlines() if l.startswith(("SUMMARY", "RESULT", "COVERAGE", "FAKE", "FLAKY", "[FAIL]", "[WARN]"))))
+                  if not os.path.exists(os.path.join(d, "report.json")):
+                      open(os.path.join(d, "error.txt"), "w").write("apkrun wrote no report: " + (r.stdout + r.stderr)[-300:].replace("\n", " "))
+              except subprocess.TimeoutExpired:
+                  open(os.path.join(d, "error.txt"), "w").write("apkrun took over 25 min")
+              print("::endgroup::", flush=True)
+          PY
+      - name: Compare with the baseline
+        run: |
+          s=0; python3 .github/ci/corpus_pinned.py check /tmp/pinned-reports pinned.md || s=$?
+          cat pinned.md >> "$GITHUB_STEP_SUMMARY"; exit $s
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pinned-reports
+          path: |
+            /tmp/pinned-reports/*/report.txt
+            /tmp/pinned-reports/*/report.json
+            /tmp/pinned-reports/*/error.txt
+          retention-days: 14

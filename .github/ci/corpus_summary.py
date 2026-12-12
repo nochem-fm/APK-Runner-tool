@@ -8,7 +8,7 @@ EMU_DIR (the emulator stage) holds one folder per app with verdict.json and, whe
 """
 import glob, json, os, re, sys
 
-TOOL_CATS = {"harness", "jvm_crash", "hang", "simulator-limit", "harness-reentry", "not_run", "play-services"}
+TOOL_CATS = {"harness", "jvm_crash", "hang", "simulator-limit", "harness-reentry", "not_run", "play-services", "flaky"}
 
 def first_app_frame(stack, pkg):
     root = ".".join(pkg.split(".")[:2])

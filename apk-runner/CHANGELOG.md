@@ -4,6 +4,29 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.15 (2026-12-12)
+
+Ideas taken from Gesher (an Android-on-Windows runtime; its own code is not used): its notes on packed apps, its list of
+stand-in methods each app called, its retry rule (a check that passes only on retry is intermittent, never a pass), its
+pinned e2e apps, its first-frame pixel checks and its `not_tested` functional status.
+
+- **Packed apps**: `py/engine.py` recognizes 360 Jiagu, Ijiami, Tencent Legu, Bangcle/SecNeo, Baidu, Alibaba mobisec, NQ
+  and APKProtect by their shell libraries (also in `assets/`) or stub classes in the dex. Such an app is `device_first`
+  (the workflow goes straight to the emulator) and its Robolectric failures are `SKIP [packed]`: its real code is
+  encrypted and only a native shell unpacks it. apkrun never unpacks, patches or bypasses it. `packer` in the JSON output.
+- **Fake answers in the report**: the service stubs of 1.1.11 now record each call the app makes; `report.txt` has a
+  `FAKE ANSWERS` line per scenario and in the summary, `report.json` a `fake_answers` field. Binds of Play services client
+  code to the simulated Play services are listed too. simapp calls `ConsumerIrManager.hasIrEmitter()` to cover it.
+- **Retry of failures**: each FAIL runs once more, alone in a new JVM (`APKRUN_RETRY_MAX`, default 8; `--no-retry`). Fails
+  again: FAIL, "reproducible". Passes: `WARN [flaky]` with the first failure kept, and a `FLAKY` line. The nightly corpus
+  lists `flaky` with the tool-suspect results.
+- **Coverage level**: a `COVERAGE` line and `coverage` in `report.json`: `launch`, `explored` or `functional` (a check of an
+  expected result passed); `functional_status` is `not_tested` below `functional`.
+- **Almost-empty screenshots** get a NOTE (under 0.5% non-background pixels, or under 150 text-like pixels). In
+  `--explore --screens` a tap that changes no text but 0.2%+ of the pixels (a caret alone is ~100 pixels) is "same text, but the picture changed", as on the emulator.
+- **Pinned apps** (`.github/ci/corpus_pinned.json`, `.github/workflows/pinned.yml`): 10 F-Droid apps pinned by version and
+  SHA-256 run on every change to the tool and are compared with a measured baseline; a regression turns CI red.
+- `check_samples.py` takes `report_contains` (lines a sample's report must have).
 ## 1.1.14 (2026-12-12)
 
 Fixes for what the F-Droid corpus run found in real apps (Shelter, wa_logger mobile, Forkyz). `samples/r8.apk`

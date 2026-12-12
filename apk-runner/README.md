@@ -89,6 +89,25 @@ is a stub needed because nativeruntime-dist-compat 1.0.20 is newer than Robolect
 (Robolectric shadow bug, e.g. `ShadowTileService`, `Environment.isExternalStorageManager` on API 33/34). WARN does not fail the
 exit code but is counted separately: verify it on a device. Try another `--api` (29/30 often avoids shadow bugs).
 
+### What the report says besides the counts (ideas taken from Gesher's e2e reports, 1.1.15)
+- **Retry, `WARN [flaky]`**: every FAIL (at most `APKRUN_RETRY_MAX`, default 8) runs once more, alone, in a new JVM. Fails
+  again: stays FAIL with the note "reproducible". Passes now: `WARN [flaky]`, with the first failure kept: never a plain
+  PASS. The report adds a `FLAKY (n)` line. `--no-retry` turns it off.
+- **`FAKE ANSWERS`**: the system services Robolectric lacks (`Harness.SERVICE_STUBS`) answer 0/false/null; each call the app
+  really makes is recorded (`consumer_ir.hasIrEmitter`), and so is a bind of Play services client code to the simulated
+  Play services (it never answers). Per scenario in `report.txt` and `fake_answers` in `report.json`; one summary line. A
+  PASS of such a scenario rests on the simulation.
+- **`COVERAGE`** (`coverage` in `report.json`): `launch` (screens opened, nothing used), `explored` (taps by `--explore`
+  or click steps, nothing checked what they did) or `functional` (an `assert_*` step or a `call ... expect` passed).
+  `functional_status` stays `not_tested` below `functional`: a launch-only PASS means "did not crash on opening".
+- **Packed apps** (360 Jiagu, Ijiami, Tencent Legu, Bangcle/SecNeo, Baidu, Alibaba, NQ, APKProtect): `py/engine.py`
+  recognizes the packer's shell library or stub class. The real code is encrypted and unpacked by native code at start,
+  so the Robolectric failures are `SKIP [packed]`, and the GitHub workflow goes straight to the emulator. apkrun never
+  unpacks or patches it.
+- **Almost-empty screenshots**: a NOTE when under 0.5% of a PNG differs from its background color, or fewer than 150 pixels
+  look like text or lines (still loading, or drawing failed). In `--explore` with `--screens`, a tap that changes no text
+  but at least 0.2% of the picture (as the emulator backend; Gesher's 30 pixels let a blinking caret count) is reported as "same text, but the picture changed", not "no visible effect".
+
 ## What it CANNOT test (always stated in the report)
 the REAL root effect (commands are recorded, not run: whether `iptables` rules actually block traffic); real telephony/SMS
 radio; audio output, TTS voices, media playback; live animation/GPU/WebView/video frames (screenshots are static view-tree renders); arm64/armv7 native
@@ -251,6 +270,13 @@ screens crashing on an empty Intent (app behaviour, check with a real Intent); i
 
 ## Samples
 `samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`. `samples/r8.apk` imitates what R8 leaves in real apps (a removed constructor, a class merged into guava, a disabled provider); `.github/ci/check_samples.py` checks all of them.
+
+## Pinned real apps (regression check)
+`.github/ci/corpus_pinned.json` lists 10 real F-Droid apps pinned by versionCode and SHA-256, each with a measured baseline
+(pass and fail counts) and, when it does not pass everything, a `knownFailure` reason. `.github/workflows/pinned.yml` runs
+them on every change to the tool: fewer passes or more fails than the baseline is a regression and turns CI red; a better
+result asks to raise the baseline. Download falls back from F-Droid's repo to its archive (old versions move there) and
+to a mirror; every file's SHA-256 is checked. The nightly corpus (`corpus.yml`) keeps picking other apps each night.
 
 ## Unit tests for the tool itself
 `python3 -m unittest discover -s apk-runner/tests` runs in about a second with no downloads, emulator or JVM: the manifest
