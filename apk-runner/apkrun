@@ -397,7 +397,8 @@ def prepare(apk, args):
                     notes.append(f"{fix['interface_call_fixed']} class(es): static/direct calls to interface methods marked as interface calls (dex has no such flag; the JVM requires it)")
                 if fix.get("hidden_api_bypass"):
                     notes.append("the app uses LSPosed HiddenApiBypass, which writes into ART's own objects (impossible on the JVM); "
-                                 "here it does nothing and reports success, as the JVM has no hidden-API limits to lift")
+                                 "here it does nothing and reports success, as the JVM has no hidden-API limits to lift; "
+                                 f"its reflection helpers use plain reflection (methods: {', '.join(fix.get('hidden_api_methods') or [])})")
                 if fix.get("constructors_added"):
                     notes.append(f"{fix['constructors_added']} class(es) had constructors R8 removed while calls to them stayed (Android resolves "
                                  f"them to the superclass, the JVM does not); added back: {fix['constructor_examples'][:3]}")

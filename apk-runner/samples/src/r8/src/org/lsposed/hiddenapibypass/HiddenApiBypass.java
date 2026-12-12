@@ -14,4 +14,9 @@ public final class HiddenApiBypass {
         if (ART_OFFSET > 0) unsafe.hashCode();
         return null;
     }
+    /** as R8 leaves it when every caller passes no constructor arguments: the Object... parameter is gone */
+    public static Object newInstance(Class<?> clazz) {
+        if (ART_OFFSET > 0) return clazz;
+        return null;
+    }
 }

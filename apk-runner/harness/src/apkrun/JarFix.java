@@ -204,6 +204,43 @@ public class JarFix {
         "getInstanceFields(Ljava/lang/Class;)Ljava/util/List;",
         "getStaticFields(Ljava/lang/Class;)Ljava/util/List;"));
 
+    /**
+     * HiddenApiBypass.invoke / newInstance whose parameters R8 changed (it drops a parameter every caller passes as
+     * null, or reorders): find the class, the name, the receiver and the argument array by type and call the twin.
+     */
+    static boolean adaptTwin(MethodNode m) {
+        Type[] at = Type.getArgumentTypes(m.desc); Type rt = Type.getReturnType(m.desc);
+        int cls = -1, name = -1, thiz = -1, arr = -1, slot = 0;
+        int[] slots = new int[at.length];
+        for (int i = 0; i < at.length; i++) {
+            slots[i] = slot; slot += at[i].getSize();
+            String d = at[i].getDescriptor();
+            if (d.equals("Ljava/lang/Class;") && cls < 0) cls = i;
+            else if (d.equals("Ljava/lang/String;") && name < 0 && m.name.equals("invoke")) name = i;
+            else if (d.equals("[Ljava/lang/Object;") && arr < 0) arr = i;
+            else if (d.equals("Ljava/lang/Object;") && thiz < 0 && m.name.equals("invoke")) thiz = i;
+            else return false;
+        }
+        if (cls < 0 || (m.name.equals("invoke") && name < 0)) return false;
+        if (rt.getSort() != Type.VOID && !rt.getDescriptor().equals("Ljava/lang/Object;")) return false;
+        InsnList l = new InsnList();
+        l.add(new VarInsnNode(Opcodes.ALOAD, slots[cls]));
+        if (m.name.equals("invoke")) {
+            l.add(thiz < 0 ? new InsnNode(Opcodes.ACONST_NULL) : new VarInsnNode(Opcodes.ALOAD, slots[thiz]));
+            l.add(new VarInsnNode(Opcodes.ALOAD, slots[name]));
+        }
+        if (arr < 0) { l.add(new InsnNode(Opcodes.ICONST_0)); l.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/Object")); }
+        else l.add(new VarInsnNode(Opcodes.ALOAD, slots[arr]));
+        l.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "apkrun/HiddenApiJvm", m.name, m.name.equals("invoke")
+            ? "(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"
+            : "(Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;", false));
+        if (rt.getSort() == Type.VOID) { l.add(new InsnNode(Opcodes.POP)); l.add(new InsnNode(Opcodes.RETURN)); }
+        else l.add(new InsnNode(Opcodes.ARETURN));
+        m.instructions.clear(); m.tryCatchBlocks.clear(); m.localVariables = null;
+        m.instructions.add(l); m.maxStack = 4; m.maxLocals = Math.max(m.maxLocals, slot);
+        return true;
+    }
+
     /** Make the harness's member public when the app's copy of it is (R8 opened it), so the app's calls can reach it. */
     static boolean widenMember(ClassNode h, ClassNode p, String[] r) {
         if (h == null || p == null) return false;
@@ -537,6 +574,10 @@ public class JarFix {
             for (MethodNode m : cn.methods) {
                 boolean init = m.name.equals("<clinit>");
                 boolean ex = m.name.endsWith("HiddenApiExemptions") && m.desc.endsWith(")Z") && (m.access & Opcodes.ACC_STATIC) != 0;
+                if (!init && !ex && (m.access & Opcodes.ACC_STATIC) != 0 && !JVM_TWINS.contains(m.name + m.desc)
+                        && (m.name.equals("invoke") || m.name.equals("newInstance")) && adaptTwin(m)) {
+                    bypassFixed.add(m.name + m.desc); continue;   // R8 changed the parameters (dropped an unused one, ...)
+                }
                 if (!init && !ex && (m.access & Opcodes.ACC_STATIC) != 0 && JVM_TWINS.contains(m.name + m.desc)) {
                     // invoke, newInstance, getDeclaredMethods ...: the same thing with plain reflection (HiddenApiJvm)
                     m.instructions.clear(); m.tryCatchBlocks.clear(); m.localVariables = null;
@@ -545,7 +586,7 @@ public class JarFix {
                     m.instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "apkrun/HiddenApiJvm", m.name, m.desc, false));
                     m.instructions.add(new InsnNode(Type.getReturnType(m.desc).getOpcode(Opcodes.IRETURN)));
                     m.maxStack = Math.max(slot, 2); m.maxLocals = Math.max(m.maxLocals, slot);
-                    bypassFixed.add(m.name);
+                    bypassFixed.add(m.name + m.desc);
                     continue;
                 }
                 if (!init && !ex) continue;
@@ -611,7 +652,7 @@ public class JarFix {
                 + ",\"max_stack_fixed\":" + maxFixed.size() + ",\"max_stack_examples\":" + js(maxFixed)
                 + ",\"relocated_from_kotlin\":" + moved.size() + ",\"relocated_examples\":" + js(new ArrayList<>(moved.keySet()))
                 + ",\"play_services_check\":" + gmsFixed.size()
-                + ",\"hidden_api_bypass\":" + !bypassFixed.isEmpty()
+                + ",\"hidden_api_bypass\":" + !bypassFixed.isEmpty() + ",\"hidden_api_methods\":" + js(bypassFixed)
                 + ",\"constructors_added\":" + ctorAdded.size() + ",\"constructor_examples\":" + js(ctorAdded)
                 + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
     }
