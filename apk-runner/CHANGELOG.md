@@ -4,6 +4,33 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.15 (2026-12-12)
+
+Videos of a run (`--video`), for the person who asked for the test. Every frame comes from the app under test;
+nothing is drawn from the source code.
+
+- **Emulator: a real screen recording.** `apkrun android run ... --video` runs Android's own `screenrecord` on the
+  device from the launch to the end of the run (one file per 170 s, its limit is 180 s; 720 px wide), stops it with
+  SIGINT so the MP4 is finished properly, joins the parts with ffmpeg (no re-encoding) and checks the result: a
+  recording shorter than 1 s or more than 95% black is refused. Result `screen recording` PASS -> `video.mp4`.
+  Measured without KVM (good.apk, 3 taps): 712 s in 5 parts, 0.7 MB, the app's screens and the tapped field visible.
+  A recording longer than 135 s also gets `video-fast.mp4`: the same recording sped up evenly to about 90 s
+  (`APKRUN_VIDEO_FAST_TARGET`), nothing cut, the factor in the report.
+- **Robolectric: a slideshow, said to be one.** `apkrun smoke ... --video` (implies `--screens`) makes
+  `walkthrough.mp4` from the run's real screenshots, 2.5 s each (`APKRUN_SLIDE_SECONDS`), captioned with what explore
+  tapped and what happened (`tap Button "OK" -> opened SettingsActivity`). Every frame says "NOT a screen recording".
+  Hebrew captions are drawn in the right order (a small bidi step, Pillow's basic layout on every machine).
+  The emulator falls back to the same slideshow when its recording fails.
+- **`--animations`** (emulator) keeps the animations on (scale 1, as on a phone) instead of turning them off, so the
+  recording shows real transitions; taps are slower. The setting persists on the device, so it is now set either way.
+  START_HERE tells Claude to ask the user before the run, and only where the choice is real (the session's emulator,
+  or a GitHub workflow it dispatches), never for Robolectric.
+- `report.txt`, `report.json` (`video`: `kind` recording/slideshow, `path`, `ok`, `detail`) and `report.html` (a
+  player at the top) say which kind of video it is. Without ffmpeg the slideshow is an animated GIF (Pillow); without
+  both, no video, and the report says why.
+- GitHub workflow: inputs `video` (default true) and `animations` (default false); ffmpeg and Pillow are installed on
+  the runner; the videos are in the artifacts. CI checks both kinds.
+
 ## 1.1.14 (2026-12-12)
 
 Fixes for what the F-Droid corpus run found in real apps (Shelter, wa_logger mobile, Forkyz). `samples/r8.apk`

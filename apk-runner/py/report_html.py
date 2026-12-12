@@ -47,6 +47,23 @@ def _shots_of(r, out):
     return []
 
 
+def _video(rep, out):
+    """--video: the real recording (emulator) or the slideshow of screenshots, labelled as what it is"""
+    v = rep.get("video") or {}
+    p = v.get("path")
+    if not v.get("ok") or not p or not os.path.exists(os.path.join(out, p)): return ""
+    what = ("Screen recording of the device (real, Android's screenrecord)" if v.get("kind") == "recording"
+            else "Slideshow of this run's screenshots (NOT a screen recording)")
+    media = (f"<img src='{_esc(p)}' style='max-width:360px'>" if p.endswith(".gif")
+             else f"<video controls preload=metadata src='{_esc(p)}' style='max-width:360px;width:100%'></video>")
+    fast = v.get("fast")
+    if fast and os.path.exists(os.path.join(out, fast)):
+        media = (f"<p>Sped up {_esc(v.get('speedup'))}x (time-lapse of the same recording, nothing cut):</p>"
+                 f"<video controls preload=metadata src='{_esc(fast)}' style='max-width:360px;width:100%'></video>"
+                 f"<p>Real time:</p>{media}")
+    return f"<h2>Video</h2><p>{_esc(what)}. {_esc(v.get('detail'))}</p>{media}"
+
+
 def write(out):
     try:
         rep = json.load(open(os.path.join(out, "report.json"), encoding="utf-8"))
@@ -86,7 +103,7 @@ def write(out):
             f"<title>apkrun: {_esc(os.path.basename(rep.get('apk', '')))}</title><style>{STYLE}</style></head><body>"
             f"<header><h1 dir=auto>{_esc(os.path.basename(rep.get('apk', '')))}</h1>"
             f"<div class=meta>{_esc(rep.get('package'))} · {meta}</div><div class=counts>{counts}</div></header>"
-            f"<main>{''.join(rows)}{gallery}"
+            f"<main>{_video(rep, out)}{''.join(rows)}{gallery}"
             + (f"<h2>Not tested by this tool</h2><p class=nt>{_esc('; '.join(nt))}</p>" if nt else "")
             + "</main></body></html>")
     p = os.path.join(out, "report.html")
