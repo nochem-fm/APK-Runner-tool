@@ -68,11 +68,14 @@ before downloads, builds or tests. One or two sentences, include the real number
   percent and ends with one `RESULT:` line. Scenarios the limit cut off are `NOT RUN` (not FAIL).
 - If the sandbox restarts or the run is cut: run the same command again with `--resume`. It keeps the results on disk
   and runs only the missing scenarios.
+- Speed (1.1.13): scenarios run in several JVMs at once, one per CPU when the memory allows (`APKRUN_JOBS=N` to
+  set the number, `APKRUN_JOBS=1` for the old single JVM). On 1 CPU nothing changes. Each scenario no longer waits 1.5 s
+  at its end for background shell commands unless an app thread is still working.
 - For a big app, first run `smoke` without `--explore` (fast, every screen opens), then `--explore --only 'NAME'` for
   the screens that matter.
 - An activity whose launch hung is not explored again (WARN "SKIPPED"), so a hang costs once, not twice.
 - `/usr/bin/time` may be missing: use the `wall` time in `report.txt` or bash's `time`.
-- Read logs with Python and `errors="replace"` (`jvm-output.txt`, `jvm-current.log`): an app's non-UTF-8 bytes can break the
+- Read logs with Python and `errors="replace"` (`jvm-output.txt`, `jvm-p0.log`, one `jvm-*.log` per JVM): an app's non-UTF-8 bytes can break the
   bash tool's output. `apkrun` writes its own output as UTF-8 since 1.1.4.
 - To stop a run started that way: `kill -- -$(cat /tmp/smoke.pid)` (its whole process group, the JVM included).
   Never `pkill -f apkrun`: it also matches the shell that runs the command and kills it.

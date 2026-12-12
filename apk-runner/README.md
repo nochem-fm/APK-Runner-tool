@@ -89,7 +89,7 @@ is a stub needed because nativeruntime-dist-compat 1.0.20 is newer than Robolect
 (Robolectric shadow bug, e.g. `ShadowTileService`, `Environment.isExternalStorageManager` on API 33/34). WARN does not fail the
 exit code but is counted separately: verify it on a device. Try another `--api` (29/30 often avoids shadow bugs).
 
-### What the report says besides the counts (ideas taken from Gesher's e2e reports, 1.1.13)
+### What the report says besides the counts (ideas taken from Gesher's e2e reports, 1.1.15)
 - **Retry, `WARN [flaky]`**: every FAIL (at most `APKRUN_RETRY_MAX`, default 8) runs once more, alone, in a new JVM. Fails
   again: stays FAIL with the note "reproducible". Passes now: `WARN [flaky]`, with the first failure kept: never a plain
   PASS. The report adds a `FLAKY (n)` line. `--no-retry` turns it off.
@@ -228,7 +228,7 @@ Each row is a bug of the TOOL (not of the app), found on a real app, fixed, and 
 | Problem (app) | Before | Fix | After (verified) |
 |---|---|---|---|
 | Two `android run` at once on the one emulator: taps land in the other app, screenshots/reports mix | no guard | `flock` on `~/.apkrun-android-run.lock`; a 2nd run waits (`APKRUN_RUN_LOCK_WAIT`, 3600 s) then refuses | 2nd run waits, then exits 2 with a clear message |
-| Robolectric builds the Application again for every scenario in ONE JVM; EarFun's `com.commond.Log.init` starts a static Thread -> `IllegalThreadStateException` the 2nd time | 1 PASS, 80 FAIL | app_start passed + later scenarios fail at start-up = WARN `harness-reentry`; the launcher/exported screens run alone in a new JVM (`APKRUN_REENTRY_MAX`, 8) | 0 FAIL; 8 screens really ran |
+| Robolectric builds the Application again for every scenario in ONE JVM; EarFun's `com.commond.Log.init` starts a static Thread -> `IllegalThreadStateException` the 2nd time | 1 PASS, 80 FAIL | app_start passed + later scenarios fail at start-up = WARN `harness-reentry`; the launcher/exported screens run alone in a new JVM (`APKRUN_REENTRY_MAX`; since 1.1.13 several at once, 12 per JVM slot) | 0 FAIL; 8 screens really ran (1.1.13: all of them, up to the limit) |
 | A missing `.so` in `Application.onCreate` (iRobot `libcore_jni`) then "Could not initialize class" everywhere | 0 PASS, 279 FAIL | `UnsatisfiedLinkError` / `no X in java.library.path` at app start = SKIP(native) for all, with the library name | 279 SKIP, explained |
 | The JVM itself aborted (Nova: GC oop map of converted `d80.a.run`), but an app thread's stack contained `callApplicationOnCreate`, so all scenarios were labeled "Application.onCreate threw" and the retry never ran | 339 FAIL `app_start` (wrong cause) | no break on that text when an `hs_err` file exists; when app_start itself aborts the JVM every scenario says so once | 3 `jvm_crash` + 336 `harness` with the true cause. OPEN: the converted method itself (passes ASM BasicVerifier) |
 | ...the cause: ASM's Analyzer counts a long/double as ONE stack entry, the JVM as TWO; Nova's `d80.a.run` declared stack 6, needs 8 | JVM abort at every start | JarFix 7 raises maxStack to the real depth in slots | no abort |
@@ -269,7 +269,7 @@ screens crashing on an empty Intent (app behaviour, check with a real Intent); i
 `apkrun selftest`: ALL OK (2026-12-11).
 
 ## Samples
-`samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`.
+`samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`. `samples/r8.apk` imitates what R8 leaves in real apps (a removed constructor, a class merged into guava, a disabled provider); `.github/ci/check_samples.py` checks all of them.
 
 ## Pinned real apps (regression check)
 `.github/ci/corpus_pinned.json` lists 10 real F-Droid apps pinned by versionCode and SHA-256, each with a measured baseline

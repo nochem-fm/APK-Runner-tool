@@ -1,5 +1,5 @@
 {
- "comment": "Real, unmodified apps from F-Droid, pinned by versionCode and SHA-256 (corpus_pinned.py, pinned.yml). expect: the measured baseline of `apkrun smoke` (Robolectric, API 34, apkrun 1.1.13, 2026-12-12): fewer passes or more fails is a regression. knownFailure: why an app does not pass everything yet; it still runs every time and its FAILs are in the baseline.",
+ "comment": "Real, unmodified apps from F-Droid, pinned by versionCode and SHA-256 (corpus_pinned.py, pinned.yml). expect: the measured baseline of `apkrun smoke` (Robolectric, API 34, apkrun 1.1.15, 2026-12-12): fewer passes or more fails is a regression. knownFailure: why an app does not pass everything yet; it still runs every time and its FAILs are in the baseline.",
  "repo": "https://f-droid.org/repo",
  "archive": "https://f-droid.org/archive",
  "mirrors": [
@@ -31,7 +31,7 @@
    "source": "https://github.com/billthefarmer/editor",
    "why": "A text editor: a full-window EditText, menus, SharedPreferences, files; pure Java.",
    "expect": {
-    "pass": 3,
+    "pass": 4,
     "fail": 1
    },
    "knownFailure": "Editor.onCreate switches on the launch Intent's action, which smoke leaves null (a phone's launcher sends ACTION_MAIN): probably a tool gap, to fix in apkrun."
@@ -60,7 +60,7 @@
    "source": "https://github.com/spacecowboy/NotePad",
    "why": "Notes and to-do lists: SQLite through its own ContentProvider, AndroidX AppCompat and Material, widgets, receivers.",
    "expect": {
-    "pass": 17,
+    "pass": 19,
     "fail": 2
    },
    "knownFailure": "ActivitySearchDeleted: FragmentSearchDeleted has no empty constructor, so the rotate step cannot recreate it; NotificationHelper's DELETE broadcast reads a null Cursor (no notification rows in a fresh database). Both reproducible."
@@ -89,7 +89,7 @@
    "source": "https://github.com/mueller-ma/Coffee",
    "why": "Kotlin app with a quick-settings tile, a foreground service and app shortcuts.",
    "expect": {
-    "pass": 9,
+    "pass": 10,
     "fail": 0
    }
   },
@@ -117,7 +117,7 @@
    "source": "https://github.com/tanujnotes/Olauncher",
    "why": "A home-screen launcher (HOME category): LauncherApps, gestures, Kotlin, Navigation, WorkManager.",
    "expect": {
-    "pass": 18,
+    "pass": 20,
     "fail": 0
    }
   },
@@ -131,7 +131,7 @@
    "source": "https://github.com/SecUSo/privacy-friendly-notes",
    "why": "Room database, many screens (text, checklist, sketch, audio notes), Kotlin and Java.",
    "expect": {
-    "pass": 30,
+    "pass": 31,
     "fail": 0
    }
   },
@@ -145,7 +145,7 @@
    "source": "https://github.com/FossifyOrg/Notes",
    "why": "Fossify Commons: Kotlin, Material 3, native libraries for every ABI (not run by Robolectric), widgets.",
    "expect": {
-    "pass": 19,
+    "pass": 20,
     "fail": 0
    }
   }

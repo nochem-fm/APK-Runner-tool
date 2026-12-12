@@ -105,10 +105,24 @@
    ],
    "report": "broken",
    "expect": {
-    "pass": 2,
+    "pass": 3,
     "fail": 2,
     "warn": 0,
     "skip": 1
+   }
+  },
+  {
+   "name": "r8: what R8 leaves in real apps (removed constructor, class merged into guava, disabled provider, newer-Android service, declaration-only service)",
+   "args": [
+    "smoke",
+    "samples/r8.apk"
+   ],
+   "report": "r8",
+   "expect": {
+    "pass": 4,
+    "fail": 0,
+    "warn": 0,
+    "skip": 2
    }
   },
   {

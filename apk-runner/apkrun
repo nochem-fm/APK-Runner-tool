@@ -12,7 +12,7 @@ Commands:
 
 Everything the tool executes is reported; nothing is claimed "tested" that did not run.
 """
-import argparse, collections, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, time, urllib.request, zipfile
+import argparse, collections, concurrent.futures, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, threading, time, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 
 def _utf8_locale():
@@ -176,6 +176,27 @@ def harness_first(app_jar):
         out += [j for j in cp_libs() if re.match(r"gson-\d", os.path.basename(j))]
     return out
 
+def graft_first(first, wd):
+    """the harness's guava/gson (put before the app, see harness_first) with the members that R8 merged into the app's
+    copy of the same classes (JarFix --graft). Built once per app and kept in the work dir; on any error the plain jar."""
+    app_jar = os.path.join(wd, "app.jar"); out = []
+    for j in first:
+        g = os.path.join(wd, "first-" + os.path.basename(j))
+        if not (os.path.exists(g) and os.path.getmtime(g) >= os.path.getmtime(app_jar)):
+            cp = ":".join([os.path.join(HOME, "harness-classes")] + asm_tools() + cp_libs())
+            try: rc, o = sh(["java", "-Xmx1g", "-cp", cp, "apkrun.JarFix", "--graft", g + ".tmp", j, app_jar], timeout=300)
+            except subprocess.TimeoutExpired: rc, o = 1, ""
+            m = re.search(r'"grafted":(\d+)', o or "")
+            if rc != 0 or not m:
+                log("WARNING: could not add the app's merged members to " + os.path.basename(j) + "; using it as is")
+                out.append(j); continue
+            os.replace(g + ".tmp", g)
+            if int(m.group(1)) and not any("R8 merged in" in x for x in BUNDLE_NOTES):
+                BUNDLE_NOTES.append(f"{m.group(1)} class(es) of the app's {os.path.basename(j).split('-')[0]} have members R8 merged in "
+                                    f"(other classes' code); they were added to the harness's copy, which runs first")
+        out.append(g)
+    return out
+
 def setup(apis):
     ensure_java()
     os.makedirs(DEPS, exist_ok=True)
@@ -286,7 +307,7 @@ def parse_manifest(path):
         exp = e.get(ANS + "exported")
         exported = (exp == "true") if exp is not None else bool(filters)
         c = {"name": full(e.get(ANS + "name")), "exported": exported, "filters": filters, "permission": e.get(ANS + "permission"),
-             "meta_data": [m.get(ANS + "name") for m in e.findall("meta-data")]}
+             "meta_data": [m.get(ANS + "name") for m in e.findall("meta-data")], "enabled": e.get(ANS + "enabled") != "false"}
         if kind == "providers":
             c["authorities"] = (e.get(ANS + "authorities") or "").split(";")
         return c
@@ -374,6 +395,9 @@ def prepare(apk, args):
                     notes.append(f"{fix['version_bumped']} class(es) raised to class version 52: they have static/private interface methods or call interface methods statically, which older versions forbid")
                 if fix.get("interface_call_fixed"):
                     notes.append(f"{fix['interface_call_fixed']} class(es): static/direct calls to interface methods marked as interface calls (dex has no such flag; the JVM requires it)")
+                if fix.get("constructors_added"):
+                    notes.append(f"{fix['constructors_added']} class(es) had constructors R8 removed while calls to them stayed (Android resolves "
+                                 f"them to the superclass, the JVM does not); added back: {fix['constructor_examples'][:3]}")
                 if fix.get("max_stack_fixed"):
                     notes.append(f"{fix['max_stack_fixed']} class(es) declared a max stack/locals smaller than their code uses (dex->jar conversion); recomputed, otherwise the JVM aborts. Examples: {fix['max_stack_examples'][:3]}")
                 if fix.get("relocated_from_kotlin"):
@@ -426,7 +450,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 22   # bump when prepare() output changes, so cached work dirs are rebuilt (22: packer detection; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 23   # bump when prepare() output changes, so cached work dirs are rebuilt (23: packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -583,6 +607,49 @@ def runtime_jars():
     # scenario died (VLC 3.7.1, 2026-12-10: 0/101). On a device the platform's copy is a separate (renamed) package.
     return aa + glob.glob(os.path.join(DEPS, "libs", "conscrypt-*.jar")) + glob.glob(os.path.join(DEPS, "libs", "bcprov-*.jar"))
 
+def enjarify_all(apk, out, ej, wd, timeout):
+    """enjarify is pure Python and single-threaded: ApiDemos took 15 s of a 29 s prepare, nearly all of it on its one big
+    classes.dex. Now every dex file is cut into shares of about 1 MB (py/enjarify_part.py: every k-th class), the shares
+    run at the same time, one per CPU, and the jars are merged; as in enjarify itself, the first dex that has a class
+    wins. Not an .apk, or APKRUN_ENJARIFY_SERIAL set: the plain single run."""
+    one = lambda: sh([sys.executable, "-m", "enjarify.main", apk, "-f", "-o", out], cwd=ej, timeout=timeout)
+    if not apk.lower().endswith(".apk") or os.environ.get("APKRUN_ENJARIFY_SERIAL"):
+        return one()
+    try:
+        with zipfile.ZipFile(apk) as z:
+            names = [n for n in z.namelist() if n.startswith("classes") and n.endswith(".dex")]
+            pd = os.path.join(wd, "enjarify-parts"); shutil.rmtree(pd, ignore_errors=True); os.makedirs(pd)
+            sizes = {}
+            for n in names:
+                with open(os.path.join(pd, n), "wb") as f: f.write(z.read(n))
+                sizes[n] = z.getinfo(n).file_size
+    except zipfile.BadZipFile:
+        return one()
+    try:
+        cpus = jvm_jobs(10 ** 6, "1g")   # one per CPU while the memory holds
+        units = [(n, k, i) for n in names for k in [max(1, min(cpus, round(sizes[n] / 1e6)))] for i in range(k)]
+        if len(units) < 2:
+            return one()
+        part = os.path.join(ROOT, "py", "enjarify_part.py")
+        def run(u):
+            n, k, i = u
+            return sh([sys.executable, part, os.path.join(pd, n), str(k), str(i), os.path.join(pd, f"{n[:-4]}-{i}.jar")], cwd=ej, timeout=timeout)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=cpus) as ex:
+            res = list(ex.map(run, units))
+        bad = [(u, r) for u, r in zip(units, res) if r[0] != 0]
+        if bad:
+            return bad[0][1][0], f"{bad[0][0][0]}: " + bad[0][1][1]
+        seen = set()
+        with zipfile.ZipFile(out, "w") as zo:
+            for n, k, i in units:
+                with zipfile.ZipFile(os.path.join(pd, f"{n[:-4]}-{i}.jar")) as zi:
+                    for e in zi.infolist():
+                        if e.filename in seen: continue
+                        seen.add(e.filename); zo.writestr(e, zi.read(e.filename))
+        return 0, "\n".join(r[1] for r in res)
+    finally:
+        shutil.rmtree(pd, ignore_errors=True)
+
 def fix_jar(apk, jar, wd, t):
     """cross-check dex2jar with enjarify and drop runtime duplicates (see harness/src/apkrun/JarFix.java)."""
     enj = os.path.join(wd, "app-enjarify-v2.jar"); err = ""   # v2: patched enjarify (signed 31i literals)
@@ -599,7 +666,7 @@ def fix_jar(apk, jar, wd, t):
     if not os.path.exists(enj) and ej:
         try:
             tmp = enj + ".part"
-            rc, o = sh([sys.executable, "-m", "enjarify.main", apk, "-f", "-o", tmp], cwd=ej, timeout=int(os.environ.get("APKRUN_ENJARIFY_TIMEOUT", "600")))
+            rc, o = enjarify_all(apk, tmp, ej, wd, int(os.environ.get("APKRUN_ENJARIFY_TIMEOUT", "600")))
             if rc == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 0: os.replace(tmp, enj)
             elif not rc: err = "enjarify wrote no output"
             if rc: err = clean(o)[-200:] or f"exit code {rc}"
@@ -717,7 +784,8 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
                        "steps": [{"op": "bind_system_service", "service": s["name"], "kind": kind}, {"op": "stop_services"}],
                        "_ime_no_meta": kind == "ime" and "meta_data" in s and "android.view.im" not in s["meta_data"]})
             continue
-        sc.append({"name": f"service {short(s['name'], pkg)}", "steps": [{"op": "start_service", "service": s["name"]}, {"op": "stop_services"}]})
+        sc.append({"name": f"service {short(s['name'], pkg)}", "steps": [{"op": "start_service", "service": s["name"]}, {"op": "stop_services"}],
+                   "_disabled": not s.get("enabled", True)})
     for r in meta["receivers"]:
         acts = []
         for f in r["filters"]:
@@ -728,10 +796,12 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
             st = {"op": "deliver_receiver", "receiver": r["name"]}
             if a: st["action"] = a
             steps.append(st)
-        sc.append({"name": f"receiver {short(r['name'], pkg)} ({', '.join(a or 'no-action' for a in acts)})", "steps": steps})
+        sc.append({"name": f"receiver {short(r['name'], pkg)} ({', '.join(a or 'no-action' for a in acts)})", "steps": steps,
+                   "_disabled": not r.get("enabled", True)})
     for p in meta["providers"]:
         auth = p["authorities"][0] if p.get("authorities") else pkg
-        sc.append({"name": f"provider {short(p['name'], pkg)}", "steps": [{"op": "provider", "class": p["name"], "authority": auth}]})
+        sc.append({"name": f"provider {short(p['name'], pkg)}", "steps": [{"op": "provider", "class": p["name"], "authority": auth}],
+                   "_disabled": not p.get("enabled", True)})
     if only:
         sc = [s for s in sc if re.search(only, s["name"])]
     packed = (meta.get("device_first") or {}).get("packer") or ""
@@ -739,20 +809,35 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
     return sc
 
 # ------------------------------------------------------------------ execution
-def run_timeout(scenarios, timeout):
+def jvm_jobs(n, xmx):
+    """How many Robolectric JVMs to run at once: one per CPU, as many as the free memory holds (each needs about its -Xmx
+    plus 0.7 GB), and none for fewer than 6 scenarios each (a JVM's start costs about 2 s). APKRUN_JOBS overrides."""
+    if os.environ.get("APKRUN_JOBS", "").isdigit():
+        return max(1, int(os.environ["APKRUN_JOBS"]))
+    try: cpus = len(os.sched_getaffinity(0))
+    except Exception: cpus = os.cpu_count() or 1
+    m = re.match(r"(\d+)([gGmMkK]?)$", str(xmx or "2g"))
+    per = (int(m.group(1)) * {"g": 1, "m": 1 / 1024, "k": 1 / 1048576, "": 1 / 1073741824}[m.group(2).lower()] if m else 2) + 0.7
+    try:
+        avail = next(int(l.split()[1]) for l in open("/proc/meminfo") if l.startswith("MemAvailable:")) / 1048576
+    except Exception:
+        avail = per
+    return max(1, min(cpus, int(avail // per), n // 6, 8))
+
+def run_timeout(scenarios, timeout, jobs=1):
     """Whole-run limit. ApiDemos 2026-12-11: 685 scenarios on 1 CPU reached only 451 in the old fixed 900 s. Measured there:
-    about 2 s per plain scenario and 4 s per explore scenario; the limit is 1.5x that estimate, never under 900 s."""
+    about 2 s per plain scenario and 4 s per explore scenario; the limit is 1.5x that estimate, never under 900 s.
+    (1.1.13: the 1.5 s wait after each scenario is gone, so this estimate is now generous.)"""
     n_ex = sum(any(st.get("op") == "explore" for st in sc.get("steps", [])) for sc in scenarios)
-    est = 2 * (len(scenarios) - n_ex) + 4 * n_ex
+    est = (2 * (len(scenarios) - n_ex) + 4 * n_ex) / max(1, jobs)
     t = timeout if timeout else max(900, int(est * 1.5) + 120)
     if len(scenarios) > 60:
-        log(f"{len(scenarios)} scenarios ({n_ex} explore): about {max(1, round(est / 60))} min on 1 CPU; whole-run limit {t} s"
+        log(f"{len(scenarios)} scenarios ({n_ex} explore), {jobs} JVM(s) at once: at most about {max(1, round(est / 60))} min; whole-run limit {t} s"
             + ("" if timeout else " (--timeout to change)") + ". Progress lines follow; if the run is lost, the same command with --resume runs only what is missing.")
     return t
 
 def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=False, resume=False, run_name="run"):
     need_setup(api)
-    timeout = run_timeout(scenarios, timeout)
     cfg = make_cfg(wd, meta, api, locale, screens)
     run_dir = os.path.join(wd, run_name); res_dir = os.path.join(run_dir, "results")
     scen_p = os.path.join(run_dir, "scenarios.json")
@@ -776,43 +861,67 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         BUNDLE_NOTES.append("the app bundles its own " + " and ".join(os.path.basename(j).split("-")[0] for j in first) + "; the harness's newer copy ("
                             + ", ".join(os.path.basename(j) for j in first) + ") is used instead, because the test runner needs it "
                             "before the app is loaded (both libraries keep their old APIs, so the app's calls still resolve)")
+    first = graft_first(first, wd)
     cp = [os.path.join(HOME, "harness-classes"), cfg] + first + [os.path.join(wd, "app.jar")] + app_cp_libs(os.path.join(wd, "app.jar")) + [os.path.join(DEPS, "android-platforms", "android-34.jar")]
     ensure_shellsim()
-    shell_log = os.path.join(run_dir, "shell.log")
-    open(shell_log, "w").close()   # one log per run; scenarios read their own part (see Harness.shellSince)
-    env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log)
+    for f in glob.glob(os.path.join(run_dir, "shell*.log")) + glob.glob(os.path.join(run_dir, "jvm-*.log")): os.remove(f)
+    for d in glob.glob(os.path.join(run_dir, "hs-*")): shutil.rmtree(d, ignore_errors=True)
+    for f in glob.glob(os.path.join(run_dir, "hs_err_*.log")): os.remove(f)
     abis = (meta.get("native_libs") or {}).get("abis") or []
+    todo = [i for i in range(len(scenarios)) if i not in done]
+    jobs = jvm_jobs(len(todo), xmx)
+    timeout = run_timeout(scenarios, timeout, jobs)
+    deadline = time.time() + timeout
+    LOCK = threading.Lock(); PROG = [0, time.time()]; T0 = [time.time()]; LOGS = []
     # --add-opens java.util: R8 desugaring's j$.util.DesugarCollections reads Collections$SynchronizedCollection.mutex by
-    # reflection (Android allows it); Java 17+ modules refused -> 78 of VLC's screens could not open (2026-12-11)
-    STALLED = [False]; PROG = [0, time.time()]; T0 = [time.time()]
-    def jvm(scen_file):
-        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-Djava.security.manager=allow", "--add-opens", "java.base/java.util=ALL-UNNAMED", "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true", "-Drobolectric.pixelCopyRenderMode=hardware",
-               f"-XX:ErrorFile={os.path.join(run_dir, 'hs_err_%p.log')}",
+    # reflection (Android allows it); Java 17+ modules refused -> 78 of VLC's screens could not open (2026-12-11).
+    # java.io: androidx.profileinstaller (in most apps) reads FileDescriptor.fd -> InaccessibleObjectException in every
+    # ProfileInstallReceiver scenario (F-Droid corpus 2026-12-12). java.lang / java.lang.reflect / java.net / java.nio /
+    # sun.nio.ch: the same kind of reflection by common libraries (OkHttp, Gson, Kotlin); on a phone nothing is closed.
+    OPENS = [x for m in ("java.base/java.util", "java.base/java.io", "java.base/java.lang", "java.base/java.lang.reflect",
+                         "java.base/java.net", "java.base/java.nio", "java.base/sun.nio.ch", "java.base/java.util.concurrent")
+             for x in ("--add-opens", m + "=ALL-UNNAMED")]
+    def jvm(scen_file, tag):
+        """one JVM over one scenario file; returns (exit code, output, timed out, stalled)"""
+        shell_log = os.path.join(run_dir, f"shell-{tag}.log")
+        open(shell_log, "a").close()
+        LOGS.append(shell_log)
+        hs = os.path.join(run_dir, f"hs-{tag}"); os.makedirs(hs, exist_ok=True)
+        env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log)
+        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-Djava.security.manager=allow"] + OPENS + [
+               "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true", "-Drobolectric.pixelCopyRenderMode=hardware",
+               # tests run one after another in this JVM: no need for the JIT's top tier on short runs, and parallel GC threads
+               # would only compete with the other JVMs of this run
+               "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1" if os.environ.get("APKRUN_FULL_JIT") is None else "-XX:+TieredCompilation",
+               f"-XX:ErrorFile={os.path.join(hs, 'hs_err_%p.log')}",
                f"-Drobolectric.dependency.dir={os.path.join(DEPS, 'android-all')}", f"-Dapkrun.scenarios={scen_file}", f"-Dapkrun.outdir={res_dir}",
                "-cp", ":".join(cp), "org.junit.runner.JUnitCore", "apkrun.Harness"]
         # VLC 2026-12-11: VideoPlayerActivity never returned; the whole run waited out the 900 s timeout and the 66 scenarios
         # after it were lost. Now a JVM that writes no new result for APKRUN_SCENARIO_STALL s (default 180; 3x that before its
         # first result: start-up of a big app can be slow) is stopped; that scenario is reported as hung, the rest run again.
         stall = float(os.environ.get("APKRUN_SCENARIO_STALL", "180"))
-        logf = os.path.join(run_dir, "jvm-current.log")
-        def nres(): return len(glob.glob(os.path.join(res_dir, "result-*.json")))
+        mine = [x["_index"] for x in json.load(open(scen_file, encoding="utf-8"))["scenarios"]]
+        logf = os.path.join(run_dir, f"jvm-{tag}.log")
+        def nres(): return sum(os.path.exists(os.path.join(res_dir, f"result-{i}.json")) for i in mine)
         with open(logf, "w") as lf:
             p = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, env=env)
             start = last = time.time(); seen = nres(); first = None; why = None
             while p.poll() is None:
-                time.sleep(2)
+                time.sleep(0.5)
                 n = nres()
                 if n != seen:
                     seen, last = n, time.time(); first = first or last
                     # a background run's output used to stay silent until the end (ApiDemos: 15 min)
-                    if n - PROG[0] >= max(10, len(scenarios) // 20) or last - PROG[1] > 60:
-                        fails = 0
-                        for f in glob.glob(os.path.join(res_dir, "result-*.json")):
-                            try: fails += json.load(open(f)).get("status") == "FAIL"
-                            except Exception: pass
-                        log(f"progress: {n}/{len(scenarios)} scenarios done, {fails} FAIL so far, {last - T0[0]:.0f} s")
-                        PROG[0], PROG[1] = n, last
-                if time.time() - start > timeout: why = "timeout"
+                    with LOCK:
+                        tot = len(glob.glob(os.path.join(res_dir, "result-*.json")))
+                        if tot - PROG[0] >= max(10, len(scenarios) // 20) or last - PROG[1] > 60:
+                            fails = 0
+                            for f in glob.glob(os.path.join(res_dir, "result-*.json")):
+                                try: fails += json.load(open(f)).get("status") == "FAIL"
+                                except Exception: pass
+                            log(f"progress: {tot}/{len(scenarios)} scenarios done, {fails} FAIL so far, {last - T0[0]:.0f} s")
+                            PROG[0], PROG[1] = tot, last
+                if time.time() > deadline: why = "timeout"
                 elif time.time() - (last if first else start) > (stall if first else 3 * stall): why = "stall"   # start-up may be slow
                 if why:
                     if why == "stall":
@@ -826,99 +935,112 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                         except Exception: pass
                     p.kill(); p.wait(); break
         o = open(logf, errors="replace").read()
-        STALLED[0] = (why == "stall")
         if why == "stall": o += f"\nAPKRUN_STALL no new result for {stall:.0f} s: the scenario that was running did not return (hang)\n"
-        return (p.returncode if why is None else -9), o, why == "timeout"
-    for f in glob.glob(os.path.join(run_dir, "hs_err_*.log")): os.remove(f)
-    t0 = time.time()
-    if done:
-        missing0 = [i for i in range(len(scenarios)) if i not in done]
-        scen_p = os.path.join(run_dir, "scenarios-resume.json")
-        json.dump({"package": meta["package"], "scenarios": [dict(scenarios[i], _index=i) for i in missing0]}, open(scen_p, "w"), ensure_ascii=False, indent=1)
-    rc, out, timed_out = jvm(scen_p) if not done or len(done) < len(scenarios) else (0, "OK (0 tests)\n", False)
-    # One broken converted method can make the JVM itself abort (e.g. "Illegal class file ... in method observeReads"
-    # while the GC maps a Compose frame, K-tune 2026-12-10): every later scenario was lost. The scenario that was running
-    # is marked as a JVM crash and the remaining ones run again in a new JVM.
-    crashed, first_crash = {}, {}
-    for attempt in range(12):
-        if timed_out or "Tests run:" in out or "OK (" in out: break
-        missing = [i for i in range(len(scenarios)) if not os.path.exists(os.path.join(res_dir, f"result-{i}.json")) and i not in crashed]
-        errs = sorted(glob.glob(os.path.join(run_dir, "hs_err_*.log")), key=os.path.getmtime)
-        # an app thread's stack that mentions callApplicationOnCreate is no proof that onCreate threw: when the JVM itself
-        # aborted (hs_err file; Nova 2026-12-11, GC oop map of a converted method) all 339 scenarios were labeled app_start
-        if not missing or ("callApplicationOnCreate" in out and not errs and not STALLED[0]): break
-        info = ""
-        if errs:
-            txt = open(errs[-1], errors="replace").read()
-            info = "\n".join(l for l in txt.splitlines()[:12] if l.startswith("#  ") or "fatal error" in l)
-            fr = [l for l in txt.splitlines() if l.startswith("j  ")][:6]
-            if fr: info += "\nJava frames at the crash:\n" + "\n".join(fr)
-            for f in errs: os.rename(f, f + ".seen")
-        # The abort is often timing-dependent (the JVM rejects a converted method only when the GC builds its oop map:
-        # Windroid hit it in 2 of 6 identical runs, in different scenarios). Retry the scenario once in a new JVM.
-        ex = re.search(r"APKRUN_EXIT_CALLER[^\n]*\n((?:\s+at [^\n]+\n?){1,25})", out[-20000:])
-        if not errs and ex:
-            frames = [l.strip()[3:] for l in ex.group(1).splitlines() if l.strip().startswith("at ")]
-            app = next((f for f in frames if not f.startswith(("java.", "jdk.", "kotlin.", "org.robolectric.", "sun."))), frames[0] if frames else "?")
-            info = f"The app called System.exit (first non-JDK frame: {app}); the JVM ended. On a phone that ends only the app's process.\n" + "\n".join(frames[:12])
-        elif not errs:
-            # no hs_err file: the JVM did not abort by itself. Say how it ended (exit code / signal) instead of guessing
-            how = (f"killed by signal {-rc}" if rc < 0 else f"killed by signal {rc - 128}" if rc > 128 else f"exited with code {rc}")
-            info = f"The JVM {how} with no crash report" + (" (an exit code means some code called System.exit/Runtime.halt)" if 0 <= rc <= 128 else
-                    " (SIGKILL usually = the kernel's out-of-memory killer)" if rc in (-9, 137) else "")
-        i0 = missing[0]
-        if STALLED[0]:
-            crashed[i0] = (f"HANG: this scenario did not return for {os.environ.get('APKRUN_SCENARIO_STALL', '180')} s, so the JVM "
-                           "was stopped and the scenarios after it ran in a new JVM. A screen that waits forever here (native player, "
-                           "network, a lock): check it in the emulator.")
-            where = hang_where(out)
-            if where: crashed[i0] += "\n" + where
-            rest = missing[1:]
-            # explore of an activity whose launch already hung hangs again (irgunit 2026-12-11: 2 x 180 s more, 734 s on
-            # 1 CPU). Skip it and say why instead of paying the stall time twice.
-            hung_act = next((st.get("activity") for st in scenarios[i0]["steps"] if st.get("op") in ("launch", "explore")), None)
-            if hung_act:
-                for i in [i for i in rest if any(st.get("op") == "explore" and st.get("activity") == hung_act for st in scenarios[i]["steps"])]:
-                    crashed[i] = (f"SKIPPED: launching this activity hung in scenario '{scenarios[i0]['name']}', so explore "
-                                  "would hang the same way. Check the screen in the emulator.")
-                    rest.remove(i)
-            if not rest: break
-            log(f"scenario {i0} ({scenarios[i0]['name']}) hung; re-running {len(rest)} scenario(s) in a new JVM")
-            sub = os.path.join(run_dir, f"scenarios-rerun{attempt}.json")
+        return (p.returncode if why is None else -9), o, why == "timeout", why == "stall"
+
+    def part(tag, idx):
+        """Run the scenarios idx (ascending) in one JVM; after a JVM crash or a hang, the rest run again in a new JVM.
+        Returns (output, crashed, first_crash, timed_out, reentry candidates)."""
+        sp = os.path.join(run_dir, f"scenarios-{tag}.json")
+        json.dump({"package": meta["package"], "scenarios": [dict(scenarios[i], _index=i) for i in idx]}, open(sp, "w"), ensure_ascii=False, indent=1)
+        rc, out, timed_out, stalled = jvm(sp, tag)
+        hs = os.path.join(run_dir, f"hs-{tag}")
+        # One broken converted method can make the JVM itself abort (e.g. "Illegal class file ... in method observeReads"
+        # while the GC maps a Compose frame, K-tune 2026-12-10): every later scenario was lost. The scenario that was running
+        # is marked as a JVM crash and the remaining ones run again in a new JVM.
+        crashed, first_crash = {}, {}
+        for attempt in range(12):
+            if timed_out or "Tests run:" in out or "OK (" in out: break
+            missing = [i for i in idx if not os.path.exists(os.path.join(res_dir, f"result-{i}.json")) and i not in crashed]
+            errs = sorted(glob.glob(os.path.join(hs, "hs_err_*.log")), key=os.path.getmtime)
+            # an app thread's stack that mentions callApplicationOnCreate is no proof that onCreate threw: when the JVM itself
+            # aborted (hs_err file; Nova 2026-12-11, GC oop map of a converted method) all 339 scenarios were labeled app_start
+            if not missing or ("callApplicationOnCreate" in out and not errs and not stalled): break
+            info = ""
+            if errs:
+                txt = open(errs[-1], errors="replace").read()
+                info = "\n".join(l for l in txt.splitlines()[:12] if l.startswith("#  ") or "fatal error" in l)
+                fr = [l for l in txt.splitlines() if l.startswith("j  ")][:6]
+                if fr: info += "\nJava frames at the crash:\n" + "\n".join(fr)
+                for f in errs: os.rename(f, f + ".seen")
+            # The abort is often timing-dependent (the JVM rejects a converted method only when the GC builds its oop map:
+            # Windroid hit it in 2 of 6 identical runs, in different scenarios). Retry the scenario once in a new JVM.
+            ex = re.search(r"APKRUN_EXIT_CALLER[^\n]*\n((?:\s+at [^\n]+\n?){1,25})", out[-20000:])
+            if not errs and ex:
+                frames = [l.strip()[3:] for l in ex.group(1).splitlines() if l.strip().startswith("at ")]
+                app = next((f for f in frames if not f.startswith(("java.", "jdk.", "kotlin.", "org.robolectric.", "sun."))), frames[0] if frames else "?")
+                info = f"The app called System.exit (first non-JDK frame: {app}); the JVM ended. On a phone that ends only the app's process.\n" + "\n".join(frames[:12])
+            elif not errs:
+                # no hs_err file: the JVM did not abort by itself. Say how it ended (exit code / signal) instead of guessing
+                how = (f"killed by signal {-rc}" if rc < 0 else f"killed by signal {rc - 128}" if rc > 128 else f"exited with code {rc}")
+                info = f"The JVM {how} with no crash report" + (" (an exit code means some code called System.exit/Runtime.halt)" if 0 <= rc <= 128 else
+                        " (SIGKILL usually = the kernel's out-of-memory killer)" if rc in (-9, 137) else "")
+            i0 = missing[0]
+            if stalled:
+                crashed[i0] = (f"HANG: this scenario did not return for {os.environ.get('APKRUN_SCENARIO_STALL', '180')} s, so the JVM "
+                               "was stopped and the scenarios after it ran in a new JVM. A screen that waits forever here (native player, "
+                               "network, a lock): check it in the emulator.")
+                where = hang_where(out)
+                if where: crashed[i0] += "\n" + where
+                rest = missing[1:]
+                # explore of an activity whose launch already hung hangs again (irgunit 2026-12-11: 2 x 180 s more, 734 s on
+                # 1 CPU). Skip it and say why instead of paying the stall time twice.
+                hung_act = next((st.get("activity") for st in scenarios[i0]["steps"] if st.get("op") in ("launch", "explore")), None)
+                if hung_act:
+                    for i in [i for i in rest if any(st.get("op") == "explore" and st.get("activity") == hung_act for st in scenarios[i]["steps"])]:
+                        crashed[i] = (f"SKIPPED: launching this activity hung in scenario '{scenarios[i0]['name']}', so explore "
+                                      "would hang the same way. Check the screen in the emulator.")
+                        rest.remove(i)
+                if not rest: break
+                log(f"scenario {i0} ({scenarios[i0]['name']}) hung; re-running {len(rest)} scenario(s) in a new JVM")
+                kind = "hung scenario"
+            else:
+                if i0 not in first_crash:
+                    first_crash[i0] = (info or clean(out)[-1500:]); rest = missing
+                else:
+                    crashed[i0] = first_crash[i0]; rest = missing[1:]
+                if not rest: break
+                log(f"JVM died during scenario {i0} ({scenarios[i0]['name']}; {info.splitlines()[0][:120] if info else '?'}); re-running {len(rest)} scenario(s) in a new JVM"
+                    + (" (this one once more)" if rest[0] == i0 else ""))
+                kind = "JVM crash"
+            sub = os.path.join(run_dir, f"scenarios-{tag}-rerun{attempt}.json")
             json.dump({"package": meta["package"], "scenarios": [dict(scenarios[i], _index=i) for i in rest]}, open(sub, "w"), ensure_ascii=False, indent=1)
-            rc, o2, timed_out = jvm(sub)
-            out += "\n\n===== re-run after a hung scenario =====\n" + o2
-            continue
-        if i0 not in first_crash:
-            first_crash[i0] = (info or clean(out)[-1500:]); rest = missing
-        else:
-            crashed[i0] = first_crash[i0]; rest = missing[1:]
-        if not rest: break
-        log(f"JVM died during scenario {i0} ({scenarios[i0]['name']}; {info.splitlines()[0][:120] if info else '?'}); re-running {len(rest)} scenario(s) in a new JVM"
-            + (" (this one once more)" if rest[0] == i0 else ""))
-        sub = os.path.join(run_dir, f"scenarios-rerun{attempt}.json")
-        json.dump({"package": meta["package"], "scenarios": [dict(scenarios[i], _index=i) for i in rest]}, open(sub, "w"), ensure_ascii=False, indent=1)
-        rc, o2, timed_out = jvm(sub)
-        out += "\n\n===== re-run after JVM crash =====\n" + o2
-    # Robolectric builds the Application again before EVERY scenario, in the same JVM; a phone runs Application.onCreate once
-    # per process. An app that keeps state in statics (EarFun 2026-12-11: com.commond.Log.init starts a static Thread ->
-    # IllegalThreadStateException the 2nd time) passed app_start and then "failed" every later scenario at start-up.
-    # Those are run again one per new JVM (launcher and exported screens first); the rest are reported as WARN, not FAIL.
+            rc, o2, timed_out, stalled = jvm(sub, f"{tag}r{attempt}")
+            out += f"\n\n===== re-run after a {kind} =====\n" + o2
+        # Robolectric builds the Application again before EVERY scenario, in the same JVM; a phone runs Application.onCreate once
+        # per process. An app that keeps state in statics (EarFun 2026-12-11: com.commond.Log.init starts a static Thread ->
+        # IllegalThreadStateException the 2nd time) passed its first scenario and then "failed" every later one at start-up.
+        p0 = os.path.join(res_dir, f"result-{idx[0]}.json")
+        reent = []
+        if not timed_out and "callApplicationOnCreate" in out and os.path.exists(p0) and json.load(open(p0)).get("status") == "PASS":
+            reent = [i for i in idx[1:] if not os.path.exists(os.path.join(res_dir, f"result-{i}.json")) and i not in crashed]
+        return out, crashed, first_crash, timed_out, reent
+
+    t0 = time.time()
+    # Several JVMs at once (one per free CPU, if the memory allows): each runs every jobs-th scenario. ApiDemos (354
+    # scenarios, 4 CPU): see CHANGELOG 1.1.13. Scenarios are dealt round-robin so the slow explore ones spread out.
+    shards = [todo[k::jobs] for k in range(jobs)] if todo else []
+    if jobs > 1: log(f"running {len(todo)} scenarios in {jobs} JVMs at once ({os.cpu_count()} CPU; APKRUN_JOBS to change)")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
+        parts = list(ex.map(lambda kv: part(f"p{kv[0]}", kv[1]), enumerate(shards)))
+    out = "\n\n".join((f"===== JVM {k + 1} of {len(parts)} =====\n" if len(parts) > 1 else "") + p[0] for k, p in enumerate(parts)) or "OK (0 tests)\n"
+    crashed, first_crash, timed_out, missing = {}, {}, False, []
+    for p in parts:
+        crashed.update(p[1]); first_crash.update(p[2]); timed_out = timed_out or p[3]; missing += p[4]
+    # Those "refused a 2nd start" scenarios run again one per new JVM (launcher and exported screens first, several JVMs at
+    # once); the rest are reported as WARN, not FAIL.
     reentry = set()
-    p0 = os.path.join(res_dir, "result-0.json")
-    if (not timed_out and "callApplicationOnCreate" in out and scenarios and scenarios[0]["name"].startswith("app_start")
-            and os.path.exists(p0) and json.load(open(p0)).get("status") == "PASS"):
-        missing = [i for i in range(1, len(scenarios)) if not os.path.exists(os.path.join(res_dir, f"result-{i}.json")) and i not in crashed]
+    if missing:
         prio = sorted(missing, key=lambda i: (0 if "LAUNCHER" in scenarios[i]["name"] else 1 if "(exported" in scenarios[i]["name"] else 2, i))
-        alone = prio[:int(os.environ.get("APKRUN_REENTRY_MAX", "8"))]
-        if missing:
-            log(f"Application.onCreate refused to run a 2nd time in one JVM ({len(missing)} scenario(s)); re-running "
-                f"{len(alone)} of them one per new JVM")
-        for i in alone:
+        alone = prio[:int(os.environ.get("APKRUN_REENTRY_MAX", str(max(8, 12 * jvm_jobs(len(prio), xmx)))))]
+        log(f"Application.onCreate refused to run a 2nd time in one JVM ({len(missing)} scenario(s)); re-running "
+            f"{len(alone)} of them one per new JVM")
+        def one(i):
             sub = os.path.join(run_dir, f"scenarios-alone{i}.json")
             json.dump({"package": meta["package"], "scenarios": [dict(scenarios[i], _index=i)]}, open(sub, "w"), ensure_ascii=False, indent=1)
-            rc, o2, _ = jvm(sub)
-            out += f"\n\n===== scenario {i} alone in a new JVM =====\n" + o2
+            return f"\n\n===== scenario {i} alone in a new JVM =====\n" + jvm(sub, f"a{i}")[1]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jvm_jobs(len(alone) * 6, xmx)) as ex:
+            out += "".join(ex.map(one, alone))
         reentry = set(missing)
     blocked = re.findall(r"APKRUN_EXIT_BLOCKED System\.exit\((-?\d+)\)[^\n]*\n((?:\s+at [^\n]+\n?)+)", out)
     if blocked:
@@ -936,8 +1058,10 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                             "(e.g. getString(0), or an optional attribute that the theme does not set). Android logs the same line; it is harmless "
                             "unless a scenario also shows Resources$NotFoundException")
     dur = time.time() - t0
-    try: meta["_shell_all"] = [l.rstrip("\n") for l in open(shell_log, encoding="utf-8", errors="replace") if l.strip()]
-    except OSError: meta["_shell_all"] = []
+    meta["_shell_all"] = []
+    for lp in LOGS:
+        try: meta["_shell_all"] += [l.rstrip("\n") for l in open(lp, encoding="utf-8", errors="replace") if l.strip()]
+        except OSError: pass
     open(os.path.join(run_dir, "jvm-output.txt"), "w").write(clean(out))
     results = []
     for i, s in enumerate(scenarios):
@@ -998,6 +1122,27 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     out_of_context(scenarios, results)
     return results, dur, clean(out)
 
+def vendor_api(stack):
+    """the framework class whose member the app calls and this Android lacks, or None. Only the OWNER of the missing method
+    or field counts: the first version also matched a parameter type, so a missing app constructor taking a Context
+    ("NoSuchMethodError: 'void w.g.<init>(android.content.Context)'") was reported as a phone maker's API."""
+    for line in stack.splitlines():
+        if not re.search(r"(NoSuchMethodError|IncompatibleClassChangeError|NoSuchFieldError)", line): continue
+        for pat in (r"'(?:[\w$.\[\]]+ )(android\.[\w$.]+?)\.[\w$<>]+\(",            # 'void android.x.Y.m(...)'
+                    r"(?:Error|Exception): (android\.[\w$.]+): (?:method|field) ",   # android.x.Y: method 'void m()' not found
+                    r"(?:Found (?:interface|class) |Class |Method )'?(?:[\w$.\[\]]+ )?(android\.[\w$.]+?)(?:\.[\w$<>]+\(|[ ,]|$)"):
+            m = re.search(pat, line)
+            if m and not m.group(1).startswith(("android.support.", "android.arch.")): return m.group(1)
+    return None
+
+def newer_framework_class(stack):
+    """an android.* class the APP carries (its frames have no line numbers, unlike the real framework's) because this
+    Android version does not have it: e.g. android.app.appfunctions.AppFunctionService (Android 16) in Forkyz."""
+    for m in re.finditer(r"\n\s*at (android\.[\w$]+(?:\.[\w$]+)*)\.[\w$<>]+\(Unknown Source\)", stack):
+        c = m.group(1)
+        if not c.startswith(("android.support.", "android.arch.")) and "$$robo$$" not in c: return c
+    return None
+
 def out_of_context(scenarios, results):
     """A smoke run opens EVERY activity directly, with an empty Intent. An internal (not exported) activity normally
     gets extras from the app's own screens (a chat id, a message), and a library's activity (com.facebook.FacebookActivity)
@@ -1048,6 +1193,21 @@ def out_of_context(scenarios, results):
                           "app. Here that app is simulated and answers nothing, so this is most likely a simulator limit: check it "
                           "on the emulator (its image has the real Play services).\n") + st
     for s, r in zip(scenarios, results):
+        st = r.get("stack") or ""
+        if s.get("_disabled") and r.get("status") in ("FAIL", "WARN") and "class not found in app code" in st:
+            # Forkyz: com.google.android.gms.metadata.ModuleDependencies is declared disabled and has no class: a
+            # declaration Play services reads, nothing that runs on a phone either
+            r["status"] = "SKIP"; r["category"] = "declaration-only"
+            r["stack"] = ("Declared in the manifest with android:enabled=\"false\" and its class is not in the app: only a declaration "
+                          "(Play services reads such entries), nothing that runs on a phone. Not a tool or app problem.\n") + st
+            continue
+        nf = newer_framework_class(st) if r.get("status") in ("FAIL", "WARN") and not s["name"].startswith(("app_start", "activity")) else None
+        if nf:
+            r["status"] = "SKIP"; r["category"] = "newer-android"
+            r["stack"] = (f"This component is built on {nf}, which this Android version does not have (the app carries its own copy, "
+                          "which only works on a newer Android). The system starts it only on Android versions that have it, so on this "
+                          "version nothing runs it. Run with a newer --api to test it.\n") + st
+            continue
         if s.get("_ime_no_meta") and r.get("status") in ("PASS", "WARN"):
             # measured 2026-12-10 (com.ogen.hebkbd): draws fine here, but the emulator's InputMethodManagerService logs
             # "No android.view.im meta-data" and never lists it: no user can enable this keyboard
@@ -1055,10 +1215,10 @@ def out_of_context(scenarios, results):
             r["stack"] = ("The keyboard draws, but its service has no <meta-data android:name=\"android.view.im\" "
                           "android:resource=\"@xml/method\"/>. Android refuses to load such a keyboard (\"No android.view.im "
                           "meta-data\"): it never appears in Settings > Languages & input, so no user can turn it on.\n") + (r.get("stack") or "")
-        m = re.search(r"(NoSuchMethodError|IncompatibleClassChangeError|NoSuchFieldError): [^\n]*?'?(?:[\w$.\[\]]+ )?(android\.[\w$.]+)", r.get("stack") or "")
+        m = vendor_api(r.get("stack") or "")
         if r.get("status") == "FAIL" and m and "vendor-api" not in (r.get("stack") or "")[:200]:
             r["category"] = "vendor-api"
-            r["stack"] = (f"The app calls {m.group(2)}, which stock Android (this run's API level) does not have in that form. Usually the "
+            r["stack"] = (f"The app calls {m}, which stock Android (this run's API level) does not have in that form. Usually the "
                           "APK was taken from one phone maker's firmware (e.g. com.sprd = Spreadtrum/Unisoc ROM) or uses a hidden API: "
                           "on other phones it fails the same way. Not a tool problem.\n") + (r.get("stack") or "")
         if r.get("status") != "FAIL" or r.get("category") not in ("exception", None): continue
@@ -1372,7 +1532,7 @@ def main():
     ab = asp.add_parser("boot", parents=[av]); ab.add_argument("--wait", type=int, default=240, help="seconds to wait per call (tool calls die at 300s; call again until BOOTED)"); ab.add_argument("--fresh", action="store_true", help="wipe /data first")
     ab.add_argument("--full", action="store_true", help="keep all Google apps (default: disable the ones not needed for testing, to save CPU)")
     ab.add_argument("--no-gms", action="store_true", help="also disable Google Play services (faster; apps that need Play services will fail)")
-    ar = asp.add_parser("run", parents=[av]); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=20)
+    ar = asp.add_parser("run", parents=[av]); ar.add_argument("apk"); ar.add_argument("--package", default=None); ar.add_argument("--observe", type=int, default=None, help="seconds to watch the app after start before the first tap (default 10 with KVM, 20 without)")
     ar.add_argument("--tap", action="append", help="after launch, in order (repeatable): 'x,y' or 'text:<visible text>'; screenshot after each")
     ar.add_argument("--explore", type=int, default=0, metavar="N", help="tap up to N clickable elements, screen by screen (Compose too), screenshot after each")
     ar.add_argument("--tap-wait", type=int, default=8, help="seconds to wait after each tap (software CPU is slow; default 8, 4 is recommended: run turns animations off)")

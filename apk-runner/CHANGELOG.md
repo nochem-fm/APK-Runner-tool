@@ -4,7 +4,7 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
-## 1.1.13 (2026-12-12)
+## 1.1.15 (2026-12-12)
 
 Ideas taken from Gesher (an Android-on-Windows runtime; its own code is not used): its notes on packed apps, its list of
 stand-in methods each app called, its retry rule (a check that passes only on retry is intermittent, never a pass), its
@@ -27,6 +27,61 @@ pinned e2e apps, its first-frame pixel checks and its `not_tested` functional st
 - **Pinned apps** (`.github/ci/corpus_pinned.json`, `.github/workflows/pinned.yml`): 10 F-Droid apps pinned by version and
   SHA-256 run on every change to the tool and are compared with a measured baseline; a regression turns CI red.
 - `check_samples.py` takes `report_contains` (lines a sample's report must have).
+## 1.1.14 (2026-12-12)
+
+Fixes for what the F-Droid corpus run found in real apps (Shelter, wa_logger mobile, Forkyz). `samples/r8.apk`
+reproduces each one; before this version it had 1 pass, 2 fail and 3 warn, now 4 pass and 2 skip.
+
+- **Constructors R8 removed.** R8 drops a constructor that only calls its superclass's (a Kotlin `object`, a
+  subclass of androidx FileProvider) and keeps the call: Android resolves it to the superclass, the JVM threw
+  `NoSuchMethodError: ... method 'void <init>()' not found` (Shelter: every screen). JarFix now adds the missing
+  constructor, which passes its arguments to the nearest superclass that has one.
+- **Classes R8 merged into a library class.** When the app bundles guava or gson, the harness puts its own copy
+  first (the test runner needs it). R8 had merged other classes into the app's guava `Joiner`, so the app's code
+  called a constructor only the app's copy had, and `Application.onCreate` failed (wa_logger mobile: 0 of 7). The
+  harness's copy now gets the app's extra members added (`first-*.jar` in the work dir, built once per app).
+- **A provider declared `android:enabled="false"`** (the app turns it on itself) got a default ProviderInfo, so
+  `DocumentsProvider` threw `Provider must be exported`. Its own manifest entry is used now.
+- **Components that do not run on this Android are SKIP, not WARN:** one declared disabled whose class is not in
+  the app (Play services' `ModuleDependencies`: a declaration only), and a service built on a framework class only a
+  newer Android has (Forkyz: Android 16's `AppFunctionService`, which the app carries itself).
+- **`vendor-api` only when the missing method belongs to the framework.** An `android.` parameter type in the
+  message (`'void w.g.<init>(android.content.Context)'`) was enough before, so a tool problem read as a phone maker's API.
+- **Corpus workflow:** a nightly emulator stage (KVM) runs up to 10 of the night's apps on the real emulator: those
+  Robolectric failed or sends to the emulator first, plus 2 that passed, as a control. Its summary says for each
+  whether the emulator itself ran the app (install, start, screen) and whether the app crashed there, and which failed
+  Robolectric screens open on the device. The summary also prints the stack of each tool-suspect result and of every
+  app that did not start, and `apps` (workflow input) re-runs chosen packages.
+
+## 1.1.13 (2026-12-12)
+
+- **Much faster Robolectric runs.** Measured on ApiDemos (354 scenarios, 4 CPU, same results 345 pass / 8 fail / 1 warn):
+  616 s before, 107 s with one JVM, 38 s now.
+  - Each scenario waited 1.5 s at its end for background shell commands, even in apps that never run one. It now
+    waits only while a thread the scenario started is still running or sleeping (at most 1.5 s, as before).
+  - The scenarios run in several JVMs at once: one per CPU, as many as the free memory holds (about the `-Xmx` plus
+    0.7 GB each), and at least 6 scenarios per JVM. `APKRUN_JOBS=N` sets the number (`1` = one JVM, as before).
+    Each JVM has its own shell log, crash folder and `jvm-pN.log`; a crash or a hang re-runs only that JVM's rest.
+  - JVM flags for short runs: client JIT only (`-XX:TieredStopAtLevel=1`) and the serial GC (`APKRUN_FULL_JIT=1`
+    brings back the full JIT). ApiDemos: 59 s with the full JIT, 38 s without.
+  - Preparing a new APK: enjarify (single-threaded Python) now translates each dex in shares of about 1 MB at the
+    same time and merges them (byte-for-byte the same jar). ApiDemos cold prepare: 29 s before, 18 s now.
+- **Services and receivers of apps that refuse a second Application start** (WorkManager, Room and more: F-Droid
+  corpus 2026-12-12): those scenarios ran alone in a new JVM only for the first 8; now up to 12 per JVM slot (48 on
+  4 CPU), several at once. A 17-scenario test app: 1 PASS + 15 WARN `harness-reentry` before, 17 PASS now.
+- **An activity that closes itself in onCreate** (an import, share or shortcut screen) is no longer started after it
+  was destroyed: that threw `FragmentHostCallback.getHandler() because this.mHost is null` inside the framework
+  (forkyz `ForkyzSettingsImporter`, farebot, metajammer). It PASSes with a NOTE, and the smoke steps after the launch
+  (rotate, pause, screenshot, explore) are skipped for it. `broken.apk` has such a screen now (`ImportActivity`).
+- **`--add-opens` for java.io, java.lang, java.lang.reflect, java.net, java.nio, sun.nio.ch, java.util.concurrent**:
+  `androidx.profileinstaller.ProfileInstallReceiver` (in most apps) reads `FileDescriptor.fd` by reflection and got
+  `InaccessibleObjectException`; on a phone nothing is closed.
+- **Emulator with KVM: no fixed wait after each tap.** The screen is read as soon as it is idle and two reads in a
+  row are the same, at most `--tap-wait` seconds (before: always `--tap-wait`). Without KVM (a uiautomator read alone
+  takes about 15 s) the fixed wait stays; `APKRUN_FIXED_WAIT=1` brings it back anywhere. With KVM, a screen with
+  nothing to tap is polled every 3 s instead of 10 (good.apk's static second screen cost 34 s in CI), and the app is
+  watched 10 s after its start instead of 20 (`--observe` sets it). `apkrun android setup` downloads the image parts
+  4 at a time.
 
 ## 1.1.12 (2026-12-11)
 
