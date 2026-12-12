@@ -250,7 +250,7 @@ screens crashing on an empty Intent (app behaviour, check with a real Intent); i
 `apkrun selftest`: ALL OK (2026-12-11).
 
 ## Samples
-`samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`.
+`samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`. `samples/r8.apk` imitates what R8 leaves in real apps (a removed constructor, a class merged into guava, a disabled provider); `.github/ci/check_samples.py` checks all of them.
 
 ## Unit tests for the tool itself
 `python3 -m unittest discover -s apk-runner/tests` runs in about a second with no downloads, emulator or JVM: the manifest

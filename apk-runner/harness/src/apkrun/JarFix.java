@@ -24,8 +24,103 @@ import org.objectweb.asm.tree.*;
  *    InterfaceMethodref ("IncompatibleClassChangeError: Method ... must be InterfaceMethodref constant", seen with
  *    Jetpack Compose). The `itf` flag of every INVOKESTATIC/INVOKESPECIAL is set from the real owner type.
  * Prints one JSON line with the counts and a few example class names.
+ *
+ *   java apkrun.JarFix --graft out.jar harness-lib.jar app.jar
+ *
+ * builds a copy of a library the harness must put before the app (guava, gson) with the members the app's copy of
+ * each class has and the harness's lacks (R8 merges classes into library classes): see graft().
  */
 public class JarFix {
+    /** declared constructor descriptors and the superclass of a class, from the app or from the runtime */
+    static final class Shape { String sup; Set<String> inits = new HashSet<>(); }
+
+    static Shape shape(byte[] b) {
+        Shape s = new Shape();
+        ClassReader cr = new ClassReader(b); s.sup = cr.getSuperName();
+        cr.accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override public MethodVisitor visitMethod(int acc, String name, String desc, String sig, String[] ex) {
+                if (name.equals("<init>")) s.inits.add(desc);
+                return null;
+            }
+        }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        return s;
+    }
+
+    static List<String> addMissingConstructors(Map<String, byte[]> res, List<ZipFile> rt) throws IOException {
+        Map<String, Shape> app = new HashMap<>(), other = new HashMap<>();
+        Map<String, Set<String>> wanted = new HashMap<>();   // class -> constructor descriptors called on it
+        for (Map.Entry<String, byte[]> e : res.entrySet()) {
+            String n = e.getKey();
+            if (!n.endsWith(".class")) continue;
+            try {
+                ClassReader cr = new ClassReader(e.getValue());
+                app.put(n.substring(0, n.length() - 6), shape(e.getValue()));
+                cr.accept(new ClassVisitor(Opcodes.ASM9) {
+                    @Override public MethodVisitor visitMethod(int acc, String name, String desc, String sig, String[] ex) {
+                        return new MethodVisitor(Opcodes.ASM9) {
+                            @Override public void visitMethodInsn(int op, String owner, String mn, String md, boolean itf) {
+                                if (op == Opcodes.INVOKESPECIAL && mn.equals("<init>") && !owner.startsWith("["))
+                                    wanted.computeIfAbsent(owner, k -> new HashSet<>()).add(md);
+                            }
+                        };
+                    }
+                }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            } catch (Throwable t) { /* unreadable class: leave it */ }
+        }
+        java.util.function.Function<String, Shape> outside = c -> other.computeIfAbsent(c, o -> {
+            try {
+                for (ZipFile z : rt) {
+                    ZipEntry ze = z.getEntry(o + ".class");
+                    if (ze != null) try (InputStream in = z.getInputStream(ze)) { return shape(in.readAllBytes()); }
+                }
+                try (InputStream in = ClassLoader.getSystemResourceAsStream(o + ".class")) { if (in != null) return shape(in.readAllBytes()); }
+            } catch (Throwable t) { }
+            return null;
+        });
+        java.util.function.Function<String, Shape> look = c -> app.containsKey(c) ? app.get(c) : outside.apply(c);
+        Map<String, List<String[]>> add = new TreeMap<>();   // app class -> [desc, target owner]
+        for (Map.Entry<String, Set<String>> w : wanted.entrySet()) {
+            if (!app.containsKey(w.getKey())) continue;
+            for (String desc : w.getValue()) {
+                // the chain of app classes without this constructor, up to the first class that has it
+                List<String> chain = new ArrayList<>(); String c = w.getKey(); Shape s = look.apply(c); String target = null;
+                for (int k = 0; s != null && k < 64; k++) {
+                    if (s.inits.contains(desc)) { target = c; break; }
+                    if (!app.containsKey(c)) {   // a runtime class without it: ART resolves further up, so do we
+                        String up = s.sup; Shape us = up == null ? null : look.apply(up);
+                        while (us != null && !us.inits.contains(desc)) { up = us.sup; us = up == null ? null : look.apply(up); }
+                        target = us != null ? up : null; break;
+                    }
+                    chain.add(c); c = s.sup; s = c == null ? null : look.apply(c);
+                }
+                if (target == null || chain.isEmpty()) continue;
+                // each class in the chain gets a constructor that calls its superclass's (the last one calls the target)
+                for (int k = chain.size() - 1; k >= 0; k--) {
+                    String cls = chain.get(k), callee = k == chain.size() - 1 ? target : chain.get(k + 1);
+                    if (app.get(cls).inits.add(desc)) add.computeIfAbsent(cls, x -> new ArrayList<>()).add(new String[]{desc, callee});
+                }
+            }
+        }
+        List<String> done = new ArrayList<>();
+        for (Map.Entry<String, List<String[]>> a : add.entrySet()) {
+            String key = a.getKey() + ".class";
+            ClassNode cn = node(res.get(key));
+            for (String[] dc : a.getValue()) {
+                MethodNode f = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_SYNTHETIC, "<init>", dc[0], null, null);
+                f.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                int slot = 1;
+                for (Type t : Type.getArgumentTypes(dc[0])) { f.instructions.add(new VarInsnNode(t.getOpcode(Opcodes.ILOAD), slot)); slot += t.getSize(); }
+                f.instructions.add(new MethodInsnNode(Opcodes.INVOKESPECIAL, dc[1], "<init>", dc[0], false));
+                f.instructions.add(new InsnNode(Opcodes.RETURN));
+                f.maxLocals = slot; f.maxStack = slot;
+                cn.methods.add(f);
+            }
+            ClassWriter w = new ClassWriter(0); cn.accept(w);
+            res.put(key, w.toByteArray()); done.add(key);
+        }
+        return done;
+    }
+
     static Map<String, byte[]> read(String jar) throws IOException {
         Map<String, byte[]> m = new LinkedHashMap<>();
         try (ZipInputStream z = new ZipInputStream(new BufferedInputStream(new FileInputStream(jar)))) {
@@ -88,7 +183,79 @@ public class JarFix {
         return sb.append(']').toString();
     }
 
+    /**
+     * R8 merges small classes into others (horizontal class merging), also into library classes the app bundles:
+     * Walmobile's com.google.common.base.Joiner got a constructor (String, byte) and the fields of the classes merged
+     * into it. The harness must put its own guava first (the test runner needs it), so the app's Joiner was hidden
+     * and kotlinx StateFlowKt.<clinit> died with NoSuchMethodError Joiner.<init>(String, byte): Application.onCreate
+     * failed and so did every screen (2026-12-12). This copy of the library keeps the harness's classes and adds the
+     * members (methods, fields, interfaces) that the app's copy has and the harness's lacks. The app's static
+     * initialiser runs after the harness's one, inside try/catch, when the app's class adds static fields.
+     */
+    static int graft(String out, String lib, String appJar) throws IOException {
+        Map<String, byte[]> l = read(lib); int n = 0;
+        try (ZipFile app = new ZipFile(appJar)) {
+            for (Map.Entry<String, byte[]> e : l.entrySet()) {
+                if (!e.getKey().endsWith(".class")) continue;
+                ZipEntry ze = app.getEntry(e.getKey());
+                if (ze == null) continue;
+                try {
+                    ClassNode h, p;
+                    try (InputStream in = app.getInputStream(ze)) { p = node(in.readAllBytes()); }
+                    h = node(e.getValue());
+                    if ((h.access & Opcodes.ACC_INTERFACE) != (p.access & Opcodes.ACC_INTERFACE)) continue;
+                    Set<String> hm = new HashSet<>(), hf = new HashSet<>();
+                    for (MethodNode m : h.methods) hm.add(m.name + m.desc);
+                    for (FieldNode f : h.fields) hf.add(f.name);
+                    boolean changed = false, newStatic = false;
+                    for (FieldNode f : p.fields)
+                        if (hf.add(f.name)) { h.fields.add(f); changed = true; newStatic |= (f.access & Opcodes.ACC_STATIC) != 0; }
+                    MethodNode appInit = null;
+                    for (MethodNode m : p.methods) {
+                        if (m.name.equals("<clinit>")) { appInit = m; continue; }
+                        if (hm.add(m.name + m.desc)) { h.methods.add(m); changed = true; }
+                    }
+                    for (String i : p.interfaces) if (!h.interfaces.contains(i)) { h.interfaces.add(i); changed = true; }
+                    if (newStatic && appInit != null) {
+                        appInit.name = "apkrun$appClinit"; appInit.access = Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC;
+                        h.methods.add(appInit);
+                        MethodNode safe = new MethodNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC, "apkrun$appClinitSafe", "()V", null, null);
+                        LabelNode s0 = new LabelNode(), s1 = new LabelNode(), hd = new LabelNode(), end = new LabelNode();
+                        safe.instructions.add(s0);
+                        safe.instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, h.name, "apkrun$appClinit", "()V", (h.access & Opcodes.ACC_INTERFACE) != 0));
+                        safe.instructions.add(s1); safe.instructions.add(new JumpInsnNode(Opcodes.GOTO, end));
+                        safe.instructions.add(hd); safe.instructions.add(new InsnNode(Opcodes.POP));
+                        safe.instructions.add(end); safe.instructions.add(new InsnNode(Opcodes.RETURN));
+                        safe.tryCatchBlocks.add(new TryCatchBlockNode(s0, s1, hd, "java/lang/Throwable"));
+                        safe.maxStack = 1; safe.maxLocals = 0;
+                        h.methods.add(safe);
+                        MethodNode hc = null;
+                        for (MethodNode m : h.methods) if (m.name.equals("<clinit>")) hc = m;
+                        if (hc == null) {
+                            hc = new MethodNode(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+                            hc.instructions.add(new InsnNode(Opcodes.RETURN)); h.methods.add(hc);
+                        }
+                        for (AbstractInsnNode i = hc.instructions.getFirst(); i != null; i = i.getNext())
+                            if (i.getOpcode() == Opcodes.RETURN)
+                                hc.instructions.insertBefore(i, new MethodInsnNode(Opcodes.INVOKESTATIC, h.name, "apkrun$appClinitSafe", "()V", (h.access & Opcodes.ACC_INTERFACE) != 0));
+                        hc.maxStack = Math.max(hc.maxStack, 1);
+                    }
+                    if (!changed) continue;
+                    // the app's methods carry no stack map frames (dex2jar output); verification is off when apps run
+                    h.version = Math.max(h.version & 0xFFFF, p.version & 0xFFFF);
+                    ClassWriter w = new ClassWriter(0); h.accept(w);
+                    e.setValue(w.toByteArray()); n++;
+                } catch (Throwable t) { /* keep the harness's class */ }
+            }
+        }
+        try (ZipOutputStream z = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(out)))) {
+            for (Map.Entry<String, byte[]> e : l.entrySet()) { z.putNextEntry(new ZipEntry(e.getKey())); z.write(e.getValue()); z.closeEntry(); }
+        }
+        return n;
+    }
+
     public static void main(String[] a) throws Exception {
+        if (a.length == 4 && a[0].equals("--graft")) { System.out.println("{\"grafted\":" + graft(a[1], a[2], a[3]) + "}"); return; }
         String out = a[0];
         Map<String, byte[]> d2j = read(a[1]);
         Map<String, byte[]> enj = a[2].equals("-") || !new File(a[2]).exists() ? Collections.emptyMap() : read(a[2]);
@@ -167,6 +334,13 @@ public class JarFix {
                 }
             } catch (Throwable t) { /* keep as is */ }
         }
+        // 9. R8 removes a constructor that only calls the superclass's (a Kotlin `object`, a subclass of
+        //    androidx FileProvider) and leaves `invoke-direct Sub.<init>()`: ART resolves it to the superclass's
+        //    constructor, the JVM does not ("NoSuchMethodError: w.g: method 'void <init>()' not found", Shelter
+        //    2026-12-12: every screen). The missing constructor is added back: it passes its arguments to the
+        //    nearest superclass that declares one, as ART does.
+        List<String> ctorAdded = new ArrayList<>();
+        try { ctorAdded = addMissingConstructors(res, rtZips); } catch (Throwable t) { /* keep as is */ }
         for (ZipFile z : rtZips) z.close();
         // 6. R8 puts API-model outlines and other synthetics into whatever package it likes, also kotlin.*
         //    (MemoraX 1.9.2: kotlin.io.path.PathTreeWalk$$ExternalSyntheticApiModelOutline0, called with an Activity).
@@ -308,6 +482,7 @@ public class JarFix {
                 + ",\"max_stack_fixed\":" + maxFixed.size() + ",\"max_stack_examples\":" + js(maxFixed)
                 + ",\"relocated_from_kotlin\":" + moved.size() + ",\"relocated_examples\":" + js(new ArrayList<>(moved.keySet()))
                 + ",\"play_services_check\":" + gmsFixed.size()
+                + ",\"constructors_added\":" + ctorAdded.size() + ",\"constructor_examples\":" + js(ctorAdded)
                 + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
     }
 }

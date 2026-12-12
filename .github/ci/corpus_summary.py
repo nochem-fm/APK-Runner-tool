@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Sum up a corpus run: one line per app and the results that point at the TOOL rather than the app.
 
-usage: corpus_summary.py REPORTS_DIR [OUT_MD]
+usage: corpus_summary.py REPORTS_DIR [OUT_MD] [--emu EMU_DIR]
 
 REPORTS_DIR holds one folder per app with report.json (from apkrun smoke) or download.txt (why it was not run).
+EMU_DIR (the emulator stage) holds one folder per app with verdict.json and, when Robolectric had failed screens, recheck.md.
 """
 import glob, json, os, re, sys
 
@@ -25,9 +26,40 @@ def suspect(r, pkg):
         return "no app frame in the stack"
     return None
 
+def short_stack(stack, top=12):
+    """the first lines and every 'Caused by' with the line under it: enough to see the cause in a job log"""
+    ls = stack.strip().splitlines(); keep = ls[:top]
+    for i, l in enumerate(ls[top:], top):
+        if l.lstrip().startswith("Caused by"): keep += ["  ..."] + ls[i:i + 4]
+    return "\n".join(keep)
+
+def emulator_section(e):
+    """one line per app the emulator stage ran: did the EMULATOR run it, did the app run, and the Robolectric screens it settled"""
+    vs = []
+    for app in sorted(os.listdir(e)) if os.path.isdir(e) else []:
+        p = os.path.join(e, app, "verdict.json")
+        if os.path.exists(p): vs.append(json.load(open(p, encoding="utf-8")))
+    if not vs: return []
+    bad = [v for v in vs if v.get("emulator_ok") is False]
+    ran = [v for v in vs if v.get("emulator_ok") is not None]
+    L = ["", f"### Emulator: {len(ran)} app(s) run, {len(bad)} where the emulator itself failed", "",
+         "| app | why it was picked | emulator | app on the device | time |", "|---|---|---|---|---|"]
+    for v in vs:
+        em = {True: "ok", False: "**problem**", None: "-"}[v.get("emulator_ok")]
+        L.append(f"| {v['package']} | {v.get('why', '')[:60]} | {em} | {v.get('text', '')[:150]} | {v.get('seconds', '-')} s |")
+    for v in vs:
+        rp = os.path.join(e, v["package"], "recheck.md")
+        if os.path.exists(rp):
+            first = open(rp, encoding="utf-8").read().splitlines()[0].lstrip("# ")
+            L.append(f"- **{v['package']}** {first}")
+    return L
+
 def main():
+    args = sys.argv[1:]; emu = None
+    if "--emu" in args: i = args.index("--emu"); emu = args[i + 1]; del args[i:i + 2]
+    sys.argv = sys.argv[:1] + args
     d = sys.argv[1]; L = ["| app | pass | fail | warn | skip | tool-suspect |", "|---|---|---|---|---|---|"]
-    sus = []; totals = [0, 0, 0, 0]; apps = 0
+    sus = []; stacks = []; totals = [0, 0, 0, 0]; apps = 0
     for app in sorted(os.listdir(d)):
         rj = os.path.join(d, app, "report.json")
         if not os.path.exists(rj):
@@ -38,11 +70,20 @@ def main():
         totals = [t + x for t, x in zip(totals, c)]; apps += 1
         mine = [(r["name"], suspect(r, pkg), (r.get("stack") or "").strip().splitlines()[:1]) for r in res]
         mine = [m for m in mine if m[1]]
+        for r in res:
+            # the tool-suspect ones, and an app that does not start at all (its cause decides every other result)
+            if r.get("stack") and (suspect(r, pkg) or (r["status"] == "FAIL" and r["name"].startswith("app_start"))):
+                stacks.append((app, r["name"], short_stack(r["stack"])))
         L.append(f"| {app} | {c[0]} | {c[1]} | {c[2]} | {c[3]} | {len(mine)} |")
         for n, why, first in mine: sus.append(f"- **{app}** {n}: {why}" + (f" ({first[0][:140]})" if first else ""))
     head = [f"## apkrun corpus: {apps} apps, {totals[0]} pass, {totals[1]} fail, {totals[2]} warn, {totals[3]} skip", "",
             f"{len(sus)} result(s) point at the tool rather than the app (categories {', '.join(sorted(TOOL_CATS))}, or a FAIL with no app frame).", ""]
-    text = "\n".join(head + L + ["", "### Tool-suspect results", ""] + (sus[:300] or ["none"])) + "\n"
+    st = ["", "### Stacks (tool-suspect results, and apps that did not start)", ""]
+    seen = set()
+    for app, n, s in stacks:
+        if (app, s) in seen: continue
+        seen.add((app, s)); st += [f"<details><summary>{app} {n}</summary>", "", "```", s, "```", "</details>", ""]
+    text = "\n".join(head + L + ["", "### Tool-suspect results", ""] + (sus[:300] or ["none"]) + (emulator_section(emu) if emu else []) + (st if stacks else [])) + "\n"
     print(text)
     if len(sys.argv) > 2: open(sys.argv[2], "w").write(text)
 

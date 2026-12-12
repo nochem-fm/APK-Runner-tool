@@ -4,6 +4,32 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.14 (2026-12-12)
+
+Fixes for what the F-Droid corpus run found in real apps (Shelter, wa_logger mobile, Forkyz). `samples/r8.apk`
+reproduces each one; before this version it had 1 pass, 2 fail and 3 warn, now 4 pass and 2 skip.
+
+- **Constructors R8 removed.** R8 drops a constructor that only calls its superclass's (a Kotlin `object`, a
+  subclass of androidx FileProvider) and keeps the call: Android resolves it to the superclass, the JVM threw
+  `NoSuchMethodError: ... method 'void <init>()' not found` (Shelter: every screen). JarFix now adds the missing
+  constructor, which passes its arguments to the nearest superclass that has one.
+- **Classes R8 merged into a library class.** When the app bundles guava or gson, the harness puts its own copy
+  first (the test runner needs it). R8 had merged other classes into the app's guava `Joiner`, so the app's code
+  called a constructor only the app's copy had, and `Application.onCreate` failed (wa_logger mobile: 0 of 7). The
+  harness's copy now gets the app's extra members added (`first-*.jar` in the work dir, built once per app).
+- **A provider declared `android:enabled="false"`** (the app turns it on itself) got a default ProviderInfo, so
+  `DocumentsProvider` threw `Provider must be exported`. Its own manifest entry is used now.
+- **Components that do not run on this Android are SKIP, not WARN:** one declared disabled whose class is not in
+  the app (Play services' `ModuleDependencies`: a declaration only), and a service built on a framework class only a
+  newer Android has (Forkyz: Android 16's `AppFunctionService`, which the app carries itself).
+- **`vendor-api` only when the missing method belongs to the framework.** An `android.` parameter type in the
+  message (`'void w.g.<init>(android.content.Context)'`) was enough before, so a tool problem read as a phone maker's API.
+- **Corpus workflow:** a nightly emulator stage (KVM) runs up to 10 of the night's apps on the real emulator: those
+  Robolectric failed or sends to the emulator first, plus 2 that passed, as a control. Its summary says for each
+  whether the emulator itself ran the app (install, start, screen) and whether the app crashed there, and which failed
+  Robolectric screens open on the device. The summary also prints the stack of each tool-suspect result and of every
+  app that did not start, and `apps` (workflow input) re-runs chosen packages.
+
 ## 1.1.13 (2026-12-12)
 
 - **Much faster Robolectric runs.** Measured on ApiDemos (354 scenarios, 4 CPU, same results 345 pass / 8 fail / 1 warn):

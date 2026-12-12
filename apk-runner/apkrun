@@ -176,6 +176,27 @@ def harness_first(app_jar):
         out += [j for j in cp_libs() if re.match(r"gson-\d", os.path.basename(j))]
     return out
 
+def graft_first(first, wd):
+    """the harness's guava/gson (put before the app, see harness_first) with the members that R8 merged into the app's
+    copy of the same classes (JarFix --graft). Built once per app and kept in the work dir; on any error the plain jar."""
+    app_jar = os.path.join(wd, "app.jar"); out = []
+    for j in first:
+        g = os.path.join(wd, "first-" + os.path.basename(j))
+        if not (os.path.exists(g) and os.path.getmtime(g) >= os.path.getmtime(app_jar)):
+            cp = ":".join([os.path.join(HOME, "harness-classes")] + asm_tools() + cp_libs())
+            try: rc, o = sh(["java", "-Xmx1g", "-cp", cp, "apkrun.JarFix", "--graft", g + ".tmp", j, app_jar], timeout=300)
+            except subprocess.TimeoutExpired: rc, o = 1, ""
+            m = re.search(r'"grafted":(\d+)', o or "")
+            if rc != 0 or not m:
+                log("WARNING: could not add the app's merged members to " + os.path.basename(j) + "; using it as is")
+                out.append(j); continue
+            os.replace(g + ".tmp", g)
+            if int(m.group(1)) and not any("R8 merged in" in x for x in BUNDLE_NOTES):
+                BUNDLE_NOTES.append(f"{m.group(1)} class(es) of the app's {os.path.basename(j).split('-')[0]} have members R8 merged in "
+                                    f"(other classes' code); they were added to the harness's copy, which runs first")
+        out.append(g)
+    return out
+
 def setup(apis):
     ensure_java()
     os.makedirs(DEPS, exist_ok=True)
@@ -286,7 +307,7 @@ def parse_manifest(path):
         exp = e.get(ANS + "exported")
         exported = (exp == "true") if exp is not None else bool(filters)
         c = {"name": full(e.get(ANS + "name")), "exported": exported, "filters": filters, "permission": e.get(ANS + "permission"),
-             "meta_data": [m.get(ANS + "name") for m in e.findall("meta-data")]}
+             "meta_data": [m.get(ANS + "name") for m in e.findall("meta-data")], "enabled": e.get(ANS + "enabled") != "false"}
         if kind == "providers":
             c["authorities"] = (e.get(ANS + "authorities") or "").split(";")
         return c
@@ -374,6 +395,9 @@ def prepare(apk, args):
                     notes.append(f"{fix['version_bumped']} class(es) raised to class version 52: they have static/private interface methods or call interface methods statically, which older versions forbid")
                 if fix.get("interface_call_fixed"):
                     notes.append(f"{fix['interface_call_fixed']} class(es): static/direct calls to interface methods marked as interface calls (dex has no such flag; the JVM requires it)")
+                if fix.get("constructors_added"):
+                    notes.append(f"{fix['constructors_added']} class(es) had constructors R8 removed while calls to them stayed (Android resolves "
+                                 f"them to the superclass, the JVM does not); added back: {fix['constructor_examples'][:3]}")
                 if fix.get("max_stack_fixed"):
                     notes.append(f"{fix['max_stack_fixed']} class(es) declared a max stack/locals smaller than their code uses (dex->jar conversion); recomputed, otherwise the JVM aborts. Examples: {fix['max_stack_examples'][:3]}")
                 if fix.get("relocated_from_kotlin"):
@@ -425,7 +449,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 21   # bump when prepare() output changes, so cached work dirs are rebuilt (21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 22   # bump when prepare() output changes, so cached work dirs are rebuilt (22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -759,7 +783,8 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
                        "steps": [{"op": "bind_system_service", "service": s["name"], "kind": kind}, {"op": "stop_services"}],
                        "_ime_no_meta": kind == "ime" and "meta_data" in s and "android.view.im" not in s["meta_data"]})
             continue
-        sc.append({"name": f"service {short(s['name'], pkg)}", "steps": [{"op": "start_service", "service": s["name"]}, {"op": "stop_services"}]})
+        sc.append({"name": f"service {short(s['name'], pkg)}", "steps": [{"op": "start_service", "service": s["name"]}, {"op": "stop_services"}],
+                   "_disabled": not s.get("enabled", True)})
     for r in meta["receivers"]:
         acts = []
         for f in r["filters"]:
@@ -770,10 +795,12 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
             st = {"op": "deliver_receiver", "receiver": r["name"]}
             if a: st["action"] = a
             steps.append(st)
-        sc.append({"name": f"receiver {short(r['name'], pkg)} ({', '.join(a or 'no-action' for a in acts)})", "steps": steps})
+        sc.append({"name": f"receiver {short(r['name'], pkg)} ({', '.join(a or 'no-action' for a in acts)})", "steps": steps,
+                   "_disabled": not r.get("enabled", True)})
     for p in meta["providers"]:
         auth = p["authorities"][0] if p.get("authorities") else pkg
-        sc.append({"name": f"provider {short(p['name'], pkg)}", "steps": [{"op": "provider", "class": p["name"], "authority": auth}]})
+        sc.append({"name": f"provider {short(p['name'], pkg)}", "steps": [{"op": "provider", "class": p["name"], "authority": auth}],
+                   "_disabled": not p.get("enabled", True)})
     if only:
         sc = [s for s in sc if re.search(only, s["name"])]
     for s in sc: s["_pkg"] = pkg
@@ -832,6 +859,7 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         BUNDLE_NOTES.append("the app bundles its own " + " and ".join(os.path.basename(j).split("-")[0] for j in first) + "; the harness's newer copy ("
                             + ", ".join(os.path.basename(j) for j in first) + ") is used instead, because the test runner needs it "
                             "before the app is loaded (both libraries keep their old APIs, so the app's calls still resolve)")
+    first = graft_first(first, wd)
     cp = [os.path.join(HOME, "harness-classes"), cfg] + first + [os.path.join(wd, "app.jar")] + app_cp_libs(os.path.join(wd, "app.jar")) + [os.path.join(DEPS, "android-platforms", "android-34.jar")]
     ensure_shellsim()
     for f in glob.glob(os.path.join(run_dir, "shell*.log")) + glob.glob(os.path.join(run_dir, "jvm-*.log")): os.remove(f)
@@ -1092,6 +1120,27 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     out_of_context(scenarios, results)
     return results, dur, clean(out)
 
+def vendor_api(stack):
+    """the framework class whose member the app calls and this Android lacks, or None. Only the OWNER of the missing method
+    or field counts: the first version also matched a parameter type, so a missing app constructor taking a Context
+    ("NoSuchMethodError: 'void w.g.<init>(android.content.Context)'") was reported as a phone maker's API."""
+    for line in stack.splitlines():
+        if not re.search(r"(NoSuchMethodError|IncompatibleClassChangeError|NoSuchFieldError)", line): continue
+        for pat in (r"'(?:[\w$.\[\]]+ )(android\.[\w$.]+?)\.[\w$<>]+\(",            # 'void android.x.Y.m(...)'
+                    r"(?:Error|Exception): (android\.[\w$.]+): (?:method|field) ",   # android.x.Y: method 'void m()' not found
+                    r"(?:Found (?:interface|class) |Class |Method )'?(?:[\w$.\[\]]+ )?(android\.[\w$.]+?)(?:\.[\w$<>]+\(|[ ,]|$)"):
+            m = re.search(pat, line)
+            if m and not m.group(1).startswith(("android.support.", "android.arch.")): return m.group(1)
+    return None
+
+def newer_framework_class(stack):
+    """an android.* class the APP carries (its frames have no line numbers, unlike the real framework's) because this
+    Android version does not have it: e.g. android.app.appfunctions.AppFunctionService (Android 16) in Forkyz."""
+    for m in re.finditer(r"\n\s*at (android\.[\w$]+(?:\.[\w$]+)*)\.[\w$<>]+\(Unknown Source\)", stack):
+        c = m.group(1)
+        if not c.startswith(("android.support.", "android.arch.")) and "$$robo$$" not in c: return c
+    return None
+
 def out_of_context(scenarios, results):
     """A smoke run opens EVERY activity directly, with an empty Intent. An internal (not exported) activity normally
     gets extras from the app's own screens (a chat id, a message), and a library's activity (com.facebook.FacebookActivity)
@@ -1131,6 +1180,21 @@ def out_of_context(scenarios, results):
                           "app. Here that app is simulated and answers nothing, so this is most likely a simulator limit: check it "
                           "on the emulator (its image has the real Play services).\n") + st
     for s, r in zip(scenarios, results):
+        st = r.get("stack") or ""
+        if s.get("_disabled") and r.get("status") in ("FAIL", "WARN") and "class not found in app code" in st:
+            # Forkyz: com.google.android.gms.metadata.ModuleDependencies is declared disabled and has no class: a
+            # declaration Play services reads, nothing that runs on a phone either
+            r["status"] = "SKIP"; r["category"] = "declaration-only"
+            r["stack"] = ("Declared in the manifest with android:enabled=\"false\" and its class is not in the app: only a declaration "
+                          "(Play services reads such entries), nothing that runs on a phone. Not a tool or app problem.\n") + st
+            continue
+        nf = newer_framework_class(st) if r.get("status") in ("FAIL", "WARN") and not s["name"].startswith(("app_start", "activity")) else None
+        if nf:
+            r["status"] = "SKIP"; r["category"] = "newer-android"
+            r["stack"] = (f"This component is built on {nf}, which this Android version does not have (the app carries its own copy, "
+                          "which only works on a newer Android). The system starts it only on Android versions that have it, so on this "
+                          "version nothing runs it. Run with a newer --api to test it.\n") + st
+            continue
         if s.get("_ime_no_meta") and r.get("status") in ("PASS", "WARN"):
             # measured 2026-12-10 (com.ogen.hebkbd): draws fine here, but the emulator's InputMethodManagerService logs
             # "No android.view.im meta-data" and never lists it: no user can enable this keyboard
@@ -1138,10 +1202,10 @@ def out_of_context(scenarios, results):
             r["stack"] = ("The keyboard draws, but its service has no <meta-data android:name=\"android.view.im\" "
                           "android:resource=\"@xml/method\"/>. Android refuses to load such a keyboard (\"No android.view.im "
                           "meta-data\"): it never appears in Settings > Languages & input, so no user can turn it on.\n") + (r.get("stack") or "")
-        m = re.search(r"(NoSuchMethodError|IncompatibleClassChangeError|NoSuchFieldError): [^\n]*?'?(?:[\w$.\[\]]+ )?(android\.[\w$.]+)", r.get("stack") or "")
+        m = vendor_api(r.get("stack") or "")
         if r.get("status") == "FAIL" and m and "vendor-api" not in (r.get("stack") or "")[:200]:
             r["category"] = "vendor-api"
-            r["stack"] = (f"The app calls {m.group(2)}, which stock Android (this run's API level) does not have in that form. Usually the "
+            r["stack"] = (f"The app calls {m}, which stock Android (this run's API level) does not have in that form. Usually the "
                           "APK was taken from one phone maker's firmware (e.g. com.sprd = Spreadtrum/Unisoc ROM) or uses a hidden API: "
                           "on other phones it fails the same way. Not a tool problem.\n") + (r.get("stack") or "")
         if r.get("status") != "FAIL" or r.get("category") not in ("exception", None): continue
