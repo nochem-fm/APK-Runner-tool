@@ -38,6 +38,8 @@ The emulator's system image can be plain AOSP Android.
   falls back to android-v1. Steps: `docs/ANDROID_RELEASE.md`.
 - `samples/arm64only.apk` (good.apk with an ARM-only native library): CI checks that the default image refuses it with
   the hint, and a new CI job runs it on the google_apis image from android-v1.
+- `assert_toast` waits up to 1.5 s (`-Dapkrun.toastwait`) for a toast that a background thread posts late, and a
+  thread waiting for a lock counts as still working. CI on main had missed ChargeGuard's "root granted" toast.
 
 ## 1.1.21 (2026-12-12)
 
