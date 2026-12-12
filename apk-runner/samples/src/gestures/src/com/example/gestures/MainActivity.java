@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
         if(Math.abs(vx)>Math.abs(vy)){ set("swiped"); startActivity(new Intent(MainActivity.this, SwipedActivity.class)); return true; } return false; }});
     TextView area=new TextView(this); area.setText("Swipe area");
     area.setOnTouchListener(new View.OnTouchListener(){ public boolean onTouch(View v, MotionEvent e){ return gd.onTouchEvent(e); }});
-    root.addView(area, new LinearLayout.LayoutParams(-1, 500));
+    root.addView(area, new LinearLayout.LayoutParams(-1, 380));   // 500 before the Blue button: the page keeps its height
     ScrollView sv=new ScrollView(this); LinearLayout list=new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL);
     for(int i=0;i<40;i++){ TextView r=new TextView(this); r.setText("row "+i); list.addView(r, new LinearLayout.LayoutParams(-1, 60)); }
     sv.addView(list);

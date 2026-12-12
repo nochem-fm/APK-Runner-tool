@@ -1250,7 +1250,7 @@ public class Harness {
                     // Gesher counts 30 changed pixels as a click's effect on a desktop window; here a text caret alone changes
                     // ~100 (good.apk's EditText), so 0.2% of the screen, as the emulator backend, with 30 as the floor.
                     int ch = (pre != null && lastBmp != pre && lastBmpOwner == activity) ? changedPixels(pre, lastBmp) : -1;
-                    if (ch >= Math.max(30, lastBmp.getWidth() * lastBmp.getHeight() / 500)) r.append(String.format("same text, but the picture changed (%.1f%% of the screen: e.g. colors, selection, theme)",
+                    if (ch >= 0 && ch >= Math.max(30, lastBmp.getWidth() * lastBmp.getHeight() / 500)) r.append(String.format("same text, but the picture changed (%.1f%% of the screen: e.g. colors, selection, theme)",
                             100.0 * ch / (lastBmp.getWidth() * lastBmp.getHeight())));
                     else r.append("no visible effect");
                 }
