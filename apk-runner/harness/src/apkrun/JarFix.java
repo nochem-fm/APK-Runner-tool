@@ -216,13 +216,15 @@ public class JarFix {
             slots[i] = slot; slot += at[i].getSize();
             String d = at[i].getDescriptor();
             if (d.equals("Ljava/lang/Class;") && cls < 0) cls = i;
+            else if (d.equals("Ljava/lang/String;") && name >= 0 && thiz < 0 && m.name.equals("invoke")) { thiz = name; name = i; }   // (receiver narrowed to String, name)
             else if (d.equals("Ljava/lang/String;") && name < 0 && m.name.equals("invoke")) name = i;
             else if (d.equals("[Ljava/lang/Object;") && arr < 0) arr = i;
-            else if (d.equals("Ljava/lang/Object;") && thiz < 0 && m.name.equals("invoke")) thiz = i;
+            // the receiver: R8 narrows Object to the one type every caller passes
+            else if (at[i].getSort() == Type.OBJECT && thiz < 0 && m.name.equals("invoke")) thiz = i;
             else return false;
         }
         if (cls < 0 || (m.name.equals("invoke") && name < 0)) return false;
-        if (rt.getSort() != Type.VOID && !rt.getDescriptor().equals("Ljava/lang/Object;")) return false;
+        if (rt.getSort() != Type.VOID && rt.getSort() != Type.OBJECT && rt.getSort() != Type.ARRAY) return false;
         InsnList l = new InsnList();
         l.add(new VarInsnNode(Opcodes.ALOAD, slots[cls]));
         if (m.name.equals("invoke")) {
@@ -235,7 +237,10 @@ public class JarFix {
             ? "(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;"
             : "(Ljava/lang/Class;[Ljava/lang/Object;)Ljava/lang/Object;", false));
         if (rt.getSort() == Type.VOID) { l.add(new InsnNode(Opcodes.POP)); l.add(new InsnNode(Opcodes.RETURN)); }
-        else l.add(new InsnNode(Opcodes.ARETURN));
+        else {   // R8 narrows the Object result too, when every caller casts it
+            if (!rt.getDescriptor().equals("Ljava/lang/Object;")) l.add(new TypeInsnNode(Opcodes.CHECKCAST, rt.getInternalName()));
+            l.add(new InsnNode(Opcodes.ARETURN));
+        }
         m.instructions.clear(); m.tryCatchBlocks.clear(); m.localVariables = null;
         m.instructions.add(l); m.maxStack = 4; m.maxLocals = Math.max(m.maxLocals, slot);
         return true;
@@ -567,7 +572,7 @@ public class JarFix {
         //    nothing and add/set/clearHiddenApiExemptions answer true, as they do on a phone after the bypass; invoke,
         //    newInstance, getDeclaredMethods and the rest call apkrun.HiddenApiJvm, which does the same by reflection
         //    (Neo Store's Application calls HiddenApiBypass.invoke).
-        List<String> bypassFixed = new ArrayList<>();
+        List<String> bypassFixed = new ArrayList<>(), bypassLeft = new ArrayList<>();
         byte[] hb = res.get("org/lsposed/hiddenapibypass/HiddenApiBypass.class");
         if (hb != null) try {
             ClassNode cn = node(hb);
@@ -596,6 +601,9 @@ public class JarFix {
                 m.maxStack = 1;
                 bypassFixed.add(m.name);
             }
+            for (MethodNode m : cn.methods)
+                if ((m.access & Opcodes.ACC_STATIC) != 0 && !m.name.startsWith("<") && !bypassFixed.contains(m.name) && !bypassFixed.contains(m.name + m.desc))
+                    bypassLeft.add(m.name + m.desc);
             if (!bypassFixed.isEmpty()) { ClassWriter w = new ClassWriter(0); cn.accept(w); res.put("org/lsposed/hiddenapibypass/HiddenApiBypass.class", w.toByteArray()); }
         } catch (Throwable t) { bypassFixed.clear(); }
         // 7. max stack: dex2jar sometimes declares a max stack smaller than a block of the method needs (Compose's
@@ -652,7 +660,7 @@ public class JarFix {
                 + ",\"max_stack_fixed\":" + maxFixed.size() + ",\"max_stack_examples\":" + js(maxFixed)
                 + ",\"relocated_from_kotlin\":" + moved.size() + ",\"relocated_examples\":" + js(new ArrayList<>(moved.keySet()))
                 + ",\"play_services_check\":" + gmsFixed.size()
-                + ",\"hidden_api_bypass\":" + !bypassFixed.isEmpty() + ",\"hidden_api_methods\":" + js(bypassFixed)
+                + ",\"hidden_api_bypass\":" + !bypassFixed.isEmpty() + ",\"hidden_api_methods\":" + js(bypassFixed) + ",\"hidden_api_left\":" + js(bypassLeft)
                 + ",\"constructors_added\":" + ctorAdded.size() + ",\"constructor_examples\":" + js(ctorAdded)
                 + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
     }

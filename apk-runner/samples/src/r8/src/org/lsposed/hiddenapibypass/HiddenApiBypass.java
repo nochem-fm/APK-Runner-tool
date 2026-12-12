@@ -15,6 +15,11 @@ public final class HiddenApiBypass {
         return null;
     }
     /** as R8 leaves it when every caller passes no constructor arguments: the Object... parameter is gone */
+    /** as R8 leaves it when every caller passes a String receiver and casts the result to String */
+    public static String invoke(Class<?> clazz, String thiz, String methodName) {
+        if (ART_OFFSET > 0) return methodName;
+        return null;
+    }
     public static Object newInstance(Class<?> clazz) {
         if (ART_OFFSET > 0) return clazz;
         return null;
