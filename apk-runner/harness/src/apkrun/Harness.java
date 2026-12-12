@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.IInterface;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
@@ -43,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -270,6 +272,35 @@ public class Harness {
         }
     }
 
+    /** Fake answers the app really received in this scenario: "service.method" -> calls. A stub answers 0/false/null, so a
+     *  PASS that went through one rests on the simulation (Gesher lists the stand-in methods each app called, for the same
+     *  reason). Static: the binder registry outlives one Harness instance; cleared at the start of each scenario. */
+    static final Map<String, Integer> FAKE_CALLS = Collections.synchronizedMap(new LinkedHashMap<>());
+
+    static IInterface recordingStub(String service, Class<?> iface) {
+        java.lang.reflect.InvocationHandler h = (proxy, m, args) -> {
+            switch (m.getName()) {
+                case "hashCode": if (m.getParameterCount() == 0) return System.identityHashCode(proxy); break;
+                case "equals": if (m.getParameterCount() == 1) return proxy == args[0]; break;
+                case "toString": if (m.getParameterCount() == 0) return "apkrun stub " + service; break;
+                case "asBinder": return null;   // as Robolectric's own null proxy
+                default: break;
+            }
+            FAKE_CALLS.merge(service + "." + m.getName(), 1, Integer::sum);
+            Class<?> r = m.getReturnType();
+            if (!r.isPrimitive() || r == void.class) return null;
+            if (r == boolean.class) return false;
+            if (r == char.class) return (char) 0;
+            if (r == long.class) return 0L;
+            if (r == float.class) return 0f;
+            if (r == double.class) return 0d;
+            if (r == byte.class) return (byte) 0;
+            if (r == short.class) return (short) 0;
+            return 0;
+        };
+        return (IInterface) java.lang.reflect.Proxy.newProxyInstance(iface.getClassLoader(), new Class<?>[]{iface}, h);
+    }
+
     static List<String> stubServices() {
         List<String> added = new ArrayList<>();
         if (System.getenv("APKRUN_NO_SERVICE_STUBS") != null) return added;
@@ -277,17 +308,30 @@ public class Harness {
             Class<?> ssm = org.robolectric.shadows.ShadowServiceManager.class;
             java.lang.reflect.Field mf = ssm.getDeclaredField("binderServices"); mf.setAccessible(true);
             @SuppressWarnings("unchecked") Map<String, Object> map = (Map<String, Object>) mf.get(null);
-            java.lang.reflect.Method add = ssm.getDeclaredMethod("addBinderServiceIfClassExists", Map.class, String.class, String.class);
-            add.setAccessible(true);
+            java.lang.reflect.Method add = ssm.getDeclaredMethod("addBinderService", String.class, Class.class, IInterface.class);
             for (String[] sv : SERVICE_STUBS) {
                 if (map.containsKey(sv[0])) continue;
-                add.invoke(null, map, sv[0], sv[1]);
+                Class<?> iface;
+                try { iface = Class.forName(sv[1]); } catch (ClassNotFoundException notOnThisApi) { continue; }
+                add.invoke(null, sv[0], iface, recordingStub(sv[0], iface));
                 if (map.containsKey(sv[0])) added.add(sv[0]);
             }
         } catch (Throwable t) {
             added.add("(could not add: " + t + ")");
         }
         return added;
+    }
+
+    /** Play services client code that bound to the Play services app: here that app is simulated and never answers. */
+    static List<String> playServicesBindings() {
+        List<String> out = new ArrayList<>();
+        try {
+            for (Object c : Shadows.shadowOf(RuntimeEnvironment.getApplication()).getBoundServiceConnections()) {
+                String n = c.getClass().getName();
+                if (n.startsWith("com.google.android.gms.") || n.startsWith("com.google.firebase.")) out.add(n);
+            }
+        } catch (Throwable ignore) { }
+        return out;
     }
 
     @Test
@@ -306,6 +350,7 @@ public class Harness {
             Application app = RuntimeEnvironment.getApplication();
             events.add("Application ready: " + app.getClass().getName());
             for (String r : StartupProviders.REPORT) events.add("NOTE: " + r);
+            FAKE_CALLS.clear();
             phoneFeatures(app);
             deviceAbis();
             playServices(app);
@@ -342,6 +387,9 @@ public class Harness {
             if (root != t) events.add("ROOT CAUSE " + root.getClass().getName() + ": " + root.getMessage());
         }
         try { collect(); } catch (Throwable ignore) { }
+        List<String> fake = new ArrayList<>();
+        synchronized (FAKE_CALLS) { for (Map.Entry<String, Integer> e : FAKE_CALLS.entrySet()) fake.add(e.getKey() + (e.getValue() > 1 ? " x" + e.getValue() : "")); }
+        for (String b : playServicesBindings()) fake.add("Play services binding " + b + " (never answered)");
 
         JsonObject res = new JsonObject();
         res.addProperty("name", name);
@@ -356,6 +404,7 @@ public class Harness {
         res.add("toasts", GSON.toJsonTree(toasts));
         if (!screenshots.isEmpty()) res.add("screenshots", GSON.toJsonTree(screenshots));
         if (!notes.isEmpty()) res.add("notes", GSON.toJsonTree(notes));
+        if (!fake.isEmpty()) res.add("fake_answers", GSON.toJsonTree(fake));
         List<String> logs = new ArrayList<>();
         try {
             for (ShadowLog.LogItem l : ShadowLog.getLogs()) {

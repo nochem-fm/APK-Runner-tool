@@ -72,7 +72,7 @@
    }
   },
   {
-   "name": "simapp: sim_demo scenarios (root, telephony, network; one MUST FAIL)",
+   "name": "simapp: sim_demo scenarios (root, telephony, network, a fake service answer; one MUST FAIL)",
    "args": [
     "run",
     "samples/simapp.apk",
@@ -81,8 +81,12 @@
     "apkrun-report/simapp-sim_demo"
    ],
    "report": "simapp-sim_demo",
+   "report_contains": [
+    "FAKE ANSWERS (simulated, not a phone's): consumer_ir.hasIrEmitter",
+    "FAKE ANSWERS: 1 scenario(s)"
+   ],
    "expect": {
-    "pass": 5,
+    "pass": 6,
     "fail": 1,
     "warn": 0
    }

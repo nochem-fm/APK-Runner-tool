@@ -86,5 +86,22 @@ class RunTimeoutTest(unittest.TestCase):
         self.assertEqual(A.run_timeout(plain + ex, 60), 60)
 
 
+class PackedTest(unittest.TestCase):
+    def test_packed_failures_become_skip(self):
+        sc = [{"name": "app_start", "_packer": "360 Jiagu", "steps": [{"op": "launch"}]},
+              {"name": "activity x", "_packer": "360 Jiagu", "steps": [{"op": "launch", "activity": "a.X"}]}]
+        res = [{"name": "app_start", "status": "FAIL", "category": "app_start", "stack": "ClassNotFoundException: a.App"},
+               {"name": "activity x", "status": "PASS"}]
+        A.out_of_context(sc, res)
+        self.assertEqual(res[0]["status"], "SKIP"); self.assertEqual(res[0]["category"], "packed")
+        self.assertIn("does not unpack", res[0]["stack"]); self.assertIn("ClassNotFoundException", res[0]["stack"])
+        self.assertEqual(res[1]["status"], "PASS")
+
+    def test_unpacked_failure_stays(self):
+        res = [{"name": "app_start", "status": "FAIL", "category": "app_start", "stack": "x"}]
+        A.out_of_context([{"name": "app_start", "_packer": "", "steps": []}], res)
+        self.assertEqual(res[0]["status"], "FAIL")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -415,7 +415,8 @@ def prepare(apk, args):
         abis = sorted({n.split("/")[1] for n in libs})
         man["native_libs"] = {"abis": abis, "files": libs[:40], "count": len(libs)}
         sys.path.insert(0, os.path.join(ROOT, "py")); import engine
-        man["device_first"] = engine.classify(libs)   # Flutter/Unity/React Native/... or ARM-only: the emulator tells more
+        # Flutter/Unity/React Native/..., a packer's shell, or ARM-only: the emulator tells more
+        man["device_first"] = engine.classify(engine.names(apk), engine.dex_markers(apk))
         man["converter"] = conv
         man["prepare_seconds"] = round(time.time() - t0, 1)
         man["notes"] = notes
@@ -425,7 +426,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 21   # bump when prepare() output changes, so cached work dirs are rebuilt (21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 22   # bump when prepare() output changes, so cached work dirs are rebuilt (22: packer detection; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -733,7 +734,8 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
         sc.append({"name": f"provider {short(p['name'], pkg)}", "steps": [{"op": "provider", "class": p["name"], "authority": auth}]})
     if only:
         sc = [s for s in sc if re.search(only, s["name"])]
-    for s in sc: s["_pkg"] = pkg
+    packed = (meta.get("device_first") or {}).get("packer") or ""
+    for s in sc: s["_pkg"] = pkg; s["_packer"] = packed
     return sc
 
 # ------------------------------------------------------------------ execution
@@ -1001,6 +1003,17 @@ def out_of_context(scenarios, results):
     gets extras from the app's own screens (a chat id, a message), and a library's activity (com.facebook.FacebookActivity)
     needs that library's setup. Their crash on an empty Intent is not what a user meets: report WARN, not FAIL, and say why
     (measured 2026-12-10: btchat ChatActivity NPE on a null chat id, MailPush ViewerActivity, Facebook app id)."""
+    packed = next((s.get("_packer") for s in scenarios if s.get("_packer")), "")
+    if packed:
+        # the real code is encrypted and unpacked by a native shell at start (Gesher 0084/0086/0095: Ijiami, Jiagu); the JVM
+        # runs only the stub, so a failure here says nothing about the app. Not a FAIL, and nothing is bypassed.
+        for r in results:
+            if r.get("status") == "FAIL":
+                r["status"] = "SKIP"; r["category"] = "packed"
+                r["stack"] = (f"The app is packed with {packed}: its real code is encrypted and only a native shell unpacks it "
+                              "when the app starts, which cannot run on the host JVM. This failure is the stub's, not the app's "
+                              "(SKIP). apkrun does not unpack or bypass the protection. Use the emulator: apkrun android run ... "
+                              "--explore 25.\n") + (r.get("stack") or "")
     nat = next((r for r in results if r.get("category") == "app_start" and r.get("status") == "FAIL"
                 and re.search(r"UnsatisfiedLinkError|no \S+ in java\.library\.path", r.get("stack") or "")), None)
     if nat:
@@ -1065,6 +1078,15 @@ def out_of_context(scenarios, results):
                        "data. The crash below is real app code, but a user can only hit it if some path opens this screen without that data. "
                        "Check the real flow (emulator --explore).\n") + stack)
 
+def fake_answers(results):
+    """every simulated call of the run, once ("netstats.getMobileIfaces"), without the per-scenario counts"""
+    seen = []
+    for r in results:
+        for f in r.get("fake_answers") or []:
+            k = re.sub(r" x\d+$", "", f)
+            if k not in seen: seen.append(k)
+    return seen
+
 def short_trace(lines):
     """keep app/android frames, drop robolectric/junit/jdk plumbing (full trace stays in report.json)."""
     noise = ("org.robolectric.", "org.junit.", "apkrun.Harness", "java.base/", "jdk.internal.", "sun.reflect.")
@@ -1102,6 +1124,8 @@ def render(meta, results, api, locale, dur, mode):
                      "(a server, a service, hardware). Check the same screen in the emulator.")
         elif r.get("status") == "WARN":
             L.append("       ^ probably a Robolectric limitation, not an app bug (no app code in the failing frame). Verify on a device before trusting or dismissing.")
+        if r.get("fake_answers"):
+            L.append("       FAKE ANSWERS (simulated, not a phone's): " + " | ".join(r["fake_answers"][:10]) + (" ..." if len(r["fake_answers"]) > 10 else ""))
         if r.get("shell_commands"):
             L.append("       simulated shell (recorded, NOT executed): " + " | ".join(r["shell_commands"][:12]))
         for n in r.get("notes", []): L.append("       NOTE: " + n)
@@ -1117,6 +1141,12 @@ def render(meta, results, api, locale, dur, mode):
               "Run the same command again with --resume: only these run, the results above are kept."]
     L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn (simulator limit or out of context, check manually), {S - NR} skipped (native code)" + (f", {NR} NOT RUN (time limit: add --resume)" if NR else "") + f"   total {len(results)}   wall {dur:.1f}s",
           "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
+    fake = fake_answers(results)
+    if fake:
+        L.append(f"FAKE ANSWERS: {sum(1 for r in results if r.get('fake_answers'))} scenario(s) got answers from simulated system "
+                 "services (0, false or null: a phone with nothing to report) or bound Play services, which never answers here. "
+                 "A PASS of those scenarios rests on that simulation: check them on the emulator. Called: " + ", ".join(fake[:15])
+                 + (" ..." if len(fake) > 15 else ""))
     allsh = meta.get("_shell_all") or []
     if allsh:
         L.append(f"SIMULATED ROOT/SHELL: the app ran {len(allsh)} shell command(s) through the fake su/shell (recorded, NOT executed): "
