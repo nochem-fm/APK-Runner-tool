@@ -1,107 +1,136 @@
 {
-  "_comment": "Expected results of the sample apps on Robolectric (API 34). If a change to the tool changes a count ON PURPOSE, update the number here in the same PR and say why in the PR description.",
-  "runs": [
-    {
-      "name": "good: smoke + explore + screens",
-      "args": [
-        "smoke",
-        "samples/good.apk",
-        "--locale",
-        "he",
-        "--screens",
-        "--explore"
-      ],
-      "report": "good",
-      "expect": {
-        "pass": 7,
-        "fail": 0,
-        "warn": 0
-      },
-      "min_screens": 14
-    },
-    {
-      "name": "gestures: smoke + explore + screens",
-      "args": [
-        "smoke",
-        "samples/gestures.apk",
-        "--locale",
-        "he",
-        "--screens",
-        "--explore"
-      ],
-      "report": "gestures",
-      "expect": {
-        "pass": 5,
-        "fail": 0,
-        "warn": 0
-      },
-      "min_screens": 13
-    },
-    {
-      "name": "simapp: smoke + explore + screens",
-      "args": [
-        "smoke",
-        "samples/simapp.apk",
-        "--locale",
-        "he",
-        "--screens",
-        "--explore"
-      ],
-      "report": "simapp",
-      "expect": {
-        "pass": 4,
-        "fail": 0,
-        "warn": 0
-      },
-      "min_screens": 3
-    },
-    {
-      "name": "launcher: LauncherApps knows the installed apps (Nova Launcher)",
-      "args": [
-        "run",
-        "samples/launcher.apk",
-        "scenarios/launcher.json",
-        "--out",
-        "apkrun-report/launcher"
-      ],
-      "report": "launcher",
-      "expect": {
-        "pass": 1,
-        "fail": 0,
-        "warn": 0
-      }
-    },
-    {
-      "name": "simapp: sim_demo scenarios (root, telephony, network; one MUST FAIL)",
-      "args": [
-        "run",
-        "samples/simapp.apk",
-        "scenarios/sim_demo.json",
-        "--out",
-        "apkrun-report/simapp-sim_demo"
-      ],
-      "report": "simapp-sim_demo",
-      "expect": {
-        "pass": 5,
-        "fail": 1,
-        "warn": 0
-      }
-    },
-    {
-      "name": "broken: smoke must find the 2 planted bugs",
-      "args": [
-        "smoke",
-        "samples/broken.apk",
-        "--locale",
-        "he"
-      ],
-      "report": "broken",
-      "expect": {
-        "pass": 2,
-        "fail": 2,
-        "warn": 0,
-        "skip": 1
-      }
-    }
-  ]
+ "_comment": "Expected results of the sample apps on Robolectric (API 34). If a change to the tool changes a count ON PURPOSE, update the number here in the same PR and say why in the PR description.",
+ "runs": [
+  {
+   "name": "good: smoke + explore + screens",
+   "args": [
+    "smoke",
+    "samples/good.apk",
+    "--locale",
+    "he",
+    "--screens",
+    "--explore"
+   ],
+   "report": "good",
+   "expect": {
+    "pass": 7,
+    "fail": 0,
+    "warn": 0
+   },
+   "min_screens": 14
+  },
+  {
+   "name": "gestures: smoke + explore + screens",
+   "args": [
+    "smoke",
+    "samples/gestures.apk",
+    "--locale",
+    "he",
+    "--screens",
+    "--explore"
+   ],
+   "report": "gestures",
+   "expect": {
+    "pass": 5,
+    "fail": 0,
+    "warn": 0
+   },
+   "min_screens": 13
+  },
+  {
+   "name": "simapp: smoke + explore + screens",
+   "args": [
+    "smoke",
+    "samples/simapp.apk",
+    "--locale",
+    "he",
+    "--screens",
+    "--explore"
+   ],
+   "report": "simapp",
+   "expect": {
+    "pass": 4,
+    "fail": 0,
+    "warn": 0
+   },
+   "min_screens": 3
+  },
+  {
+   "name": "launcher: LauncherApps knows the installed apps (Nova Launcher)",
+   "args": [
+    "run",
+    "samples/launcher.apk",
+    "scenarios/launcher.json",
+    "--out",
+    "apkrun-report/launcher"
+   ],
+   "report": "launcher",
+   "expect": {
+    "pass": 1,
+    "fail": 0,
+    "warn": 0
+   }
+  },
+  {
+   "name": "simapp: sim_demo scenarios (root, telephony, network; one MUST FAIL)",
+   "args": [
+    "run",
+    "samples/simapp.apk",
+    "scenarios/sim_demo.json",
+    "--out",
+    "apkrun-report/simapp-sim_demo"
+   ],
+   "report": "simapp-sim_demo",
+   "expect": {
+    "pass": 5,
+    "fail": 1,
+    "warn": 0
+   }
+  },
+  {
+   "name": "broken: smoke must find the 2 planted bugs",
+   "args": [
+    "smoke",
+    "samples/broken.apk",
+    "--locale",
+    "he"
+   ],
+   "report": "broken",
+   "expect": {
+    "pass": 2,
+    "fail": 2,
+    "warn": 0,
+    "skip": 1
+   }
+  },
+  {
+   "name": "gms: simulated Play services (check answers SUCCESS; a crash inside Firebase code is a WARN)",
+   "args": [
+    "smoke",
+    "samples/gms.apk"
+   ],
+   "report": "gms",
+   "expect": {
+    "pass": 2,
+    "fail": 0,
+    "warn": 1
+   }
+  },
+  {
+   "name": "gms: scenario sees Play services ready",
+   "args": [
+    "run",
+    "samples/gms.apk",
+    "scenarios/gms.json",
+    "--out",
+    "apkrun-report/gms-scen"
+   ],
+   "report": "gms-scen",
+   "expect": {
+    "pass": 1,
+    "fail": 0,
+    "warn": 0
+   }
+  }
+ ]
 }

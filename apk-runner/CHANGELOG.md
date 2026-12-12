@@ -4,6 +4,16 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.12 (2026-12-11)
+
+- **Simulated Google Play services**: a phone has the Play services and Play Store apps, Robolectric had neither, so
+  apps took their "no Play services" path. Now both are registered as installed (Play services 24.39), and the
+  availability check (`GoogleApiAvailability(Light)` / `GooglePlayServicesUtil(Light).isGooglePlayServicesAvailable`)
+  answers SUCCESS (JarFix fix 8; apps with obfuscated names keep the original check). Calls into Play services still
+  get no answer here, so a FAIL whose crash starts inside `com.google.android.gms` or `com.google.firebase` code is now
+  a WARN of category `play-services` that says to check it on the emulator (which has the real Play services).
+  `--no-gms-fake` simulates a phone without Play services. New sample `gms.apk` with `scenarios/gms.json`.
+
 ## 1.1.11 (2026-12-11)
 
 - **System services a phone has**: Robolectric answered `getSystemService()` with null for 13 services that a phone

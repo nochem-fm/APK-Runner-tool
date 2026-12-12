@@ -242,6 +242,34 @@ public class Harness {
             {"grammatical_inflection", "android.app.IGrammaticalInflectionManager"},
     };
 
+    /** A phone has the Play services and Play Store apps. Robolectric has neither, so an app that asks the package manager
+     *  for them (version, enabled) took its "no Play services" path. They are registered as installed, enabled apps with
+     *  a recent version; their services still answer nothing here. JarFix (fix 8) makes the availability check answer
+     *  SUCCESS. Off with APKRUN_NO_GMS_FAKE=1 (a phone without Play services). */
+    private void playServices(Application app) {
+        if (System.getenv("APKRUN_NO_GMS_FAKE") != null) return;
+        boolean uses;
+        try { Class.forName("com.google.android.gms.common.GoogleApiAvailabilityLight", false, app.getClassLoader()); uses = true; }
+        catch (Throwable t) { uses = false; }
+        try {
+            org.robolectric.shadows.ShadowPackageManager spm = Shadows.shadowOf(app.getPackageManager());
+            String[][] pk = {{"com.google.android.gms", "243934000", "24.39.34 (190400-123456789)"}, {"com.android.vending", "84261310", "42.6.13-31"}};
+            for (String[] p : pk) {
+                try { app.getPackageManager().getPackageInfo(p[0], 0); continue; } catch (Throwable notInstalled) { }
+                android.content.pm.PackageInfo pi = new android.content.pm.PackageInfo();
+                pi.packageName = p[0]; pi.versionCode = Integer.parseInt(p[1]); pi.versionName = p[2];
+                pi.applicationInfo = new android.content.pm.ApplicationInfo();
+                pi.applicationInfo.packageName = p[0]; pi.applicationInfo.enabled = true;
+                pi.applicationInfo.flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM | android.content.pm.ApplicationInfo.FLAG_INSTALLED;
+                spm.installPackage(pi);
+            }
+            if (uses) events.add("NOTE: simulated Google Play services 24.39 and Play Store: the availability check answers SUCCESS, "
+                    + "but calls into Play services (location, sign-in, push token, ...) get no answer here. The emulator has the real ones.");
+        } catch (Throwable t) {
+            events.add("NOTE: could not register Play services: " + t);
+        }
+    }
+
     static List<String> stubServices() {
         List<String> added = new ArrayList<>();
         if (System.getenv("APKRUN_NO_SERVICE_STUBS") != null) return added;
@@ -280,6 +308,7 @@ public class Harness {
             for (String r : StartupProviders.REPORT) events.add("NOTE: " + r);
             phoneFeatures(app);
             deviceAbis();
+            playServices(app);
             List<String> stubs = stubServices();
             if (System.getenv("APKRUN_PROBE_SERVICES") != null) events.add("NOTE: services added as empty stubs: " + stubs);
             if (System.getenv("APKRUN_PROBE_SERVICES") != null) events.add("NOTE: services missing here: " + String.join(", ", missingServices(app)));

@@ -229,6 +229,31 @@ public class JarFix {
             }
             res.clear(); res.putAll(res2);
         }
+        // 8. Google Play services: its availability check looks for the Play services app and Google's signature on it,
+        //    which no simulator has, so every app that needs Play services took its "please install Play services" path
+        //    (or crashed on it) although a phone has them. The check now answers SUCCESS (0) unless the environment
+        //    variable APKRUN_NO_GMS_FAKE is set at run time; the original code runs then. Only unobfuscated class names.
+        List<String> gmsFixed = new ArrayList<>();
+        for (String cls : new String[]{"com/google/android/gms/common/GoogleApiAvailability", "com/google/android/gms/common/GoogleApiAvailabilityLight",
+                "com/google/android/gms/common/GooglePlayServicesUtil", "com/google/android/gms/common/GooglePlayServicesUtilLight"}) {
+            byte[] b = res.get(cls + ".class");
+            if (b == null) continue;
+            try {
+                ClassNode cn = node(b); boolean changed = false;
+                for (MethodNode m : cn.methods) {
+                    if (!m.name.equals("isGooglePlayServicesAvailable") || !m.desc.startsWith("(Landroid/content/Context;")
+                            || !m.desc.endsWith(")I") || m.instructions.size() == 0) continue;
+                    InsnList pre = new InsnList(); LabelNode orig = new LabelNode();
+                    pre.add(new LdcInsnNode("APKRUN_NO_GMS_FAKE"));
+                    pre.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "java/lang/System", "getenv", "(Ljava/lang/String;)Ljava/lang/String;", false));
+                    pre.add(new JumpInsnNode(Opcodes.IFNONNULL, orig));
+                    pre.add(new InsnNode(Opcodes.ICONST_0)); pre.add(new InsnNode(Opcodes.IRETURN));
+                    pre.add(orig);
+                    m.instructions.insert(pre); m.maxStack = Math.max(m.maxStack, 1); changed = true;
+                }
+                if (changed) { ClassWriter w = new ClassWriter(0); cn.accept(w); res.put(cls + ".class", w.toByteArray()); gmsFixed.add(cls); }
+            } catch (Throwable t) { /* keep as is */ }
+        }
         // 7. max stack: dex2jar sometimes declares a max stack smaller than a block of the method needs (Compose's
         //    DerivedSnapshotState.currentRecord: NEW, DUP + 3 args with maxStack=3). With -Xverify:none the JVM does
         //    not reject the class but aborts the whole process later ("Internal Error (generateOopMap.cpp) Illegal
@@ -282,6 +307,7 @@ public class JarFix {
                 + ",\"version_bumped\":" + versionBumped.size() + ",\"version_examples\":" + js(versionBumped)
                 + ",\"max_stack_fixed\":" + maxFixed.size() + ",\"max_stack_examples\":" + js(maxFixed)
                 + ",\"relocated_from_kotlin\":" + moved.size() + ",\"relocated_examples\":" + js(new ArrayList<>(moved.keySet()))
+                + ",\"play_services_check\":" + gmsFixed.size()
                 + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
     }
 }

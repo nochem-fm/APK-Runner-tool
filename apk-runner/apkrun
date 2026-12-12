@@ -70,7 +70,7 @@ SDK_TO_KEY = {28: 9, 29: 10, 30: 11, 31: 12, 32: 32, 33: 13, 34: 14, 35: 15, 36:
 NOT_TESTED = [
     "real effect of root commands (su/iptables/pm are simulated: recorded, not executed)", "real telephony/SMS radio, audio output, TTS, media playback",
     "live GPU/animation/WebView/video frames (--screens gives static view-tree renders)", "arm64/armv7 native code (.so) - reported SKIP(native)",
-    "WebView content, accessibility service as run by the system, device admin", "Google Play Services; real network/Bluetooth/USB/Gemini calls",
+    "WebView content, accessibility service as run by the system, device admin", "Google Play Services (simulated as installed: its check answers SUCCESS, its services answer nothing); real network/Bluetooth/USB/Gemini calls",
 ]
 
 # framework log lines that appear in every run and say nothing about the app
@@ -425,7 +425,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 20   # bump when prepare() output changes, so cached work dirs are rebuilt (20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 21   # bump when prepare() output changes, so cached work dirs are rebuilt (21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -1023,6 +1023,17 @@ def out_of_context(scenarios, results):
                 r["stack"] = ("React Native app: its start-up loads native code through Facebook SoLoader (needs Android's "
                               "dex class loader and the Hermes/JSC engine), which the JVM cannot run. Robolectric cannot test it: "
                               "use the emulator (apkrun android run ... --explore 25).\n") + (r.get("stack") or "")
+    for r in results:
+        # the crash happened inside Google Play services / Firebase client code: that code talks to the Play services app,
+        # which is only simulated here (its check answers SUCCESS, its services answer nothing). The emulator has the real one.
+        st = r.get("stack") or ""
+        top = next((f for f in re.findall(r"\n\s*at ([\w$.]+)\(", st) if not f.startswith(("java.", "jdk.", "sun.", "kotlin.", "kotlinx.", "android.", "androidx.", "com.android.", "dalvik.", "org.robolectric.", "apkrun."))), "")
+        if r.get("status") == "FAIL" and r.get("category") in ("exception", "app_start", None) and top.startswith(("com.google.android.gms.", "com.google.firebase.")) \
+                and "APKRUN_NO_GMS_FAKE" not in os.environ:
+            r["status"] = "WARN"; r["category"] = "play-services"
+            r["stack"] = ("The crash is inside Google Play services / Firebase code (" + top + "), which works with the Play services "
+                          "app. Here that app is simulated and answers nothing, so this is most likely a simulator limit: check it "
+                          "on the emulator (its image has the real Play services).\n") + st
     for s, r in zip(scenarios, results):
         if s.get("_ime_no_meta") and r.get("status") in ("PASS", "WARN"):
             # measured 2026-12-10 (com.ogen.hebkbd): draws fine here, but the emulator's InputMethodManagerService logs
@@ -1249,6 +1260,7 @@ def main():
         if scen: p.add_argument("scenarios")
         p.add_argument("--api", type=int, default=34); p.add_argument("--locale", default=None, help="e.g. he (Hebrew, RTL)")
         p.add_argument("--screens", action="store_true", help="real rendering: save PNG screenshots (slower)"); p.add_argument("--timeout", type=int, default=None, help="whole-run limit in s (default: from the number of scenarios, at least 900)"); p.add_argument("--resume", action="store_true", help="keep the results of an earlier run of the same command and run only the missing scenarios"); p.add_argument("--xmx", default="2g"); p.add_argument("--out", default=None)
+        p.add_argument("--no-gms-fake", action="store_true", help="simulate a phone WITHOUT Google Play services (default: Play services present, its availability check answers SUCCESS)")
     s = sp.add_parser("setup"); s.add_argument("--api", type=int, nargs="*", default=[34])
     i = sp.add_parser("inspect"); i.add_argument("apk"); i.add_argument("--api", type=int, default=34); i.add_argument("--json", action="store_true"); i.add_argument("--out", default=None)
     m = sp.add_parser("smoke"); common(m); m.add_argument("--only", default=None, help="regex filter on scenario names")
@@ -1282,6 +1294,7 @@ def main():
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
         return {"setup": E.setup, "boot": E.boot, "status": E.status, "run": E.run, "stop": E.stop}[a.acmd](a)
     if a.cmd == "setup": setup(a.api); return 0
+    if getattr(a, "no_gms_fake", False): os.environ["APKRUN_NO_GMS_FAKE"] = "1"   # read by the harness and the patched check
     if a.cmd in ("inspect", "smoke", "run"): open_bundle(a)
     return {"inspect": cmd_inspect, "smoke": cmd_smoke, "run": cmd_run, "selftest": cmd_selftest}[a.cmd](a)
 
