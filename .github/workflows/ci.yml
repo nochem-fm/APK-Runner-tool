@@ -67,6 +67,7 @@ jobs:
         if: matrix.api == 34
         working-directory: apk-runner
         run: |
+          sudo apt-get update -qq   # the runner's package lists are stale: without this a mirror answered 404
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg python3-pil fonts-dejavu-core
           python3 apkrun smoke samples/gestures.apk --explore --video --out apkrun-report/gestures-video > /tmp/video.log 2>&1 || { tail -20 /tmp/video.log; exit 1; }
           python3 - <<'PY'
