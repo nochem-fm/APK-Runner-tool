@@ -129,6 +129,45 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  emulator-google-apis:
+    name: Emulator, google_apis image (release android-v1, ARM translation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      APKRUN_EMU_IMAGE: google_apis
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Emulator system libraries
+        run: |
+          LIBS=$(python3 -c "import sys; sys.path.insert(0, 'apk-runner/py'); import android_emu as E; print(E.APT_LIBS)")
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $LIBS e2fsprogs
+      - name: apkrun android setup and boot
+        working-directory: apk-runner
+        run: |
+          python3 apkrun android setup
+          start=$(date +%s)
+          for i in 1 2 3; do
+            set +e; python3 apkrun android boot --wait 240; rc=$?; set -e
+            if [ $rc -eq 0 ]; then echo "boot took $(( $(date +%s) - start )) s"; exit 0; fi
+            if [ $rc -ne 3 ]; then echo "boot failed (exit $rc)"; exit $rc; fi
+          done
+          exit 1
+      - name: ARM-only app installs and runs (ARM translation)
+        working-directory: apk-runner
+        run: |
+          python3 apkrun android status | grep '"image": "google_apis"'
+          python3 apkrun android run samples/arm64only.apk --explore 4 --tap-wait 4 --out apkrun-report/arm64only-gapis
+          grep "google_apis" apkrun-report/arm64only-gapis/report.txt | head -1
+      - name: Emulator log tail
+        if: failure()
+        run: tail -n 60 ~/apkrun-emulator.log || true
+
   emulator:
     name: Emulator (real Android 11, KVM)
     runs-on: ubuntu-24.04
@@ -239,6 +278,19 @@ jobs:
           cat /tmp/rc/recheck.md >> "$GITHUB_STEP_SUMMARY"
           grep -q "MainActivity.*tool: opens on the real device" /tmp/rc/recheck.md
           grep -q "CrashActivity.*app: fails on the real device too" /tmp/rc/recheck.md
+
+      - name: ARM-only app on the default image (no ARM translation)
+        working-directory: apk-runner
+        run: |
+          python3 apkrun android status | grep '"image"'
+          set +e
+          python3 apkrun android run samples/arm64only.apk --out apkrun-report/arm64only-default
+          rc=$?
+          set -e
+          test $rc -ne 0
+          grep "adb install" apkrun-report/arm64only-default/report.txt
+          grep -q "no ARM translation" apkrun-report/arm64only-default/report.txt
+          echo "as expected: install refused, with the hint to use the google_apis image"
 
       - name: Diagnostics when the emulator fails
         if: failure()

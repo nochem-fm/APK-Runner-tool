@@ -322,7 +322,9 @@ run's artifacts. Full guide: `docs/GITHUB_ACTIONS.md`.
 ## Second way: real Android in the Google emulator (`apkrun android ...`)
 Slow, optional. Robolectric stays the fast default. Needs ~6.5 GB free disk, ~4 GB RAM; works without KVM (software CPU, TCG).
 ```
-python3 apkrun android setup            # downloads android-v1 release (emulator, platform-tools, API 30 x86_64 image), verifies sha256, makes AVD
+python3 apkrun android setup            # downloads the android-v2 release (emulator, platform-tools, API 30 x86_64 default image), verifies sha256, makes AVD
+                                        # --image google_apis: the android-v1 release instead (Play services, Chrome, ARM translation)
+                                        # --for app.apk: picks google_apis when the app's native code is ARM only, else default
                                         # --api 34 (or APKRUN_EMU_API=34): Android 14 instead, via the SDK's sdkmanager; needs KVM
 python3 apkrun android boot --wait 240  # starts emulator DETACHED; repeat this call until it prints BOOTED
                                         # (--fresh wipes /data, --full keeps all Google apps, --no-gms also disables Play services)
@@ -414,6 +416,15 @@ previous one started. `start_service` reaches exported services only (adb runs a
   keeps them). With animations off `--tap-wait 4` is recommended (default stays 8 for slow apps). Measured on OgenPlay: one
   `uiautomator dump` 8.1 s before, 5.0-7.4 s after (the app was also running, so a rough figure). `uiautomator dump --compressed`
   was tried and NOT adopted: same 8.1 s, and it dropped 6 of 10 clickable nodes.
+- **Two system images** (1.1.22). `default` (the default) is plain AOSP Android: no Google apps, boots faster (GitHub KVM,
+  measured 2026-12-12: 33 s against 54 s for google_apis, same results on the samples), but **no ARM translation**
+  (`ro.product.cpu.abilist` = `x86_64,x86` on API 30, `x86_64` on API 34): an app whose native code is ARM only does not
+  install (`INSTALL_FAILED_NO_MATCHING_ABIS`; the report says to use google_apis), and Play services checks answer
+  "missing". `google_apis` (release android-v1) has Google Play services, Chrome and ARM translation, no Play Store.
+  `--image` / `APKRUN_EMU_IMAGE` picks one; `setup --for app.apk` and `apkrun android image-for app.apk` pick by the app's
+  native code; GitHub's `apk-test.yml` does that by itself (`emulator-image: auto`). Until release android-v2 is published,
+  setup takes the default image from the machine's sdkmanager (GitHub runners), else android-v1's google_apis image.
+  How android-v2 is made: `docs/ANDROID_RELEASE.md`.
 - ARM-only apps: the API 30 google_apis x86_64 image has ARM translation (`ro.product.cpu.abilist` =
   `x86_64,x86,arm64-v8a,armeabi-v7a,armeabi`, `libndk_translation.so`), so an arm64-only APK installs and its Java/Kotlin UI runs.
   Its ARM `.so` code runs translated on top of software CPU emulation: very slow (Windroid's zstd extraction of its engine).

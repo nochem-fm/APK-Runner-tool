@@ -4,6 +4,25 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.22 (2026-12-12)
+
+The emulator's system image can be plain AOSP Android.
+
+- **Two images: `default` and `google_apis`.** `default` (the new default) is AOSP Android 11 x86_64 with no Google apps;
+  on GitHub's KVM runners it booted in 33 s against 54 s and gave the same sample results (measured 2026-12-12). It has
+  no ARM translation: an app whose native code is ARM only does not install on it, and the report says to use
+  `google_apis`. `--image` / `APKRUN_EMU_IMAGE` picks one; `android setup --for app.apk` and `android image-for app.apk`
+  pick by the app's native code; `apk-test.yml` has `emulator-image: auto` (the default) and `apkrun github run
+  --emulator-image`. An SDK set up from android-v1 keeps using google_apis until asked otherwise; a changed image remakes
+  the AVD at boot. The report names the image, and NOT TESTED lists what the default image cannot show (Play services,
+  ARM-only apps). Lite mode skips Google apps an image does not have.
+- **Release android-v2.** The default image comes from a new release, android-v2, made by a new manual workflow
+  (`Android emulator release`) with `tools/make_android_release.py`; it attaches the packages' licence texts and NOTICE
+  files. android-v1 is unchanged. Until android-v2 is published, setup uses the machine's sdkmanager (GitHub runners) or
+  falls back to android-v1. Steps: `docs/ANDROID_RELEASE.md`.
+- `samples/arm64only.apk` (good.apk with an ARM-only native library): CI checks that the default image refuses it with
+  the hint, and a new CI job runs it on the google_apis image from android-v1.
+
 ## 1.1.21 (2026-12-12)
 
 The third way, from the session itself.

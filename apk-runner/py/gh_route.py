@@ -176,7 +176,7 @@ def offer_he(g):
 
 # ------------------------------------------------------------------ the run
 def workflow_yaml(branch, apk_path, backend="auto", emulator_api=30, locale="", scenarios="", video=True,
-                  animations=False, explore=8, tool_ref="main"):
+                  animations=False, explore=8, tool_ref="main", emulator_image="auto"):
     """A workflow that runs only on the temporary branch and calls the reusable apk-test.yml once."""
     q = lambda s: json.dumps(str(s))   # a JSON string is a valid YAML scalar
     return "\n".join([
@@ -194,6 +194,8 @@ def workflow_yaml(branch, apk_path, backend="auto", emulator_api=30, locale="", 
         f"      scenarios: {q(scenarios)}",
         f"      locale: {q(locale)}",
         f"      emulator-api: {int(emulator_api)}",
+        # only when not auto: an older tool-ref's apk-test.yml has no such input
+        *([f"      emulator-image: {q(emulator_image)}"] if emulator_image != "auto" else []),
         f"      explore: {int(explore)}",
         f"      video: {'true' if video else 'false'}",
         f"      animations: {'true' if animations else 'false'}",
@@ -383,10 +385,12 @@ def run(a):
         scen = f"{APP_DIR}/scenarios.json"; files[scen] = os.path.abspath(a.scenarios)
     wf = os.path.join(tmp, "wf.yml")
     open(wf, "w").write(workflow_yaml(branch, apk_path, a.backend, a.emulator_api, a.locale or "", scen,
-                                      not a.no_video, a.animations, a.explore, a.tool_ref))
+                                      not a.no_video, a.animations, a.explore, a.tool_ref,
+                                      getattr(a, "emulator_image", None) or "auto"))
     files[f".github/workflows/apkrun-test-{stamp}.yml"] = wf
     print(f"pushing temporary branch {branch} to {g['repo']} ({'private' if g['private'] else 'public'}): "
-          f"{os.path.basename(apk)} as {apk_path}, backend={a.backend}, emulator Android {'14' if a.emulator_api == 34 else '11'}", flush=True)
+          f"{os.path.basename(apk)} as {apk_path}, backend={a.backend}, emulator Android {'14' if a.emulator_api == 34 else '11'} "
+          f"({getattr(a, 'emulator_image', None) or 'auto'} image)", flush=True)
     try:
         commit = push_branch(g, files, branch, f"apkrun test of {os.path.basename(apk)}")
     except (RuntimeError, subprocess.TimeoutExpired) as e:

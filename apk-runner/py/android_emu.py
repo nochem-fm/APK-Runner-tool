@@ -9,7 +9,6 @@ Stdlib only.
 """
 import hashlib, json, os, re, shutil, subprocess, sys, tarfile, time, urllib.request
 
-RELEASE = os.environ.get("APKRUN_ANDROID_RELEASE", "https://github.com/nochem-fm/APK-Runner-tool/releases/download/android-v1")
 SDK = os.environ.get("APKRUN_ANDROID_SDK", os.path.expanduser("~/android-sdk"))
 # Android version of the emulator: 30 (Android 11, the default; its SDK comes from this project's release, so it works in
 # a sandbox) or 34 (Android 14; installed with the Android SDK's sdkmanager, as on GitHub runners, and needs KVM).
@@ -28,7 +27,54 @@ GUARD_JAR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file
 GUARD_LOG = "/data/local/tmp/wdguard.log"
 SHIM_DIR = os.path.expanduser("~/.apkrun-shim")
 SHIM_SO = os.path.join(SHIM_DIR, "libncpu.so")
-IMG = f"system-images/android-{API}/google_apis/x86_64"
+# System image: "default" (plain AOSP Android, no Google apps: the default since 1.1.22) or "google_apis" (adds Google Play
+# services, Chrome and Google apps; no Play Store). APKRUN_EMU_IMAGE / --image picks one; without it an SDK that already holds
+# only the google_apis image (set up from android-v1 before 1.1.22) keeps using it.
+IMAGE_TAGS = ("default", "google_apis")
+TAG_ASKED = os.environ.get("APKRUN_EMU_IMAGE", "").strip()
+if TAG_ASKED and TAG_ASKED not in IMAGE_TAGS:
+    sys.exit(f"APKRUN_EMU_IMAGE={TAG_ASKED}: use one of {', '.join(IMAGE_TAGS)}")
+def _img(tag): return f"system-images/android-{API}/{tag}/x86_64"
+def _pick_tag():
+    if TAG_ASKED: return TAG_ASKED
+    for t in IMAGE_TAGS:
+        if os.path.isdir(os.path.join(SDK, _img(t))): return t
+    return "default"
+TAG = _pick_tag()
+IMG = _img(TAG)
+# Android 11 (API 30) comes from this project's own GitHub release, so it works in a sandbox that cannot reach Google:
+# android-v2 holds the default image, android-v1 the google_apis one (kept unchanged for older versions of apkrun).
+RELEASE_BASE = "https://github.com/nochem-fm/APK-Runner-tool/releases/download/"
+RELEASES = {"default": RELEASE_BASE + "android-v2", "google_apis": RELEASE_BASE + "android-v1"}
+RELEASE = os.environ.get("APKRUN_ANDROID_RELEASE") or RELEASES[TAG]
+
+ARM_ABIS = ("arm64_v8a", "armeabi_v7a", "armeabi")
+ARM_HINT = ("the app has only ARM native code (.so), and this default AOSP image has no ARM translation (only x86_64/x86 apps "
+            "run on it). Run it on the google_apis image, which translates ARM: `apkrun android setup --image google_apis`, "
+            "then boot/run with --image google_apis (GitHub: emulator-image: google_apis).")
+
+def image_for(apk):
+    """the image an APK needs: google_apis when its native code is ARM only (ARM translation), else default"""
+    import bundle
+    return "google_apis" if bundle.needs_arm_translation(apk) else "default"
+
+def image_for_cmd(a):
+    t = image_for(a.apk); print(t)
+    if t == "google_apis": log("ARM-only native code: this app needs the google_apis image (ARM translation)")
+    return 0
+
+def has_arm_translation():
+    """google_apis x86_64 images carry Google's ARM translation (libndk_translation); the default AOSP ones do not
+    (ro.product.cpu.abilist = x86_64,x86 on API 30, x86_64 on API 34; an arm64-only APK: INSTALL_FAILED_NO_MATCHING_ABIS)."""
+    return TAG == "google_apis"
+
+def image_label():
+    return "default AOSP image, no Google apps" if TAG == "default" else "google_apis image: Play services, no Play Store"
+
+def set_tag(tag):
+    global TAG, IMG, RELEASE
+    TAG, IMG = tag, _img(tag)
+    RELEASE = os.environ.get("APKRUN_ANDROID_RELEASE") or RELEASES[tag]
 APT_LIBS = "libpulse0 libnss3 libx11-6 libxcb1 libgl1 libasound2t64 libxkbcommon0 libxdamage1 libxcomposite1 libxrandr2 libxfixes3 libxext6 libdbus-1-3 libtcmalloc-minimal4t64 libbsd0"
 
 SHIM_C = r'''#define _GNU_SOURCE
@@ -40,7 +86,14 @@ int get_nprocs(void){return 2;} int get_nprocs_conf(void){return 2;}
 '''
 
 NOT_TESTED = ["real GPU/video performance (software rendering, ~10-50x slower than a phone)", "real speed of arm64/armv7 native code (image is x86_64: ARM .so files run through Android's ARM translation, on top of software emulation)",
-              "real telephony/Bluetooth/NFC hardware", "Google Play Store (google_apis image, no Play Store)", f"anything the app does only on a different Android version than API {API}"]
+              "real telephony/Bluetooth/NFC hardware", "Google Play Store (no image here has it)", f"anything the app does only on a different Android version than API {API}"]
+def not_tested():
+    if TAG == "default":
+        return [n for n in NOT_TESTED if not n.startswith("real speed of arm64")] + [
+            "apps with only ARM native code (.so): the default image has no ARM translation, they do not install; `--image google_apis` runs them",
+            "anything that needs Google Play services, Google sign-in or Chrome (the default image has none: Play "
+            "services checks answer 'missing'; `--image google_apis` has them)"]
+    return NOT_TESTED
 
 def log(*a): print(*a, file=sys.stderr, flush=True)
 def sh(cmd, timeout=60, env=None, shell=False):
@@ -83,6 +136,20 @@ def fetch(name, dest):
             log(f"  retry {name}: {e}"); time.sleep(3)
     sys.exit(f"download failed: {name} (network blocked? give the user the release link to upload)")
 
+def fetch_manifest():
+    """the release's android-manifest.json, or None when the release does not exist (HTTP 404)"""
+    import urllib.error
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(f"{RELEASE}/android-manifest.json", timeout=60) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 404: return None
+            log(f"  retry android-manifest.json: {e}"); time.sleep(3)
+        except Exception as e:
+            log(f"  retry android-manifest.json: {e}"); time.sleep(3)
+    sys.exit(f"download failed: {RELEASE}/android-manifest.json (network blocked? give the user the release link to upload)")
+
 def sdkmanager():
     for d in (SDK, os.environ.get("ANDROID_HOME", ""), os.environ.get("ANDROID_SDK_ROOT", "")):
         for sub in ("cmdline-tools/latest/bin/sdkmanager", "tools/bin/sdkmanager"):
@@ -97,6 +164,11 @@ def setup_sdkmanager():
         sys.exit(f"APKRUN_EMU_API={API} needs the Android SDK's sdkmanager (GitHub runners have it; set APKRUN_ANDROID_SDK="
                  "$ANDROID_HOME). In a sandbox without it, use the default Android 11 (API 30), which comes from this project's release.")
     pk = ["platform-tools", "emulator", IMG.replace("/", ";")]
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(sm))))   # <root>/cmdline-tools/latest/bin/sdkmanager
+    lic = os.path.join(root, "licenses")
+    if os.path.realpath(root) != os.path.realpath(SDK) and os.path.isdir(lic) and not os.path.isdir(os.path.join(SDK, "licenses")):
+        # the licences this machine's SDK already accepted (GitHub runner images ship them); apkrun accepts none itself
+        os.makedirs(SDK, exist_ok=True); shutil.copytree(lic, os.path.join(SDK, "licenses")); log("using the SDK licences accepted in", root)
     log("sdkmanager", " ".join(pk))
     rc, out = sh([sm, f"--sdk_root={SDK}", "--install"] + pk, timeout=1500)
     if rc or not os.path.isdir(os.path.join(SDK, IMG)):
@@ -105,16 +177,32 @@ def setup_sdkmanager():
 
 def setup(a=None):
     h = host_report(); log("host:", h)
-    if API != 30 and not (os.path.exists(EMU) and os.path.isdir(os.path.join(SDK, IMG))):
+    def have(): return os.path.exists(EMU) and os.path.exists(ADB) and os.path.isdir(os.path.join(SDK, IMG))
+    if API != 30 and not have():
         if not h["kvm"]: log(f"WARNING: {ANDROID_NAME} (API {API}) is only practical with KVM; without it the boot can take hours.")
         setup_sdkmanager()
-    if os.path.exists(EMU) and os.path.exists(ADB) and os.path.isdir(os.path.join(SDK, IMG)):
-        log("SDK already present:", SDK)
+    if have():
+        log("SDK already present:", SDK, f"({TAG} image)")
     else:
         if h["free_disk_gb"] < 6.5: sys.exit(f"need ~6.5 GB free disk, have {h['free_disk_gb']} GB")
+        man = fetch_manifest()
+        if man is None and TAG == "default" and not os.environ.get("APKRUN_ANDROID_RELEASE"):
+            # android-v2 (the default image) is not uploaded yet: Google's sdkmanager where there is one (GitHub runners),
+            # else the google_apis image of android-v1, unless the user asked for the default image by name
+            if sdkmanager():
+                log("android-v2 is not published yet: installing the default image with this machine's sdkmanager")
+                setup_sdkmanager()
+            elif not TAG_ASKED:
+                log("android-v2 (default image) is not published yet: using android-v1 (google_apis image)")
+                set_tag("google_apis")
+                man = fetch_manifest()
+        if not have() and man is None:
+            sys.exit(f"no Android release at {RELEASE} (the {TAG} image). Ask the user to publish it (see docs/ANDROID_RELEASE.md), "
+                     "or use `--image google_apis` (release android-v1).")
+    if not have():
         tmp = os.path.expanduser("~/apkrun-android-dl"); os.makedirs(tmp, exist_ok=True); os.makedirs(SDK, exist_ok=True)
-        fetch("android-manifest.json", os.path.join(tmp, "android-manifest.json"))
-        man = json.load(open(os.path.join(tmp, "android-manifest.json")))
+        if man.get("image_type") and man["image_type"] != TAG:
+            sys.exit(f"{RELEASE} holds the {man['image_type']} image, not {TAG}")
         groups = {}
         def get(f):
             dest = os.path.join(tmp, f["name"]); log("download", f["name"], f"{f['bytes']/1e6:.0f} MB")
@@ -123,9 +211,10 @@ def setup(a=None):
                 if sha256(dest) != f["sha256"]: sys.exit("sha256 mismatch: " + f["name"])
         # the parts come down 4 at a time (one stream from the release host is slower than the runner's network)
         import concurrent.futures
+        files = [f for f in man["files"] if f["name"] != "android-manifest.json"]
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-            for _ in ex.map(get, man["files"]): pass
-        for f in man["files"]:
+            for _ in ex.map(get, files): pass
+        for f in files:
             groups.setdefault(f["name"].split(".tar.gz.part")[0], []).append(os.path.join(tmp, f["name"]))
         for g, parts in groups.items():
             log("extract", g)
@@ -149,7 +238,7 @@ def make_avd():
     open(os.path.join(AVD_DIR, "config.ini"), "w").write(
         f"AvdId={AVD_NAME}\nPlayStore.enabled=false\nabi.type=x86_64\navd.ini.encoding=UTF-8\nhw.cpu.arch=x86_64\nhw.cpu.ncore=2\nhw.ramSize={RAM}\n"
         "hw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\nhw.gpu.enabled=yes\nhw.gpu.mode=swiftshader_indirect\nhw.keyboard=yes\nhw.sdCard=no\n"
-        f"disk.dataPartition.size=6442450944\nimage.sysdir.1={IMG}/\ntag.id=google_apis\ntag.display=Google APIs\nshowDeviceFrame=no\n")
+        f"disk.dataPartition.size=6442450944\nimage.sysdir.1={IMG}/\ntag.id={TAG}\ntag.display={'Google APIs' if TAG == 'google_apis' else 'Default Android System Image'}\nshowDeviceFrame=no\n")
     reset_userdata()
 
 def kvm_usable():
@@ -242,7 +331,10 @@ def lighten(no_gms=False):
     rc, out = adb("shell", "pm list packages -d", timeout=120)
     if rc != 0: return []
     already = set(l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:"))
-    todo = [p for p in LITE_DISABLE + (LITE_GMS if no_gms else []) if p not in already]
+    rc, out = adb("shell", "pm list packages", timeout=120)
+    there = set(l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:"))
+    # the default image has none of these Google apps: nothing to disable there
+    todo = [p for p in LITE_DISABLE + (LITE_GMS if no_gms else []) if p not in already and (rc != 0 or p in there)]
     if not todo: return []
     adb("shell", "; ".join(f"pm disable-user --user 0 {p} >/dev/null 2>&1" for p in todo), timeout=280)
     adb("shell", "su 0 setprop ctl.stop llkd", timeout=30)   # live-lock daemon: pure overhead in an emulator
@@ -258,6 +350,10 @@ def boot(a):
     st = load_state()
     if not os.path.exists(EMU): sys.exit("not set up: run `apkrun android setup`")
     if emu_pid() is None:
+        cfg = os.path.join(AVD_DIR, "config.ini")
+        if not os.path.isdir(os.path.join(SDK, IMG)): sys.exit(f"the {TAG} image is not installed: run `apkrun android setup`" + (f" --image {TAG}" if TAG_ASKED else ""))
+        if not os.path.exists(cfg) or f"image.sysdir.1={IMG}/" not in open(cfg).read():
+            log(f"the AVD was made for another image: making it again for the {TAG} image (fresh /data)"); make_avd()
         env = dict(os.environ, ANDROID_SDK_ROOT=SDK, ANDROID_HOME=SDK, ANDROID_I_WANT_MY_TCG="yes")
         if (os.cpu_count() or 1) < 2 and os.path.exists(SHIM_SO): env["LD_PRELOAD"] = SHIM_SO
         if getattr(a, "fresh", False) or not os.path.exists(os.path.join(AVD_DIR, "userdata-qemu.img")): reset_userdata()
@@ -381,9 +477,13 @@ def _run(a):
             if splits:
                 rc, o = adb("install-multiple", "-r", "-t", "-g", apk, *splits, timeout=int(os.environ.get("APKRUN_INSTALL_TIMEOUT", "900")))
                 if rc != 0 and "NO_MATCHING_ABIS" in o:
-                    # keep only ABI splits this image can run (x86_64 natively, ARM through Android's translation)
-                    ok_abi = ("x86_64", "x86", "arm64_v8a", "armeabi_v7a", "armeabi")
+                    # keep only ABI splits this image can run (x86_64 natively; ARM only through the google_apis image's
+                    # ARM translation: the default AOSP image has none, measured 2026-12-12)
+                    ok_abi = ("x86_64", "x86") + (ARM_ABIS if has_arm_translation() else ())
+                    abi_splits = [s for s in splits if bundle.abi_of(s)]
                     splits = [s for s in splits if bundle.abi_of(s) in (None,) + ok_abi]
+                    if abi_splits and not any(bundle.abi_of(s) for s in splits):
+                        add("native code for this image", "WARN", ARM_HINT)
                     rc, o = adb("install-multiple", "-r", "-t", "-g", apk, *splits, timeout=int(os.environ.get("APKRUN_INSTALL_TIMEOUT", "900")))
             else:
                 rc, o = adb("install", "-r", "-t", "-g", apk, timeout=int(os.environ.get("APKRUN_INSTALL_TIMEOUT", "600")))
@@ -403,7 +503,9 @@ def _run(a):
             cand = a.package or (sorted(new)[0] if len(new) == 1 else None)
             if cand and installed_size(cand) == os.path.getsize(apk):
                 ok = True; o = "adb timed out, but the package is installed (pm path + size match)"
-        add(("adb install-multiple" if splits else "adb install") + (f" (attempt {attempt})" if attempt > 1 else ""), "PASS" if ok else "FAIL", "\n".join(o.strip().splitlines()[:6]))
+        detail = "\n".join(o.strip().splitlines()[:6])
+        if not ok and "NO_MATCHING_ABIS" in o and not has_arm_translation(): detail += "\n" + ARM_HINT
+        add(("adb install-multiple" if splits else "adb install") + (f" (attempt {attempt})" if attempt > 1 else ""), "PASS" if ok else "FAIL", detail)
         if not ok: return finish(a, apk, None, res, out, t0)
         # a reinstall (-r) of an app that is already there adds no new package: read the name from the APK itself
         pkg = a.package or (sorted(new)[0] if len(new) == 1 else None) or apk_package(apk)
@@ -1077,7 +1179,7 @@ def finish(a, apk, pkg, res, out, t0):
     vid = make_video(a, out, res) if getattr(a, "video", False) else None
     P = sum(r["status"] == "PASS" for r in res); F = sum(r["status"] == "FAIL" for r in res); W = sum(r["status"] == "WARN" for r in res)
     st = load_state(); h = host_report()
-    L = [f"APK: {os.path.basename(apk)}   package={pkg}   mode=android-emulator (REAL {ANDROID_NAME} / API {API} x86_64 google_apis, {'KVM' if kvm_usable() else 'software CPU emulation'})   apkrun {VERSION}",
+    L = [f"APK: {os.path.basename(apk)}   package={pkg}   mode=android-emulator (REAL {ANDROID_NAME} / API {API} x86_64 {TAG} image, {'KVM' if kvm_usable() else 'software CPU emulation'})   apkrun {VERSION}",
          f"host: {h}   boot_seconds={st.get('boot_seconds')}", ""]
     for r in res:
         L.append(f"[{r['status']}] {r['name']}")
@@ -1097,10 +1199,10 @@ def finish(a, apk, pkg, res, out, t0):
     if st.get("lite_disabled"): L.append(f"lite mode: {len(st['lite_disabled'])} Google apps disabled to save CPU (boot --full keeps them): {', '.join(st['lite_disabled'])}")
     L += ["", f"system_server start count: {ssc.strip() or '?'} (1 = never restarted)   watchdog kills deferred by the guard: {deferred}"
           + ("   <- the system was hung > 60 s at least once; on a real phone this would have rebooted the framework" if deferred else "")]
-    L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn   wall {time.time()-t0:.1f}s", "NOT TESTED by this tool: " + "; ".join(NOT_TESTED)]
+    L += ["", f"SUMMARY: {P} passed, {F} failed, {W} warn   wall {time.time()-t0:.1f}s", "NOT TESTED by this tool: " + "; ".join(not_tested())]
     text = "\n".join(L); open(os.path.join(out, "report.txt"), "w").write(text + "\n")
     json.dump({"tool": "apkrun", "tool_version": VERSION, "schema_version": REPORT_SCHEMA,
-               "apk": apk, "package": pkg, "mode": "android-emulator", "android_api": API, "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": NOT_TESTED, **({"video": vid} if vid else {})}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
+               "apk": apk, "package": pkg, "mode": "android-emulator", "android_api": API, "summary": {"pass": P, "fail": F, "warn": W}, "results": res, "not_tested": not_tested(), "image": TAG, **({"video": vid} if vid else {})}, open(os.path.join(out, "report.json"), "w"), indent=1, ensure_ascii=False)
     import report_html
     report_html.write(out)
     print(text); print(f"\nreports: {out}/report.txt , report.json , report.html , logcat.txt , screen.png" + (" , screens/tap-*.png" if os.path.isdir(os.path.join(out, "screens")) else "")
@@ -1110,7 +1212,7 @@ def finish(a, apk, pkg, res, out, t0):
 
 def status(a=None):
     up = emu_pid() is not None
-    info = {"host": host_report(), "android": f"{ANDROID_NAME} (API {API})", "sdk_present": os.path.exists(EMU) and os.path.isdir(os.path.join(SDK, IMG)), "emulator_running": up, "booted": booted() if up else False, "state": load_state()}
+    info = {"host": host_report(), "android": f"{ANDROID_NAME} (API {API})", "image": TAG, "sdk_present": os.path.exists(EMU) and os.path.isdir(os.path.join(SDK, IMG)), "emulator_running": up, "booted": booted() if up else False, "state": load_state()}
     if up:
         info["guard_running"] = guard_running()
         info["watchdog_deferred"] = guard_log().count("WATCHDOG_DEFERRED")
