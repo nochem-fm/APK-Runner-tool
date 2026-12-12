@@ -206,3 +206,5 @@ apk-runner/
 templates/apk-test.yml להעתקה לריפו שלכם
 docs/GITHUB_ACTIONS.md הסבר מלא על הדרך השלישית
 ```
+
+License: MIT, see [LICENSE](LICENSE).
