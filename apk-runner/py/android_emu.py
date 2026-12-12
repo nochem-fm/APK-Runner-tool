@@ -658,7 +658,40 @@ def settle(wait):
         if time.time() - t0 >= wait: return n
         time.sleep(0.5)
 
-def after_tap(pkg, i, label, shots, wait, add, before):
+def device_time():
+    """the device's clock as logcat -T wants it ('MM-DD HH:MM:SS.000'), or None"""
+    o = adb("shell", "date '+%m-%d %H:%M:%S.000'", timeout=20)[1].strip()
+    return o if re.fullmatch(r"\d\d-\d\d \d\d:\d\d:\d\d\.000", o) else None
+
+def intents_started(since, pkg=None):
+    """Intents of activity starts logged since `since` ("START u0 {act=... dat=... cmp=...}" of ActivityTaskManager),
+    without the app's own screens. Android logs the line before it looks for an app that handles the Intent, so a link
+    that nothing can open (lite mode disables Chrome) is listed too. Android 14 shortens the data to scheme://host/..."""
+    if not since: return []
+    o = adb("logcat", "-d", "-b", "system,main", "-v", "brief", "-T", since, timeout=60)[1]
+    out = []
+    for m in re.finditer(r"START u\d+ \{([^}]*)\}", o):
+        x = m.group(1).strip()
+        if pkg and re.search(r"\bcmp=" + re.escape(pkg) + r"/", x): continue
+        if x not in out: out.append(x)
+    return out
+
+def checked_states(nodes):
+    """checked state of every checkable element (Switch, CheckBox, radio row), keyed by id/label and position"""
+    return {(n["rid"] or n["label"], n["bounds"]): n["checked"] for n in (nodes or []) if n.get("checkable")}
+
+def toggles(before_nodes, nodes):
+    """'toggled X: checked false -> true' for each checkable element whose state changed"""
+    b, a = checked_states(before_nodes), checked_states(nodes)
+    return [f"toggled '{(k[0].split(':id/')[-1] or k[1])}': checked {str(v).lower()} -> {str(a[k]).lower()}" for k, v in b.items() if k in a and a[k] != v]
+
+def no_browser_note(intents):
+    st = load_state()
+    if "com.android.chrome" in (st.get("lite_disabled") or []) and any("android.intent.action.VIEW" in x and re.search(r"dat=https?:", x) for x in intents):
+        return " (lite mode disabled Chrome, so no browser can open a web link here: boot --full keeps it)"
+    return ""
+
+def after_tap(pkg, i, label, shots, wait, add, before, before_nodes=None, since=None):
     settled = settle(wait)
     alive = bool(adb("shell", "pidof", pkg)[1].strip())
     path = os.path.join(shots, f"tap-{i:02d}.png"); shot_ok = screencap(path)
@@ -669,10 +702,17 @@ def after_tap(pkg, i, label, shots, wait, add, before):
     elif anr_dialog(nodes): what = "ANR dialog: " + anr_dialog(nodes)
     elif nodes and pkg not in fg: what = "left the app (now on " + ", ".join(sorted(p for p in fg if p)) + ")"
     elif before is not None and now == before:
+        tg = toggles(before_nodes, nodes)
+        started = intents_started(since, pkg) if not tg else []
         prev = os.path.join(shots, f"tap-{i - 1:02d}.png")
-        v = visual_change(prev, path) if shot_ok and os.path.exists(prev) else None
-        what = f"same text, but the picture changed ({v:.1%} of the screen: e.g. colors, selection, theme)" if v is not None and v > 0.002 else "screen did not change"
-    else: what = "screen changed: " + " | ".join(t for t in now if t not in (before or []))[:200]
+        v = visual_change(prev, path) if shot_ok and os.path.exists(prev) and not tg else None
+        if tg: what = "; ".join(tg)   # uiautomator's checked attribute: the texts of a Switch stay the same
+        elif started: what = "started " + " | ".join(started)[:240] + ", the screen did not change" + no_browser_note(started)
+        else: what = f"same text, but the picture changed ({v:.1%} of the screen: e.g. colors, selection, theme)" if v is not None and v > 0.002 else "screen did not change"
+    else:
+        what = "screen changed: " + " | ".join(t for t in now if t not in (before or []))[:200]
+        tg = toggles(before_nodes, nodes)
+        if tg: what += "; " + "; ".join(tg)
     add(f"tap {i}: {label}", "PASS" if alive else "FAIL", what + (f"   screenshot: {path}" if shot_ok else "   (no screenshot)"),
         screenshot=path if shot_ok else None)
     return {"i": i, "label": label, "alive": alive, "result": what, "screenshot": path if shot_ok else None}, nodes
@@ -688,8 +728,9 @@ def tap_step(pkg, step, i, shots, wait, add):
         x, y, label = hit[0]["x"], hit[0]["y"], f"'{want}' at {hit[0]['x']},{hit[0]['y']}"
     else:
         x, y = (int(v) for v in step.split(",")); label = f"{x},{y}"
+    since = device_time()
     adb("shell", "input", "tap", str(x), str(y))
-    return after_tap(pkg, i, label, shots, wait, add, before)[0]
+    return after_tap(pkg, i, label, shots, wait, add, before, nodes, since)[0]
 
 def anr_dialog(nodes):
     """the system "<app> isn't responding" dialog (Android 11: package android, buttons Close app / Wait)"""
@@ -937,9 +978,9 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
             continue
         backs = 0
         kind, n, lab = cand[0]; done.add((sig, kind, lab))
-        before = screen_texts(nodes)
+        before = screen_texts(nodes); since = device_time()
         do_action(kind, n, nodes)
-        r, nodes = after_tap(pkg, i, f"explore {'' if kind == 'tap' else kind + ' '}'{lab}'", shots, wait, add, before)
+        r, nodes = after_tap(pkg, i, f"explore {'' if kind == 'tap' else kind + ' '}'{lab}'", shots, wait, add, before, nodes, since)
         out.append(r); i += 1
         if not r["alive"]: break
     if time.time() >= t_end: add("explore time limit", "WARN", f"stopped after {minutes} min ({len(out)} taps); pass --explore-minutes to allow more")

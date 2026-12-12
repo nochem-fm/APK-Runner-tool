@@ -60,6 +60,26 @@ before downloads, builds or tests. One or two sentences, include the real number
 - `SKIP [packed]` / "packed with 360 Jiagu ...": the app's code is encrypted; Robolectric cannot test it. Use the emulator or
   GitHub Actions. Do not unpack, patch or bypass it; if it refuses the emulator, tell the user that is its own protection.
 
+## Root, battery and service apps (Robolectric)
+- A service the app starts itself (a "Start" button calling startForegroundService) RUNS: onStartCommand, stopService,
+  stopSelf. Explore and click steps wait for the app's background threads, so a toast is reported under its own tap.
+- Fake root: `--su deny` tests the no-root path (su exits 1, no output). `--su-answers answers.json`
+  (`[{"match":"cat .*current_max","stdout":"2000000","exit":0}]`) or the step `{"op":"sim_su",...}` makes a sysfs probe
+  answer. Do not add a test hook to the app for this.
+- Battery: `{"op":"sim_battery","level":41,"charging":true,"plugged":"ac","current_ua":1620000,"temp":315,"voltage":4180}`
+  (same op on the emulator, where current and voltage cannot be set).
+
+## Building a new app here (no Gradle, no Android SDK)
+The deps hold a full build toolchain: aapt2, dex-tools (dx), apktool, uber-apk-signer, android-28..34 jars.
+`samples/src/build_sample.sh <name>` builds `<name>/{AndroidManifest.xml,res,src}` into `<name>.apk` (min 24, target 34):
+```
+cd samples/src && sh build_sample.sh myapp        # -> samples/src/myapp.apk, signed v1+v2+v3
+```
+It is `aapt2 compile` + `aapt2 link` (R.java), `javac -source 8`, `d2j-jar2dex`, `zip`, `uber-apk-signer`. If you write
+your own script: a failed `javac` must stop it (`javac ... | grep ...` hides the exit code: a broken APK with no
+classes was built that way), and check that `classes.dex` exists. dx does not take lambdas (invokedynamic needs
+min-sdk 26): use anonymous classes, or Java 8 APIs only. No androidx: plain `android.*` widgets.
+
 ## Video (`--video`)
 The user can get a video of the run, next to the screenshots. Add `--video` when they ask for a video, and offer it
 when they ask for screenshots. Two kinds, and the user must be told which one they got:

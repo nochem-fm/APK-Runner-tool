@@ -33,13 +33,17 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 | launch_main / launch | `activity` (".Name" or full), `extras`, `action`, `categories` (list) |
 | click / set_text / assert_exists | view by `id` (resource name or 0xHEX), `text` (contains) or `desc`; set_text also `value` |
 | assert_text | optional view selector + `equals` / `contains` / `regex` (no selector = all text on screen) |
-| assert_activity_started / assert_toast / assert_log | `activity` / `contains` / `contains` |
-| start_service, stop_services | `service`, `action`, `extras` |
+| assert_activity_started | `activity`, and/or `action` + `data_contains` (an Intent to another app, e.g. a browser link: `{"op":"assert_activity_started","action":"android.intent.action.VIEW","data_contains":"example.org"}`) |
+| assert_toast / assert_log | `contains` / `contains` |
+| start_service, stop_services | `service`, `action`, `extras`. A service the APP starts (startService / startForegroundService, e.g. from a button) runs too: onCreate + onStartCommand, again on a 2nd start; stopService / stopSelf destroy it. `APKRUN_RUN_SERVICES=0`: only record it |
+| sim_su | `match` (regex on the command line) + `stdout` + `exit`; or `deny: true` / `grant: true`. See the fake `su` below |
+| sim_battery | `level`, `charging`, `plugged` (ac/usb/wireless/none), `current_ua`, `current_avg_ua`, `temp` (0.1 C), `voltage` (mV), `status`; same op on the emulator |
 | broadcast | `action`, `package`, `extras` (real routing via sendBroadcast) |
 | deliver_receiver | `receiver`, `action`, `extras` (calls onReceive directly) |
 | provider | `class`, `authority`, optional `query` (uri) |
 | call | `class`, `method`, `args`, optional `expect`, `target` ("application"/"activity") |
 | sim_telephony, sim_network, sim_boot, assert_shell | see the Simulated device features table |
+| (clicks) | a `click` and each explore tap wait (up to 1.5 s, `-Dapkrun.tapwait`) while a thread the app started is still working (a `su` call, a sleep, a read), so a toast is reported under the tap that caused it. A Switch/CheckBox reports `checked false -> true` |
 | rotate, back, pause, resume, stop, destroy, recreate, lifecycle_full, idle, set_qualifiers (`value`) | |
 | grant | `permission` |
 | dump | prints the view tree; any step may also have `"dump": true` |
@@ -70,7 +74,8 @@ extras - read the failure before assuming a bug.
 ## Simulated device features (the app sees them; nothing real happens)
 | feature | how | what you can verify |
 |---|---|---|
-| root / `su` | (`apkrun` makes `shellsim/*` executable and REFUSES to run if `su` would resolve to the host's real `su`: before 2026-12-10 the files had no exec bit in git, so Java ran the host's `/usr/bin/su` and the app's root commands really executed. Calls made on background threads are now kept too; the report adds `SIMULATED ROOT/SHELL` + a note that "root: active" on screen is simulated.) Commands without `su` (plain `sh -c ...`) still run on the host, as the app's own user would on a phone. fake `su`, `pm`, `am`, `settings`, `dumpsys`, `iptables`, `input`, `svc`, `getprop`... first in PATH (`shellsim/`) | `su -c id` returns uid=0; **every command is recorded and never executed** (shown as "simulated shell" in the report; `assert_shell` op). Canned output only for `id`, `whoami`, `getprop`, `settings get`, `pm list packages`, `dumpsys battery`; everything else returns empty + exit 0 |
+| root / `su` | (`apkrun` makes `shellsim/*` executable and REFUSES to run if `su` would resolve to the host's real `su`: before 2026-12-10 the files had no exec bit in git, so Java ran the host's `/usr/bin/su` and the app's root commands really executed. Calls made on background threads are now kept too; the report adds `SIMULATED ROOT/SHELL` + a note that "root: active" on screen is simulated.) Commands without `su` (plain `sh -c ...`) still run on the host, as the app's own user would on a phone. fake `su`, `pm`, `am`, `settings`, `dumpsys`, `iptables`, `input`, `svc`, `getprop`... first in PATH (`shellsim/`) | `su -c id` returns uid=0; **every command is recorded and never executed** (shown as "simulated shell" in the report; `assert_shell` op). Canned output only for `id`, `whoami`, `getprop`, `settings get`, `pm list packages`, `dumpsys battery`; everything else returns empty + exit 0, unless scripted: `--su deny` (or `APKRUN_SU=deny`, or the step `{"op":"sim_su","deny":true}`) makes `su` exit 1 with no output (root refused); `--su-answers answers.json` (`APKRUN_SU_ANSWERS`) = `[{"match":"cat .*current_now","stdout":"1520000","exit":0}]`, and the step `{"op":"sim_su","match":"...","stdout":"...","exit":0}` adds a rule for one scenario. The regex (grep -E) is tried on the `su -c` command or on each line written to su's stdin; the newest rule wins |
+| battery | `sim_battery` (`level`, `charging`, `plugged`, `current_ua`, `temp`, `voltage`, `status`) | the sticky `ACTION_BATTERY_CHANGED` Intent, `BatteryManager.getIntProperty` (CAPACITY, CURRENT_NOW, CURRENT_AVERAGE, STATUS), `isCharging()`, `POWER_CONNECTED/DISCONNECTED` broadcasts and the fake `dumpsys battery`. Every scenario starts at 80 %, unplugged, 25 C, 3.9 V, -350 mA (a phone always has a battery Intent; Robolectric had none) |
 | telephony | `sim_telephony` (`operator`, `number`, `sim_state`, `call_state` 0/1/2 + `incoming_number`) | app reads operator/number; incoming-call state also sends the `PHONE_STATE` broadcast to its receivers |
 | network | `sim_network` (`connected`, `wifi`) | the app's ConnectivityManager checks; no real traffic |
 | boot | `sim_boot` | BOOT_COMPLETED reaches the app's receivers |
@@ -344,13 +349,18 @@ sleep, and the first failing step ends the scenario with a screenshot. Supported
 | sim_sms | `from`, `text` | console `sms send` | console answer |
 | sim_network | `connected`, `wifi`, `mobile` | `svc wifi/data` | `dumpsys connectivity` active network |
 | sim_location | `lat`, `lon` | console `geo fix` | console answer |
-| sim_battery | `level`, `charging` | `dumpsys battery set/unplug` (reset after the run) | `dumpsys battery` |
+| sim_battery | `level`, `charging`, `plugged`, `temp`, `status` (`current_ua`, `voltage`: not settable, listed) | `dumpsys battery set/unplug` (reset after the run) | `dumpsys battery` |
 | sim_telephony | `call_state`, `incoming_number` | the Robolectric step, mapped to sim_call | as sim_call |
 
 Differences from Robolectric: the emulator reads what is on the screen, so after a click opens a new screen, check the
 new screen (Robolectric can still read the old one). `call`, `assert_shell`, `assert_toast` and the lifecycle steps
-do not run on the emulator: they are listed as NOT RUN and make the scenario a WARN. The file's `locale` is not applied
-(the emulator keeps English). `start_service` reaches exported services only (adb runs as the shell user).
+do not run on the emulator: they are listed as NOT RUN and make the scenario a WARN. The file's `locale` is set as the
+app's own language on Android 13+ (`cmd locale set-app-locales`, as Settings does); on Android 11 the emulator keeps
+English (a WARN says so). `click`, `set_text`, `assert_text` and `assert_exists` scroll the screen's scrollable area to
+find an element below the fold (`"scroll": false` to not). `assert_activity_started` also takes `action` /
+`data_contains` (read from ActivityTaskManager's `START u0 {...}` log; Android 14 keeps only scheme://host/ of the data).
+Each scenario starts with the app force-stopped, which also stops its services: a scenario cannot rely on a service the
+previous one started. `start_service` reaches exported services only (adb runs as the shell user).
 `scenarios/good_emulator.json` is the example CI runs.
 
 ### Workarounds baked in (needed in 1-CPU and 4-CPU sandboxes without KVM)

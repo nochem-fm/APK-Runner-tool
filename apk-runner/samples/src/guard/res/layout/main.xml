@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:orientation="vertical"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:padding="16dp">
+  <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/stopped" android:textSize="20sp"/>
+  <Switch android:id="@+id/sw_autostart" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/auto"/>
+  <TextView android:id="@+id/auto_state" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="autostart off"/>
+  <Button android:id="@+id/btn_start" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/start"/>
+  <Button android:id="@+id/btn_root" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/root"/>
+  <LinearLayout android:orientation="horizontal" android:layout_width="match_parent" android:layout_height="wrap_content">
+    <Button android:id="@+id/btn_minus" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/minus"/>
+    <TextView android:id="@+id/limit_value" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="1000 mA"/>
+  </LinearLayout>
+  <Button android:id="@+id/btn_link" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/link"/>
+</LinearLayout>

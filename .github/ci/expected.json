@@ -60,6 +60,70 @@
    "min_screens": 3
   },
   {
+   "name": "guard: smoke + explore (Switch toggled, service started by a tap, toast under its own tap)",
+   "args": [
+    "smoke",
+    "samples/guard.apk",
+    "--screens",
+    "--explore"
+   ],
+   "report": "guard",
+   "report_contains": [
+    "toggled Switch#sw_autostart \"Start at boot\": checked false -> true",
+    "Button#btn_start \"Start\" -> screen changed: FAILED no sysfs node",
+    "toast \"root granted\" (after",
+    "Harmless: Android 12+ reads it"
+   ],
+   "expect": {
+    "pass": 4,
+    "fail": 0,
+    "warn": 0
+   },
+   "min_screens": 8
+  },
+  {
+   "name": "guard: --su deny (root refused path)",
+   "args": [
+    "smoke",
+    "samples/guard.apk",
+    "--explore",
+    "--su",
+    "deny",
+    "--out",
+    "apkrun-report/guard-deny"
+   ],
+   "report": "guard-deny",
+   "report_contains": [
+    "MONITOR ONLY no root",
+    "toast \"root denied\"",
+    "`su` REFUSED root"
+   ],
+   "expect": {
+    "pass": 4,
+    "fail": 0,
+    "warn": 0
+   }
+  },
+  {
+   "name": "guard: sim_battery, sim_su, assert_activity_started by action (1 must fail)",
+   "args": [
+    "run",
+    "samples/guard.apk",
+    "scenarios/guard.json",
+    "--screens",
+    "--no-retry",
+    "--out",
+    "apkrun-report/guard-scen"
+   ],
+   "report": "guard-scen",
+   "expect": {
+    "pass": 9,
+    "fail": 1,
+    "warn": 0
+   },
+   "min_screens": 2
+  },
+  {
    "name": "launcher: LauncherApps knows the installed apps (Nova Launcher)",
    "args": [
     "run",

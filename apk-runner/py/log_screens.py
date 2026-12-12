@@ -80,6 +80,8 @@ def fetch(repo, run_id, out_dir):
     jobs = json.loads(gh(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"))["jobs"]
     got = 0
     for j in jobs:
+        if j.get("conclusion") == "skipped":   # e.g. the Robolectric job of an emulator-only run: it has no log (HTTP 404)
+            continue
         raw = gh(f"repos/{repo}/actions/jobs/{j['id']}/logs", must=False)
         if raw is None:
             continue

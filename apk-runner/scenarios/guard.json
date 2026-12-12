@@ -1,0 +1,53 @@
+{"scenarios":[
+ {"name":"battery: sim_battery sets the sticky intent and BatteryManager","steps":[
+   {"op":"sim_battery","level":41,"charging":true,"plugged":"ac","current_ua":1620000,"temp":315,"voltage":4180},
+   {"op":"call","class":"com.example.guard.Probe","method":"battery","args":["ctx"],"expect":"level=41 plugged=1 status=2 current=1620000 temp=315 charging=true"}]},
+ {"name":"battery: unplug, and dumpsys battery through su says the same","steps":[
+   {"op":"sim_battery","level":41,"charging":true,"plugged":"usb"},
+   {"op":"sim_battery","plugged":"none"},
+   {"op":"call","class":"com.example.guard.Probe","method":"battery","args":["ctx"],"expect":"level=41 plugged=0 status=3 current=-350000 temp=250 charging=false"},
+   {"op":"call","class":"com.example.guard.Probe","method":"su","args":["dumpsys battery"],"expect":"exit=0 out=Current Battery Service state:|  AC powered: false|  USB powered: false|  Wireless powered: false|  status: 3|  health: 2|  present: true|  level: 41|  scale: 100|  voltage: 3900|  temperature: 250|  technology: Li-ion"}]},
+ {"name":"su: a scripted sysfs answer (sim_su)","steps":[
+   {"op":"sim_su","match":"cat .*constant_charge_current_max","stdout":"2000000"},
+   {"op":"call","class":"com.example.guard.Probe","method":"su","args":["cat /sys/class/power_supply/battery/constant_charge_current_max"],"expect":"exit=0 out=2000000"},
+   {"op":"sim_su","match":"^echo SET","stdout":"SET /sys/a|1000000\nSET /sys/b|1","exit":0},
+   {"op":"call","class":"com.example.guard.Probe","method":"suScript","args":["echo SET 1000000"],"expect":"exit=0 out=SET /sys/a|1000000|SET /sys/b|1"},
+   {"op":"sim_su","match":"input_suspend","exit":1},
+   {"op":"call","class":"com.example.guard.Probe","method":"su","args":["echo 1 > /sys/class/power_supply/battery/input_suspend"],"expect":"exit=1 out="}]},
+ {"name":"su: root refused (sim_su deny), then granted again","steps":[
+   {"op":"sim_su","deny":true},
+   {"op":"call","class":"com.example.guard.Probe","method":"su","args":["id"],"expect":"exit=1 out="},
+   {"op":"call","class":"com.example.guard.Probe","method":"suScript","args":["id"],"expect":"exit=1 out="},
+   {"op":"sim_su","grant":true},
+   {"op":"call","class":"com.example.guard.Probe","method":"su","args":["id"],"expect":"exit=0 out=uid=0(root) gid=0(root) groups=0(root) context=u:r:su:s0"}]},
+ {"name":"su rules end with their scenario","steps":[
+   {"op":"call","class":"com.example.guard.Probe","method":"su","args":["cat /sys/class/power_supply/battery/constant_charge_current_max"],"expect":"exit=0 out="}]},
+ {"name":"UI: Start runs the foreground service; with a scripted sysfs node the screen shows LIMITED","steps":[
+   {"op":"sim_battery","level":55,"charging":true,"current_ua":1500000},
+   {"op":"sim_su","match":"constant_charge_current_max","stdout":"1000000"},
+   {"op":"launch","activity":".MainActivity"},
+   {"op":"click","id":"btn_start"},
+   {"op":"assert_text","id":"status","contains":"LIMITED max=1000000"},
+   {"op":"assert_text","id":"status","contains":"current=1500000"},
+   {"op":"screenshot","name":"limited"}]},
+ {"name":"UI: Start with root refused shows MONITOR ONLY","steps":[
+   {"op":"sim_su","deny":true},
+   {"op":"launch","activity":".MainActivity"},
+   {"op":"click","id":"btn_start"},
+   {"op":"assert_text","id":"status","contains":"MONITOR ONLY no root"},
+   {"op":"screenshot","name":"no-root"}]},
+ {"name":"UI: the Switch toggles; the root toast belongs to its own click","steps":[
+   {"op":"launch","activity":".MainActivity"},
+   {"op":"click","id":"sw_autostart"},
+   {"op":"assert_text","id":"auto_state","equals":"autostart on"},
+   {"op":"click","id":"btn_root"},
+   {"op":"assert_toast","contains":"root granted"}]},
+ {"name":"UI: the forum link starts ACTION_VIEW (assert by action and data)","steps":[
+   {"op":"launch","activity":".MainActivity"},
+   {"op":"click","id":"btn_link"},
+   {"op":"assert_activity_started","action":"android.intent.action.VIEW","data_contains":"example.org/forum"}]},
+ {"name":"MUST FAIL: the link is not a SEND intent","steps":[
+   {"op":"launch","activity":".MainActivity"},
+   {"op":"click","id":"btn_link"},
+   {"op":"assert_activity_started","action":"android.intent.action.SEND"}]}
+]}

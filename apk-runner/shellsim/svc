@@ -1,8 +1,30 @@
 #!/bin/sh
 # apkrun fake device command: records the call, returns canned output, NEVER touches the host.
+# Scripted answers (APKRUN_SU_RULES, written by apkrun from APKRUN_SU / APKRUN_SU_ANSWERS and by the scenario step
+# sim_su): one rule per line, "regex<TAB>exit<TAB>stdout" (stdout with \n for a new line); the first rule whose
+# extended regex matches the command line wins. A line "DENY" makes `su` itself fail: exit 1, no output, as when the
+# user (or Magisk) refuses root.
 n=$(basename "$0")
 [ -n "$APKRUN_SHELL_LOG" ] && printf '%s %s\n' "$n" "$*" >> "$APKRUN_SHELL_LOG"
+TAB=$(printf '\t')
+RC=0
+rules() { [ -n "$APKRUN_SU_RULES" ] && [ -f "$APKRUN_SU_RULES" ]; }
+denied() { rules && grep -qx 'DENY' "$APKRUN_SU_RULES"; }
+# scripted answer for the command line $1: prints its stdout, sets RC, returns 0; returns 1 if no rule matches
+scripted() {
+  rules || return 1
+  while IFS="$TAB" read -r re ex out; do
+    [ -z "$re" ] || [ "$re" = "DENY" ] && continue
+    if printf '%s\n' "$1" | grep -Eq -- "$re" 2>/dev/null; then
+      [ -n "$out" ] && printf '%b\n' "$out"
+      RC=${ex:-0}; return 0
+    fi
+  done < "$APKRUN_SU_RULES"
+  return 1
+}
 canned() {
+  RC=0
+  scripted "$1" && return
   case "$1" in
     id|"id "*) echo "uid=0(root) gid=0(root) groups=0(root) context=u:r:su:s0" ;;
     whoami) echo root ;;
@@ -16,15 +38,23 @@ canned() {
 }
 case "$n" in
   su)
+    if denied; then
+      [ -n "$APKRUN_SHELL_LOG" ] && printf 'su: DENIED (simulated: root refused, exit 1)\n' >> "$APKRUN_SHELL_LOG"
+      exit 1
+    fi
     if [ "$1" = "-c" ]; then shift; canned "$*"
     elif [ "$1" = "0" ] || [ "$1" = "root" ]; then shift; [ "$1" = "-c" ] && shift; canned "$*"
     elif [ "$#" -eq 0 ]; then
-      while IFS= read -r line; do printf 'su< %s\n' "$line" >> "${APKRUN_SHELL_LOG:-/dev/null}"; canned "$line"; [ "$line" = "exit" ] && break; done
+      while IFS= read -r line; do
+        printf 'su< %s\n' "$line" >> "${APKRUN_SHELL_LOG:-/dev/null}"
+        case "$line" in exit) break ;; "exit "*) RC=${line#exit }; break ;; esac
+        canned "$line"
+      done
     else canned "$*"; fi ;;
   getprop) canned "getprop $*" ;;
   settings) canned "settings $*" ;;
   pm) canned "pm $*" ;;
   dumpsys) canned "dumpsys $*" ;;
-  *) : ;;
+  *) scripted "$n $*" || : ;;
 esac
-exit 0
+exit "$RC"
