@@ -4,6 +4,34 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.17 (2026-12-12)
+
+- **Fake answers from Robolectric's own simulation**: since 1.1.15 the report listed calls to the 13 empty service stubs
+  apkrun adds itself, but not to services whose answers come from Robolectric's shadows. An app that read the SIM state,
+  the operator, the network, Wi-Fi, the last location, the Bluetooth adapter, the sensors or the cameras got a made-up
+  answer (SIM ready, a connected mobile network, no last location) and its PASS rested on that without the report saying so.
+  `harness/src/apkrun/RecordingShadows.java` extends Robolectric's shadows for telephony, connectivity, Wi-Fi, location,
+  Bluetooth (adapter and manager), sensors and cameras (41 methods, each checked with javap against
+  shadows-framework 4.16.1 and against the framework on API 28, 34 and 36; each override keeps its parent's
+  minSdk/maxSdk). Each records the call (`telephony.getSimState`, `location.getLastKnownLocation`, ...) and returns
+  super's answer: what the app gets does not change. Only calls the app's code (or a library it bundles) makes
+  directly are listed; the framework's own are not (two pinned apps: `Linkify` reads the SIM country for a TextView's
+  `autoLink`).
+  `APKRUN_NO_SHADOW_RECORDING=1` turns it off.
+- **`SET BY THE SCENARIO`**: an answer a `sim_telephony` / `sim_network` step set before the app asked is not fake from the
+  user's point of view: it gets its own line per scenario and `scenario_answers` in `report.json`, and is not counted in
+  the `FAKE ANSWERS` summary.
+- Calls the app makes in `Application.onCreate` (before the first step) are now kept: the list was cleared at the start
+  of each scenario, it is now cleared after the previous scenario's result was written.
+- **JarFix read the wrong Android version once API 28 was downloaded**: `runtime_jars()` took the last framework jar by
+  name, and `android-all-instrumented-9-...` (API 28) sorts after `-14-` and `-16-`. JarFix then looked up classes in
+  Android 9, did not know `PackageManager$PackageInfoFlags` (API 33), and androidx `ProfileInstallReceiver` failed with
+  "must be Methodref constant" in 6 of the 10 pinned apps on API 34 (found while checking the shadows on 28/34/36; CI,
+  which has only API 34, never saw it). API 34's jar is used when present, else the newest; `PREP_VERSION` 24 rebuilds
+  cached work dirs.
+- simapp: `Probe.device()` reads the SIM state and the last GPS location with no sim_* step; `sim_demo.json` expects both
+  as fake answers and the telephony/network scenarios as `SET BY THE SCENARIO` (7 pass + 1 MUST FAIL).
+
 ## 1.1.16 (2026-12-12)
 
 - **Launcher screens open as a launcher opens them**: smoke started every activity with an empty Intent; a launcher icon

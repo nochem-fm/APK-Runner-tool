@@ -450,7 +450,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 23   # bump when prepare() output changes, so cached work dirs are rebuilt (23: packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 24   # bump when prepare() output changes, so cached work dirs are rebuilt (24: JarFix reads API 34's framework jar, not the last by name; 23: packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -596,12 +596,23 @@ def dex2jar_all(apk, jar, wd, t):
     shutil.rmtree(dd, ignore_errors=True)
     return (1 if bad == len(dexes) else 0), "\n".join(log_out) + (f"\nDEX2JAR_OOM {' '.join(oom)} heap={heap}MB" if oom else "")
 
+def android_all_version(path):
+    """(16,) for android-all-instrumented-16-robolectric-..., (12, 1) for 12.1-...; () if the name has no version"""
+    m = re.match(r"android-all-instrumented-([\d.]+)-", os.path.basename(path))
+    return tuple(int(x) for x in m.group(1).split(".") if x) if m else ()
+
 def runtime_jars():
     """classes that must win over the app's copy: the Android framework (boot class path on a device) and the
     harness's own crypto provider (an app-bundled org.conscrypt breaks its native registration and kills the JVM).
     App libraries that the harness also has (kotlin, guava, androidx...) are NOT listed: the app keeps its version."""
-    aa = sorted(glob.glob(os.path.join(DEPS, "android-all", "android-all-instrumented-*.jar")))
-    aa = [j for j in aa if not os.path.islink(j)][-1:]   # one framework jar is enough for the class names
+    # one framework jar is enough for the class names: API 34's (the default --api, the one CI has) when it is there,
+    # else the newest by Android version. The prepared jar is cached per APK, not per API, so the choice must not
+    # depend on which other levels happen to be downloaded. A plain name sort put "android-all-instrumented-9-..."
+    # (API 28) last once it was downloaded, and JarFix then looked up classes in Android 9: PackageManager$PackageInfoFlags
+    # (API 33) was unknown, its call kept a wrong interface flag, and androidx ProfileInstallReceiver failed with
+    # "must be Methodref constant" in 6 of the 10 pinned apps on API 34.
+    aa = [j for j in glob.glob(os.path.join(DEPS, "android-all", "android-all-instrumented-*.jar")) if not os.path.islink(j)]
+    aa = sorted(aa, key=lambda j: (os.path.basename(j) == ANDROID_ALL[SDK_TO_KEY[34]], android_all_version(j)))[-1:]
     # bouncycastle too: Robolectric registers its own BouncyCastleProvider at start; an app-bundled (often R8-shrunk)
     # org.bouncycastle copy came first on the class path and CryptoServicesRegistrar failed to initialise, so every
     # scenario died (VLC 3.7.1, 2026-12-10: 0/101). On a device the platform's copy is a separate (renamed) package.
@@ -1291,6 +1302,9 @@ def render(meta, results, api, locale, dur, mode):
             L.append("       ^ probably a Robolectric limitation, not an app bug (no app code in the failing frame). Verify on a device before trusting or dismissing.")
         if r.get("fake_answers"):
             L.append("       FAKE ANSWERS (simulated, not a phone's): " + " | ".join(r["fake_answers"][:10]) + (" ..." if len(r["fake_answers"]) > 10 else ""))
+        if r.get("scenario_answers"):
+            L.append("       SET BY THE SCENARIO (a sim_* step chose these answers; not fake): " + " | ".join(r["scenario_answers"][:10])
+                     + (" ..." if len(r["scenario_answers"]) > 10 else ""))
         if r.get("shell_commands"):
             L.append("       simulated shell (recorded, NOT executed): " + " | ".join(r["shell_commands"][:12]))
         for n in r.get("notes", []): L.append("       NOTE: " + n)
@@ -1313,7 +1327,9 @@ def render(meta, results, api, locale, dur, mode):
     fake = fake_answers(results)
     if fake:
         L.append(f"FAKE ANSWERS: {sum(1 for r in results if r.get('fake_answers'))} scenario(s) got answers from simulated system "
-                 "services (0, false or null: a phone with nothing to report) or bound Play services, which never answers here. "
+                 "services: apkrun's empty stubs (0, false or null: a phone with nothing to report), Robolectric's simulated "
+                 "telephony, network, Wi-Fi, location, Bluetooth, sensors and cameras (a made-up SIM, network or device: "
+                 "telephony.*, connectivity.*, wifi.*, location.*, bluetooth.*, sensor.*, camera.*), or bound Play services, which never answers here. "
                  "A PASS of those scenarios rests on that simulation: check them on the emulator. Called: " + ", ".join(fake[:15])
                  + (" ..." if len(fake) > 15 else ""))
     allsh = meta.get("_shell_all") or []
