@@ -138,10 +138,13 @@ PASS אומר "הקוד רץ בלי לקרוס בסימולציה הזו", לא 
 כל שינוי בריפו (push ל-main וכל PR) עובר בדיקה אוטומטית ב-GitHub Actions, והתג בראש הדף מראה אם האחרונה עברה.
 - **Robolectric:** בדיקה עצמית על אפליקציות הדוגמה ב-API 28, 34 ו-36.
 - **אמולטור:** אנדרואיד 11 אמיתי עם KVM, כולל התרחישים (הקלדה בעברית, שיחה, SMS, רשת).
-- **בדיקות יחידה:** 21 בדיקות של חלקי הכלי עצמו, רצות בשנייה (`python3 -m unittest discover -s apk-runner/tests`).
+- **בדיקות יחידה:** בדיקות של חלקי הכלי עצמו, רצות בשנייה (`python3 -m unittest discover -s apk-runner/tests`).
 - **Compose ו-workflow:** בונה אפליקציית Jetpack Compose לדוגמה ומריץ עליה את ה-workflow של הדרך השלישית.
+- **אפליקציות אמיתיות (כל לילה):** 40 אפליקציות אקראיות מ-F-Droid ב-Robolectric. אחר כך עד 10 מהן באמולטור:
+  אלה ש-Robolectric נכשל בהן או שולח ישר לאמולטור, ועוד 2 שעברו, לביקורת. הסיכום מראה לכל אחת אם האמולטור עצמו
+  הריץ אותה, ואת התקלות שנראות כמו תקלה של הכלי.
 
-ההגדרות ב-[`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+ההגדרות ב-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) וב-[`.github/workflows/corpus.yml`](.github/workflows/corpus.yml).
 
 ## מבנה
 ```

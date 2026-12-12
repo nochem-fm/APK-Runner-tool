@@ -71,12 +71,14 @@ def main():
         mine = [(r["name"], suspect(r, pkg), (r.get("stack") or "").strip().splitlines()[:1]) for r in res]
         mine = [m for m in mine if m[1]]
         for r in res:
-            if suspect(r, pkg) and r.get("stack"): stacks.append((app, r["name"], short_stack(r["stack"])))
+            # the tool-suspect ones, and an app that does not start at all (its cause decides every other result)
+            if r.get("stack") and (suspect(r, pkg) or (r["status"] == "FAIL" and r["name"].startswith("app_start"))):
+                stacks.append((app, r["name"], short_stack(r["stack"])))
         L.append(f"| {app} | {c[0]} | {c[1]} | {c[2]} | {c[3]} | {len(mine)} |")
         for n, why, first in mine: sus.append(f"- **{app}** {n}: {why}" + (f" ({first[0][:140]})" if first else ""))
     head = [f"## apkrun corpus: {apps} apps, {totals[0]} pass, {totals[1]} fail, {totals[2]} warn, {totals[3]} skip", "",
             f"{len(sus)} result(s) point at the tool rather than the app (categories {', '.join(sorted(TOOL_CATS))}, or a FAIL with no app frame).", ""]
-    st = ["", "### Stacks of the tool-suspect results", ""]
+    st = ["", "### Stacks (tool-suspect results, and apps that did not start)", ""]
     seen = set()
     for app, n, s in stacks:
         if (app, s) in seen: continue

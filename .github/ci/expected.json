@@ -104,6 +104,20 @@
    }
   },
   {
+   "name": "r8: what R8 leaves in real apps (removed constructor, class merged into guava, disabled provider, newer-Android service, declaration-only service)",
+   "args": [
+    "smoke",
+    "samples/r8.apk"
+   ],
+   "report": "r8",
+   "expect": {
+    "pass": 4,
+    "fail": 0,
+    "warn": 0,
+    "skip": 2
+   }
+  },
+  {
    "name": "gms: simulated Play services (check answers SUCCESS; a crash inside Firebase code is a WARN)",
    "args": [
     "smoke",

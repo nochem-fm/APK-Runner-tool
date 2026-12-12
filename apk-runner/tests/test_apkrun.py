@@ -13,6 +13,7 @@ class ParseManifestTest(unittest.TestCase):
               <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
             <activity android:name="Second" android:exported="false"/>
             <service android:name="com.other.Svc"/>
+            <service android:name=".Off" android:enabled="false"/>
             <provider android:name=".P" android:authorities="a;b"/>
           </application></manifest>"""
         with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False) as f: f.write(xml)
@@ -24,6 +25,7 @@ class ParseManifestTest(unittest.TestCase):
         self.assertEqual([a["name"] for a in m["activities"]], ["com.x.Main", "com.x.Second"])
         self.assertTrue(m["activities"][0]["exported"]); self.assertFalse(m["activities"][1]["exported"])
         self.assertEqual(m["services"][0]["name"], "com.other.Svc")
+        self.assertTrue(m["services"][0]["enabled"]); self.assertFalse(m["services"][1]["enabled"])
         self.assertEqual(m["providers"][0]["authorities"], ["a", "b"])
         self.assertEqual(m["permissions"], ["android.permission.INTERNET"])
 
@@ -111,3 +113,18 @@ class JobsTest(unittest.TestCase):
     def test_parallel_shortens_the_limit(self):
         many = [{"name": f"s{i}", "steps": []} for i in range(2000)]
         self.assertLess(A.run_timeout(many, None, 4), A.run_timeout(many, None, 1))
+
+
+class ResultClassTest(unittest.TestCase):
+    def test_vendor_api_only_for_a_framework_owner(self):
+        self.assertEqual(A.vendor_api("java.lang.NoSuchMethodError: 'void android.app.ActivityManager.sprdX(int)'"), "android.app.ActivityManager")
+        self.assertEqual(A.vendor_api("java.lang.NoSuchMethodError: android.os.Foo: method 'void bar()' not found"), "android.os.Foo")
+        # a missing app constructor that takes a Context is not a phone maker's API
+        self.assertIsNone(A.vendor_api("java.lang.NoSuchMethodError: 'void w.g.<init>(android.content.Context)'"))
+        self.assertIsNone(A.vendor_api("java.lang.NoSuchMethodError: 'void android.support.v4.app.X.y()'"))
+
+    def test_newer_framework_class(self):
+        st = ("java.lang.ExceptionInInitializerError\n\tat android.app.ContextImpl.x(ContextImpl.java:10)\n"
+              "\tat android.app.appfunctions.AppFunctionService.<clinit>(Unknown Source)")
+        self.assertEqual(A.newer_framework_class(st), "android.app.appfunctions.AppFunctionService")
+        self.assertIsNone(A.newer_framework_class("x\n\tat android.app.Service.onCreate(Service.java:1)\n\tat com.a.B.c(Unknown Source)"))

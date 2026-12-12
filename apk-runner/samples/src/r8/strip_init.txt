@@ -1,0 +1,2 @@
+com/example/r8/Single <init>()V
+com/example/r8/BaseProvider <init>()V

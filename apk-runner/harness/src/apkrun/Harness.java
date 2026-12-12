@@ -1230,11 +1230,14 @@ public class Harness {
         Class<? extends ContentProvider> cls = load(component(str(st, "class")));
         // Use the provider's own manifest entry (exported, grantUriPermissions, authorities), as the system does.
         // create(authority) alone gave a default ProviderInfo: FileProvider threw "Provider must grant uri permissions",
-        // Shizuku "android:exported must be true" (K-tune 2026-12-10).
+        // Shizuku "android:exported must be true" (K-tune 2026-12-10). MATCH_DISABLED_COMPONENTS: a provider declared
+        // android:enabled="false" (the app turns it on itself) was not found, got a default ProviderInfo and
+        // DocumentsProvider threw "Provider must be exported" (Shelter CrossProfileDocumentsProvider, 2026-12-12).
         android.content.pm.ProviderInfo info = null;
         try {
             info = RuntimeEnvironment.getApplication().getPackageManager().getProviderInfo(
-                new android.content.ComponentName(RuntimeEnvironment.getApplication().getPackageName(), cls.getName()), 0);
+                new android.content.ComponentName(RuntimeEnvironment.getApplication().getPackageName(), cls.getName()),
+                android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS);
         } catch (Throwable ignore) { }
         ContentProvider p;
         if (info != null) {
