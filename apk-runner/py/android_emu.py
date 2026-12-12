@@ -174,6 +174,9 @@ def reset_userdata():
     for n in os.listdir(AVD_DIR):
         if n.startswith(("userdata-qemu", "cache.img", "encryptionkey.img")) or n.endswith(".lock"): os.remove(os.path.join(AVD_DIR, n))
     if emulator_makes_userdata(): return
+    if kvm_usable():
+        log("WARNING: KVM but less than 8 GB free disk: using the pre-made /data image, which does not boot with KVM on "
+            "Android 11 (zygote restart loop). Free disk space (8 GB after setup) and run `apkrun android setup` again.")
     img = os.path.join(AVD_DIR, "userdata-qemu.img")
     with open(img, "wb") as f: f.truncate(6442450944)
     rc, out = sh(["mke2fs", "-t", "ext4", "-F", "-b", "4096", "-N", "65536", "-L", "userdata", "-O", "^has_journal", "-E", "lazy_itable_init=1", img])
@@ -1129,13 +1132,24 @@ def choose():
     why = []
     if not (kvm_ok or soft_ok): why.append("אין מספיק מעבד (צריך KVM או לפחות 4 ליבות ו-6GB זיכרון)")
     if not disk_ok: why.append("אין מספיק מקום בדיסק (צריך 7GB פנויים)")
-    return ("robolectric", f"הסביבה חלשה ({facts}): " + " ו".join(why) + ". באמולטור אמיתי הבוט איטי מאוד והמערכת קורסת בלולאה, לכן אשתמש בכלי המהיר Robolectric (apkrun smoke/run) ולא באמולטור. אם יידרש מכשיר אמיתי, אפשר להריץ אמולטור על השרתים של GitHub.",
+    return ("robolectric", f"הסביבה חלשה ({facts}): " + " ו".join(why) + ". באמולטור אמיתי הבוט איטי מאוד והמערכת קורסת בלולאה, לכן אשתמש בכלי המהיר Robolectric (apkrun smoke/run) ולא באמולטור.",
             f"Environment is weak ({facts}): " + "; ".join(why) + ". Using the fast Robolectric path (apkrun smoke/run), NOT the emulator. "
             "If a real device is needed (Robolectric FAIL/WARN/SKIP), run the emulator on GitHub Actions: docs/GITHUB_ACTIONS.md.", h)
 
 def env(a=None):
     tool, he, en, h = choose()
+    import gh_route   # the third way: can THIS session run the app on GitHub Actions?
+    g = gh_route.check(getattr(a, "repo", None)) if not getattr(a, "no_github", False) else {"available": False, "reason": "--no-github", "reason_he": ""}
+    offer = gh_route.offer_he(g)
+    if offer:
+        he += " " + offer
+    elif tool == "robolectric" and g.get("reason_he"):
+        he += f" אם יידרש מכשיר אמיתי: {g['reason_he']}, אז אמולטור על השרתים של GitHub אפשר להפעיל רק מהריפו שלך (templates/apk-test.yml)."
     if getattr(a, "json", False):
-        print(json.dumps({"tool": tool, "host": h, "reason_he": he, "reason_en": en}, ensure_ascii=False)); return 0
-    print(f"CHOSEN TOOL: {tool}\n{en}\n\nTELL THE USER FIRST (Hebrew, before doing anything else):\n{he}")
+        print(json.dumps({"tool": tool, "host": h, "github": g, "reason_he": he, "reason_en": en}, ensure_ascii=False)); return 0
+    gl = (f"GITHUB ROUTE: AVAILABLE. {g['reason']}.\n  Offer it to the user (sentence below). Only after their yes: "
+          f"python3 apkrun github run app.apk --repo {g['repo']}   (pushes a temporary branch, waits, reads the reports and "
+          f"screenshots back from the job logs, deletes the branch; add --backend emulator / --emulator-api 34 / --animations as needed)"
+          if g.get("available") else f"GITHUB ROUTE: not available from this session ({g.get('reason')}).")
+    print(f"CHOSEN TOOL: {tool}\n{en}\n{gl}\n\nTELL THE USER FIRST (Hebrew, before doing anything else):\n{he}")
     return 0

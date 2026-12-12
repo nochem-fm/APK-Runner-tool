@@ -8,6 +8,7 @@ Commands:
   apkrun run app.apk scen.json [--api N]  run your own JSON scenarios
   apkrun selftest                         prove the harness passes a good app AND fails a broken one
   apkrun env                              FIRST COMMAND OF EVERY SESSION: checks the sandbox, picks Robolectric or emulator, prints the sentence to tell the user
+  apkrun github check|run|result         THIRD WAY: the app on GitHub Actions (real emulator, KVM), from this session
   apkrun android setup|boot|status|run|stop   SECOND WAY: real Android 11 in the Google emulator (slow, no KVM needed; --api 34 = Android 14 on KVM runners)
 
 Everything the tool executes is reported; nothing is claimed "tested" that did not run.
@@ -1616,6 +1617,25 @@ def main():
     r = sp.add_parser("run"); common(r, True)
     t = sp.add_parser("selftest"); t.add_argument("--api", type=int, default=34)
     ev = sp.add_parser("env", help="check sandbox strength and choose the tool"); ev.add_argument("--json", action="store_true")
+    ev.add_argument("--repo", default=None, help="GitHub repository to check for the third way (default: the git checkouts here)")
+    ev.add_argument("--no-github", action="store_true", help="do not check GitHub access")
+    gp = sp.add_parser("github", help="THIRD WAY: run the app on GitHub Actions (real emulator with KVM) from this session")
+    gsp = gp.add_subparsers(dest="gcmd", required=True)
+    gc = gsp.add_parser("check", help="can this session use it? (a GitHub client and a repository it may push to)")
+    gc.add_argument("--repo", default=None); gc.add_argument("--json", action="store_true")
+    gr = gsp.add_parser("run", help="push a temporary branch with the app, run apk-test.yml, read back reports and screenshots, delete the branch (ASK THE USER FIRST)")
+    gr.add_argument("apk"); gr.add_argument("--repo", default=None, help="OWNER/REPO (default: the one `github check` finds)")
+    gr.add_argument("--backend", default="auto", choices=("auto", "robolectric", "emulator", "both"))
+    gr.add_argument("--emulator-api", type=int, default=30, choices=(30, 34), help="30 = Android 11, 34 = Android 14")
+    gr.add_argument("--locale", default=None); gr.add_argument("--scenarios", default=None, metavar="FILE.json")
+    gr.add_argument("--explore", type=int, default=8, help="emulator: elements to tap screen by screen")
+    gr.add_argument("--no-video", action="store_true"); gr.add_argument("--animations", action="store_true", help="keep the emulator's animations on (ask the user first)")
+    gr.add_argument("--tool-ref", default="main", help="branch or tag of APK-Runner-tool the run uses")
+    gr.add_argument("--wait", type=int, default=240, help="seconds to wait in this call (then call `github result` again)")
+    gr.add_argument("--keep-branch", action="store_true"); gr.add_argument("--out", default=None)
+    gq = gsp.add_parser("result", help="wait for the run started by `github run`, then read its reports and screenshots")
+    gq.add_argument("--out", default=None, help="the folder `github run` wrote (default: the newest under apkrun-report/)")
+    gq.add_argument("--wait", type=int, default=240); gq.add_argument("--keep-branch", action="store_true")
     an = sp.add_parser("android", help="real Android emulator backend"); asp = an.add_subparsers(dest="acmd", required=True)
     av = argparse.ArgumentParser(add_help=False)
     av.add_argument("--api", type=int, default=None, choices=(30, 34), help="Android version of the emulator: 30 = Android 11 "
@@ -1641,6 +1661,9 @@ def main():
     if a.cmd == "env":
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
         return E.env(a)
+    if a.cmd == "github":
+        sys.path.insert(0, os.path.join(ROOT, "py")); import gh_route
+        return gh_route.main(a)
     if a.cmd == "android":
         if a.api: os.environ["APKRUN_EMU_API"] = str(a.api)
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E

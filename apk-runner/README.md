@@ -309,6 +309,16 @@ parser, the binary manifest reader (`py/axml.py`) on every sample, split bundles
 resource patch, the sha256 check on downloads (a `file://` release stands in for GitHub), emulator scenario matching and
 `report.html`. CI runs them on every PR (job "Unit tests"). Add a test when you fix a bug in one of these parts.
 
+## Third way from a session: `apkrun github check|run|result`
+`apkrun env` checks whether this session can run the app on GitHub Actions (a `gh` client or `GH_TOKEN`, and a repository
+the session may push to; APK-Runner-tool itself only with `--repo`). With the user's yes, `apkrun github run app.apk
+[--repo OWNER/REPO] [--backend auto|robolectric|emulator|both] [--emulator-api 30|34] [--animations] [--scenarios f.json]`
+pushes a temporary branch `apkrun-test/<time>` (the app in `.apkrun/` and a one-off workflow that runs only on that branch
+and calls `.github/workflows/apk-test.yml`), waits `--wait` s, writes each job's log, its report lines and the screenshots
+(read back from the log) to `apkrun-report/<app>/github/`, and deletes the branch (`--keep-branch` keeps it). The temporary
+commit is built from the default branch's trees only (no file contents are downloaded). Videos and logcat stay in the
+run's artifacts. Full guide: `docs/GITHUB_ACTIONS.md`.
+
 ## Second way: real Android in the Google emulator (`apkrun android ...`)
 Slow, optional. Robolectric stays the fast default. Needs ~6.5 GB free disk, ~4 GB RAM; works without KVM (software CPU, TCG).
 ```
