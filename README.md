@@ -1,3 +1,5 @@
+<div dir="rtl">
+
 # APK-Runner-tool
 
 [![CI](https://github.com/nochem-fm/APK-Runner-tool/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nochem-fm/APK-Runner-tool/actions/workflows/ci.yml)
@@ -190,6 +192,8 @@ PASS אומר "הקוד רץ בלי לקרוס בסימולציה הזו", לא 
 ההגדרות ב-[`.github/workflows/ci.yml`](.github/workflows/ci.yml), ‏[`.github/workflows/corpus.yml`](.github/workflows/corpus.yml) וב-[`.github/workflows/pinned.yml`](.github/workflows/pinned.yml).
 
 ## מבנה
+<div dir="ltr">
+
 ```
 apk-runner/
   START_HERE.md        הוראות ל-Claude בתחילת כל סשן
@@ -207,4 +211,8 @@ templates/apk-test.yml להעתקה לריפו שלכם
 docs/GITHUB_ACTIONS.md הסבר מלא על הדרך השלישית
 ```
 
+</div>
+
 License: MIT, see [LICENSE](LICENSE).
+
+</div>
