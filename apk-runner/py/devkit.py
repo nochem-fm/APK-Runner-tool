@@ -472,7 +472,9 @@ def build_gradle(p, a):
     out = clean(proc.stdout + proc.stderr)
     open(os.path.join(p, "build-gradle.log") if os.access(p, os.W_OK) else os.devnull, "w").write(out)
     if proc.returncode != 0:
-        errs = [l for l in out.splitlines() if re.search(r"^e: |error:|FAILURE|What went wrong|^> ", l)]
+        # "^\s*> " keeps Gradle's indented cause chain too (which library, from which address, and the
+        # network error), not only its one-line summary.
+        errs = [l for l in out.splitlines() if re.search(r"^e: |error:|FAILURE|What went wrong|^\s*> ", l)]
         print("\n".join(errs[:60]) or out[-5000:], file=sys.stderr)
         die(f"gradle {task} FAILED (full log: {p}/build-gradle.log)", 1)
     if aab:
