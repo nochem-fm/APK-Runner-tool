@@ -4,6 +4,34 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.28 (2026-12-13)
+
+From a report of a free Claude chat session (1 CPU, 3.9 GB, no KVM, ~10 GB free disk; Google Maven, Maven Central,
+Gradle's hosts and dl.google.com do not resolve there) that ran `env`, `selftest`, `smoke`, `dev setup`, `dev loop` and
+`android setup`/`boot` on 1.1.24.
+
+- **`apkrun env` says what the network and the disk allow.** New lines: `NETWORK` (which download hosts answer: GitHub,
+  dl.google.com, Google Maven, Maven Central, Gradle's portal and distributions; all at once, at most ~6 s), `GRADLE`
+  (`unavailable` with the missing hosts: use the light build or GitHub Actions, do not try `--ui`/`dev warm`/`--gradle`),
+  `DISK` (what setup, the dev kit and the emulator take: ~0.6 / ~0.3 / ~4 GB) and, under 6 GB of RAM, `MEMORY` (the booted
+  emulator holds ~3.2 GB: a Robolectric JVM next to it runs out of memory). `--json` has `network` and `gradle`.
+  `--no-net` or `APKRUN_NO_NET_CHECK=1` skips the check.
+- **The emulator on a weak sandbox, as measured.** START_HERE said it does not work there (framework restart loop). With
+  the watchdog guard it BOOTED after 6.7 min on the free chat sandbox; running an app there was not measured. `env` still
+  chooses Robolectric there, and its sentence to the user now gives the real reasons (slow boot, memory, 12-30 s per tap)
+  instead of "the system crashes in a loop".
+- **`apkrun android boot` sets itself up** when the SDK or the image is missing, as `smoke`/`run`/`inspect` do (it
+  stopped with "not set up").
+- **`apkrun dev setup` does not try a dead host twice.** A host that gave no answer (DNS, proxy, timeout) is skipped for the
+  rest of the run, straight to the devkit-v1 mirror. `APKRUN_DEV_MIRROR_FIRST=1` tries the mirror first, for a network
+  where the original hosts hang. `dev setup --gradle`/`--android-sdk` and `dev new --ui` warn at once when the hosts a
+  Gradle build needs do not answer (the mirror holds Gradle, not the SDK or the Maven libraries).
+- **START_HERE is short** (17 KB -> 5 KB): first command, the message to the user, running, reading the report, `dev`,
+  and the Never/Always rules. The rest moved to `docs/CLAUDE_DETAILS.md`, with a table of which section to read when.
+  It now says: a JDK is installed with apt-get on the first run (root + archive.ubuntu.com, ~1 min); `time` exists only
+  in bash (`bash -c "time ..."`); the `dev loop` is tried with `dev new` (no sample project in the repository).
+- A `START_HERE.md` at the repository root points to `apk-runner/START_HERE.md`.
+
 ## 1.1.27 (2026-12-13)
 
 From a report of a free Claude session that built a Hebrew notes app (ListView, an edit screen, a delete dialog) and

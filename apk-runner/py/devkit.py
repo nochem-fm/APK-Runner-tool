@@ -13,7 +13,9 @@ An apktool folder (apktool.yml, from `apkrun dev decompile`) is rebuilt with apk
 Every tool comes from a public source with no click-through licence (the deps release of this repository, Google's Maven
 repository, Maven Central, JetBrains' GitHub release), pinned by sha256. The Android SDK is the one exception (see above).
 """
-import argparse, glob, xml.etree.ElementTree as ET, hashlib, json, os, re, shutil, stat, subprocess, sys, time, urllib.request, zipfile
+import argparse, glob, xml.etree.ElementTree as ET, hashlib, json, os, re, shutil, stat, subprocess, sys, time, urllib.error, urllib.request, zipfile
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import netcheck
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))          # apk-runner/
 HOME = os.environ.get("APKRUN_HOME", os.path.join(ROOT, ".apkrun"))
@@ -78,7 +80,13 @@ def fetch(key, dest):
     tmp = dest + ".part"
     errors = []
     # the original source first, then the mirror in this repository's release (tools/colab_mirror.py fills it)
-    for u in [url] + ([f"{MIRROR}/{url.rsplit('/', 1)[1]}"] if key in MIRRORED else []):
+    # APKRUN_DEV_MIRROR_FIRST=1: the mirror first (a sandbox where the original hosts hang instead of failing at once).
+    # A host that already failed in this run (DNS, proxy, timeout) is not tried again: straight to the mirror.
+    urls = [url] + ([f"{MIRROR}/{url.rsplit('/', 1)[1]}"] if key in MIRRORED else [])
+    if os.environ.get("APKRUN_DEV_MIRROR_FIRST") and len(urls) > 1: urls.reverse()
+    for u in urls:
+        if netcheck.is_dead(u) and u != urls[-1]:
+            log(f"skip {u.split('/')[2]} for {key}: it did not answer earlier in this run"); errors.append(f"{u}: skipped (host unreachable)"); continue
         log(f"download {key} ({size}) from {u.split('/')[2]} ...")
         try:
             with urllib.request.urlopen(u, timeout=120) as r, open(tmp, "wb") as f:
@@ -86,6 +94,7 @@ def fetch(key, dest):
             break
         except Exception as e:
             errors.append(f"{u}: {e}")
+            if not isinstance(e, urllib.error.HTTPError): netcheck.mark_dead(u)   # no answer at all, not a 404
             if os.path.exists(tmp): os.remove(tmp)
     else:
         mirror_404 = any(MIRROR in e and "404" in e for e in errors)
@@ -173,6 +182,7 @@ def setup(a):
         zipfile.ZipFile(z).extractall(DEV); os.remove(z)
         for f in glob.glob(os.path.join(DEV, "kotlinc", "bin", "*")): os.chmod(f, 0o755)
     if getattr(a, "gradle", False) or getattr(a, "android_sdk", False):
+        gradle_hosts_warning()
         if not gradle_cmd(None, quiet=True): install_gradle()
     if getattr(a, "android_sdk", False):
         install_sdk(a.accept_android_sdk_license)
@@ -180,6 +190,18 @@ def setup(a):
     if not getattr(a, "quiet", False):
         status(a)
     return 0
+
+def gradle_hosts_warning():
+    """A Gradle build downloads AGP, AndroidX and Material from Google Maven and Maven Central, and the SDK comes from
+    dl.google.com: say so at once where the sandbox cannot reach them (the devkit-v1 mirror holds Gradle, not those)."""
+    res = netcheck.check(list(netcheck.GRADLE_NEEDS))
+    if netcheck.gradle_ok(res) is False:
+        miss = ", ".join(h for h, ok in res.items() if not ok)
+        log(f"WARNING: this sandbox cannot reach {miss}. Gradle builds need them (the mirror release has Gradle itself, not the "
+            "Android SDK or the Maven libraries), so a Gradle build will fail here. Use the light build "
+            "(apkrun dev new <dir> --lang kotlin|java) or build with Gradle on GitHub Actions.")
+        return False
+    return True
 
 def install_gradle():
     z = fetch("gradle", os.path.join(DEV, f"gradle-{GRADLE_VER}-bin.zip"))
@@ -593,6 +615,7 @@ def new(a):
     if os.path.exists(d) and os.listdir(d): die(f"{d} exists and is not empty")
     if not re.fullmatch(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", a.package): die("--package must look like com.example.app")
     ui = a.ui or ("views" if a.gradle else "light")
+    if ui != "light" and not T()["android-sdk"]: gradle_hosts_warning()
     try: what = TPL.create(d, a.package, a.name or os.path.basename(d), ui, a.lang)
     except ValueError as e: die(str(e))
     print(f"NEW {what} project: {d}\n  next: apkrun dev loop {d} --scenarios {d}/scenarios.json"

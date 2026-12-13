@@ -1626,6 +1626,7 @@ def main():
     r = sp.add_parser("run"); common(r, True)
     t = sp.add_parser("selftest"); t.add_argument("--api", type=int, default=34)
     ev = sp.add_parser("env", help="check sandbox strength and choose the tool"); ev.add_argument("--json", action="store_true")
+    ev.add_argument("--no-net", action="store_true", help="skip the check of the download hosts (NETWORK / GRADLE lines)")
     ev.add_argument("--repo", default=None, help="GitHub repository to check for the third way (default: the git checkouts here)")
     ev.add_argument("--no-github", action="store_true", help="do not check GitHub access")
     gp = sp.add_parser("github", help="THIRD WAY: run the app on GitHub Actions (real emulator with KVM) from this session")
