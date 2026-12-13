@@ -8,13 +8,15 @@ print("selinux:", sh("getenforce 2>&1"), "| system mount:", sh("mount | grep ' /
 # root for apps: our su (setuid root) in place of the emulator's AOSP su, which refuses app uids
 adb("root"); time.sleep(3); adb("wait-for-device"); print("remount:", adb("remount"))
 adb("push", "su", "/data/local/tmp/su", check=True)
-print(sh("cat /data/local/tmp/su > /system/xbin/su && chown 0:0 /system/xbin/su && chmod 6755 /system/xbin/su && ls -l /system/xbin/su"))
+print(sh("cat /data/local/tmp/su > /system/xbin/su && chown 0:0 /system/xbin/su && chmod 755 /system/xbin/su && ls -l /system/xbin/su"))
+def start_su(): print(sh("/system/xbin/su --daemon"))
+start_su()
 print("busybox before:", sh("ls /system/xbin/busybox 2>&1; ls /data/adb 2>&1"))
 sh("rm -f /system/xbin/busybox; sync; mount -o remount,ro /system"); print("system ro:", sh("mount | grep ' /system '"))
 print(adb("install", "-r", "SystemAppInstaller.apk")); print(adb("install", "-r", "kitkat-test.apk"))
 print("kitkat before:", sh("pm path com.test.kitkat"))
 
-print("su as app-like uid 10000:", sh("echo 'id' | /system/xbin/su 2>&1"))
+print("su through the daemon:", sh("echo 'id' | /system/xbin/su 2>&1"))
 
 # ---------- phase A: no busybox, no Magisk -> "not supported" + send diagnosis
 launch(); shot("A1_start")
@@ -57,6 +59,7 @@ for i in range(120):
     if sh("getprop sys.boot_completed") == "1": break
     time.sleep(3)
 time.sleep(10); print("rebooted, boot_completed =", sh("getprop sys.boot_completed"))
+adb("root"); time.sleep(3); adb("wait-for-device"); start_su()
 path = sh("pm path com.test.kitkat"); print("kitkat after reboot:", path)
 dp = sh("dumpsys package com.test.kitkat | grep -iE 'codePath|pkgFlags|flags='"); print(dp)
 check("/system/app/" in path or "SYSTEM" in dp, "after reboot the system knows KitKat Test as a system app")
