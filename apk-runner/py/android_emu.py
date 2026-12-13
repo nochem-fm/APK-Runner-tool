@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """apkrun android backend: run an APK on a REAL Android system image (Google emulator, software CPU emulation).
 
-Works without KVM, but is SLOW (first boot can take 20-60+ min on 1-2 CPUs). Designed for the sandbox rules:
+Works without KVM, but is SLOW (measured 2026-12-13 in a free Claude chat, 1 CPU, 3.9 GB: BOOTED after 6.7 min, ~3.2 GB of
+RAM used; installing and using an app there was not measured. Older images took 20-60+ min). Designed for the sandbox rules:
  - a tool call lives max 300 s and kills background jobs -> the emulator is started detached (setsid) and
    `boot --wait N` is resumable: call it again until it reports BOOTED.
  - nothing is claimed unless it ran: every check records what was executed.
@@ -348,7 +349,10 @@ def guard_log():
 
 def boot(a):
     st = load_state()
-    if not os.path.exists(EMU): sys.exit("not set up: run `apkrun android setup`")
+    if not os.path.exists(EMU) or not os.path.isdir(os.path.join(SDK, IMG)):
+        log("android: not set up yet; running `apkrun android setup` first (~4 GB download, about 40 s on a fast network)")
+        rc = setup(a)
+        if rc: return rc
     if emu_pid() is None:
         cfg = os.path.join(AVD_DIR, "config.ini")
         if not os.path.isdir(os.path.join(SDK, IMG)): sys.exit(f"the {TAG} image is not installed: run `apkrun android setup`" + (f" --image {TAG}" if TAG_ASKED else ""))
@@ -1234,9 +1238,25 @@ def choose():
     why = []
     if not (kvm_ok or soft_ok): why.append("אין מספיק מעבד (צריך KVM או לפחות 4 ליבות ו-6GB זיכרון)")
     if not disk_ok: why.append("אין מספיק מקום בדיסק (צריך 7GB פנויים)")
-    return ("robolectric", f"הסביבה חלשה ({facts}): " + " ו".join(why) + ". באמולטור אמיתי הבוט איטי מאוד והמערכת קורסת בלולאה, לכן אשתמש בכלי המהיר Robolectric (apkrun smoke/run) ולא באמולטור.",
-            f"Environment is weak ({facts}): " + "; ".join(why) + ". Using the fast Robolectric path (apkrun smoke/run), NOT the emulator. "
+    return ("robolectric", f"הסביבה חלשה ({facts}): " + " ו".join(why) + ". בלי KVM האמולטור עולה לאט (כ-7 דקות בסביבה כזו), תופס כמעט את כל הזיכרון, וכל לחיצה בו לוקחת 12-30 שניות, לכן אשתמש בכלי המהיר Robolectric (apkrun smoke/run) ולא באמולטור.",
+            f"Environment is weak ({facts}): " + "; ".join(why) + ". Using the fast Robolectric path (apkrun smoke/run), NOT the emulator "
+            "(without KVM it boots in ~7 min on 1 CPU and takes ~3.2 GB of RAM; installing and using an app there was not measured on such a sandbox). "
             "If a real device is needed (Robolectric FAIL/WARN/SKIP), run the emulator on GitHub Actions: docs/GITHUB_ACTIONS.md.", h)
+
+# measured in a free Claude chat sandbox (1 CPU, 3.9 GB, no KVM), 2026-12-13
+DISK_NEEDS = (("apkrun setup (Robolectric deps, automatic)", 0.6), ("apkrun dev setup", 0.3), ("apkrun android setup", 4.0))
+EMU_RAM_GB = 3.2
+
+def resources_lines(h):
+    """DISK and MEMORY lines of `apkrun env`: what each way costs, against what this sandbox has."""
+    need = ", ".join(f"{n} ~{g:g} GB" for n, g in DISK_NEEDS)
+    d = f"DISK: {h['free_disk_gb']} GB free. Uses: {need} (android setup needs 6.5 GB free while it downloads)."
+    if h["free_disk_gb"] < 6.5: d += " NOT enough free disk for android setup."
+    lines = [d]
+    if 0 < h["ram_gb"] < 6:
+        lines.append(f"MEMORY: {h['ram_gb']} GB. The emulator holds ~{EMU_RAM_GB:g} GB once booted: never run Robolectric "
+                     "(another JVM) while it runs, it will run out of memory (not only slow down). `apkrun android stop` first.")
+    return "\n".join(lines)
 
 def env(a=None):
     tool, he, en, h = choose()
@@ -1247,11 +1267,16 @@ def env(a=None):
         he += " " + offer
     elif tool == "robolectric" and g.get("reason_he"):
         he += f" אם יידרש מכשיר אמיתי: {g['reason_he']}, אז אמולטור על השרתים של GitHub אפשר להפעיל רק מהריפו שלך (templates/apk-test.yml)."
+    import netcheck
+    net = netcheck.check() if not getattr(a, "no_net", False) else {}
+    nl, gradle_line = netcheck.summary(net)
     if getattr(a, "json", False):
-        print(json.dumps({"tool": tool, "host": h, "github": g, "reason_he": he, "reason_en": en}, ensure_ascii=False)); return 0
+        print(json.dumps({"tool": tool, "host": h, "github": g, "network": net, "gradle": netcheck.gradle_ok(net),
+                          "reason_he": he, "reason_en": en}, ensure_ascii=False)); return 0
     gl = (f"GITHUB ROUTE: AVAILABLE. {g['reason']}.\n  Offer it to the user (sentence below). Only after their yes: "
           f"python3 apkrun github run app.apk --repo {g['repo']}   (pushes a temporary branch, waits, reads the reports and "
           f"screenshots back from the job logs, deletes the branch; add --backend emulator / --emulator-api 34 / --animations as needed)"
           if g.get("available") else f"GITHUB ROUTE: not available from this session ({g.get('reason')}).")
-    print(f"CHOSEN TOOL: {tool}\n{en}\n{gl}\n\nTELL THE USER FIRST (Hebrew, before doing anything else):\n{he}")
+    print(f"CHOSEN TOOL: {tool}\n{en}\n{gl}\n{nl}\n" + (gradle_line + "\n" if gradle_line else "") + resources_lines(h)
+          + f"\n\nTELL THE USER FIRST (Hebrew, before doing anything else):\n{he}")
     return 0
