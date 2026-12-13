@@ -18,12 +18,15 @@ jobs:
         working-directory: sai-test
         run: |
           # su daemon + client (like SuperSU/Magisk since 4.3), static i386 so it runs on the 4.4 x86 emulator
-          sudo apt-get install -y -qq gcc-multilib >/dev/null && gcc -m32 -static -O2 -o su saisu.c && file su
+          sudo apt-get update -qq
+          { sudo apt-get install -y -qq gcc-multilib >/dev/null && gcc -m32 -static -O2 -o su saisu.c; } \
+            || $ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/i686-linux-android21-clang -static -O2 -o su saisu.c
+          test -x su && file su
           # Ubuntu's static i386 busybox (a static binary runs on Android's kernel); busybox.net as a fallback
           { sudo dpkg --add-architecture i386 && sudo apt-get update -qq && apt-get download busybox-static:i386 \
               && dpkg-deb -x busybox-static_*.deb bb && cp "$(find bb -name busybox -type f | head -n 1)" busybox; } \
             || curl -fsSL --max-time 60 -o busybox https://busybox.net/downloads/binaries/1.31.0-i686-uclibc/busybox
-          chmod 755 busybox && file busybox
+          test -s busybox && chmod 755 busybox && file busybox
           python3 -c "import PIL" || pip install pillow
       - name: Android 4.4 emulator and the test
         uses: reactivecircus/android-emulator-runner@v2
