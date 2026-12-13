@@ -1,149 +1,51 @@
-{
- "locale": "he",
- "scenarios": [
-  {
-   "name": "emu: home screen, nothing running",
-   "steps": [
-    {
-     "op": "launch_main"
-    },
-    {
-     "op": "assert_text",
-     "id": "status_title",
-     "equals": "ההגנה כבויה"
-    },
-    {
-     "op": "assert_text",
-     "id": "btn_toggle",
-     "equals": "הפעל הגנה"
-    },
-    {
-     "op": "screenshot",
-     "name": "emu-home"
-    }
-   ]
-  },
-  {
-   "name": "emu: charger plugged, start guard, root denied -> monitor only",
-   "steps": [
-    {
-     "op": "sim_battery",
-     "level": 55,
-     "charging": true
-    },
-    {
-     "op": "launch_main"
-    },
-    {
-     "op": "click",
-     "id": "btn_toggle"
-    },
-    {
-     "op": "wait",
-     "ms": 6000
-    },
-    {
-     "op": "assert_text",
-     "id": "btn_toggle",
-     "equals": "עצור הגנה"
-    },
-    {
-     "op": "assert_text",
-     "id": "root_chip",
-     "equals": "אין root"
-    },
-    {
-     "op": "assert_text",
-     "id": "status_title",
-     "equals": "מנטר"
-    },
-    {
-     "op": "screenshot",
-     "name": "emu-guard-on"
-    }
-   ]
-  },
-  {
-   "name": "emu: unplug while the guard runs (fix check: gauge must drop to 0)",
-   "steps": [
-    {
-     "op": "sim_battery",
-     "level": 55,
-     "charging": true
-    },
-    {
-     "op": "launch_main"
-    },
-    {
-     "op": "click",
-     "id": "btn_toggle"
-    },
-    {
-     "op": "wait",
-     "ms": 5000
-    },
-    {
-     "op": "sim_battery",
-     "level": 54,
-     "charging": false
-    },
-    {
-     "op": "wait",
-     "ms": 5000
-    },
-    {
-     "op": "assert_text",
-     "id": "status_title",
-     "equals": "מנטר"
-    },
-    {
-     "op": "screenshot",
-     "name": "emu-unplugged"
-    }
-   ]
-  },
-  {
-   "name": "emu: start then stop the guard",
-   "steps": [
-    {
-     "op": "launch_main"
-    },
-    {
-     "op": "click",
-     "id": "btn_toggle"
-    },
-    {
-     "op": "wait",
-     "ms": 5000
-    },
-    {
-     "op": "assert_text",
-     "id": "btn_toggle",
-     "equals": "עצור הגנה"
-    },
-    {
-     "op": "click",
-     "id": "btn_toggle"
-    },
-    {
-     "op": "wait",
-     "ms": 3000
-    },
-    {
-     "op": "assert_text",
-     "id": "btn_toggle",
-     "equals": "הפעל הגנה"
-    },
-    {
-     "op": "assert_text",
-     "id": "status_title",
-     "equals": "ההגנה כבויה"
-    },
-    {
-     "op": "screenshot",
-     "name": "emu-stopped"
-    }
-   ]
-  }
- ]
-}
+{"locale":"he","scenarios":[
+ {"name":"emu: home, both features off","steps":[
+   {"op":"launch_main"},
+   {"op":"assert_text","id":"status_title","equals":"ההגנה כבויה"},
+   {"op":"assert_text","id":"limit_hint","contains":"כבוי"},
+   {"op":"assert_text","id":"level_hint","contains":"כבוי"},
+   {"op":"screenshot","name":"emu-home"}
+ ]},
+ {"name":"emu: current limit only, root refused by Android -> monitor only","steps":[
+   {"op":"sim_battery","level":55,"charging":true},
+   {"op":"launch_main"},
+   {"op":"click","id":"sw_current"},
+   {"op":"wait","ms":6000},
+   {"op":"assert_text","id":"root_chip","equals":"אין root"},
+   {"op":"assert_text","id":"status_title","equals":"מנטר"},
+   {"op":"assert_text","id":"limit_hint","contains":"האפליקציה מגבילה"},
+   {"op":"assert_text","id":"level_hint","contains":"כבוי"},
+   {"op":"screenshot","name":"emu-current-only"},
+   {"op":"click","id":"sw_current"},
+   {"op":"wait","ms":3000},
+   {"op":"assert_text","id":"status_title","equals":"ההגנה כבויה"}
+ ]},
+ {"name":"emu: % stop only (independent of the current limit)","steps":[
+   {"op":"launch_main"},
+   {"op":"click","id":"sw_level"},
+   {"op":"wait","ms":5000},
+   {"op":"assert_text","id":"status_title","equals":"מנטר"},
+   {"op":"assert_text","id":"status_body","contains":"ההטענה תיעצר"},
+   {"op":"assert_text","id":"limit_hint","contains":"כבוי"},
+   {"op":"screenshot","name":"emu-level-only"},
+   {"op":"click","id":"sw_level"},
+   {"op":"wait","ms":3000},
+   {"op":"assert_text","id":"status_title","equals":"ההגנה כבויה"}
+ ]},
+ {"name":"emu: unplug while running","steps":[
+   {"op":"sim_battery","level":55,"charging":true},
+   {"op":"launch_main"},
+   {"op":"click","id":"sw_current"},
+   {"op":"wait","ms":4000},
+   {"op":"sim_battery","level":54,"charging":false},
+   {"op":"wait","ms":4000},
+   {"op":"assert_text","id":"status_title","equals":"מנטר"},
+   {"op":"screenshot","name":"emu-unplugged"},
+   {"op":"click","id":"sw_current"}
+ ]},
+ {"name":"emu: credit opens the forum profile","steps":[
+   {"op":"launch_main"},
+   {"op":"click","id":"credit"},
+   {"op":"assert_activity_started","action":"android.intent.action.VIEW","data_contains":"mitmachim.top"}
+ ]}
+]}
