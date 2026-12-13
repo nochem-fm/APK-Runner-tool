@@ -14,6 +14,8 @@ sh("rm -f /system/xbin/busybox; sync; mount -o remount,ro /system"); print("syst
 print(adb("install", "-r", "SystemAppInstaller.apk")); print(adb("install", "-r", "kitkat-test.apk"))
 print("kitkat before:", sh("pm path com.test.kitkat"))
 
+print("su as app-like uid 10000:", sh("echo 'id' | /system/xbin/su 2>&1"))
+
 # ---------- phase A: no busybox, no Magisk -> "not supported" + send diagnosis
 launch(); shot("A1_start")
 w, x = wait_text(["המכשיר לא נתמך", "העברה ישירה"], 40)
@@ -30,12 +32,14 @@ check("FATAL EXCEPTION" not in adb("logcat", "-d", "-s", "AndroidRuntime:E"), "s
 
 # ---------- phase B: busybox like Magisk / BusyBox app would provide
 sh("mount -o remount,rw /system"); adb("push", "busybox", "/data/local/tmp/busybox", check=True)
-print(sh("cat /data/local/tmp/busybox > /system/xbin/busybox && chmod 755 /system/xbin/busybox && /system/xbin/busybox | head -n 1"))
+print(sh("cat /data/local/tmp/busybox > /system/xbin/busybox && chmod 755 /system/xbin/busybox && ls -l /system/xbin/busybox"))
 sh("sync; mount -o remount,ro /system"); print("system ro again:", sh("mount | grep ' /system '"))
 adb("logcat", "-c")
 launch(); w, x = wait_text(["העברה ישירה בלבד", "המכשיר לא נתמך"], 40); shot("B1_start")
 check(w == "העברה ישירה בלבד", f"with busybox: direct move detected ({w})")
-ok = tap("KitKat Test"); check(ok, "KitKat Test is in the app list")
+# find it with the app's search box (the list is longer than the screen)
+tap("חיפוש"); sh("input text KitKat"); time.sleep(2); shot("B1b_search")
+ok = tap("KitKat Test"); check(ok, "KitKat Test is in the app list (search)")
 w, x = wait_text(["אזהרת סיכון", "הפעולה הושלמה", "הפעולה נכשלה"], 20)
 if w == "אזהרת סיכון": shot("B2_risk"); tap("המשך")
 w, x = wait_text(["הפעולה הושלמה", "הפעולה נכשלה"], 90); shot("B3_result")
@@ -54,7 +58,7 @@ for i in range(120):
     time.sleep(3)
 time.sleep(10); print("rebooted, boot_completed =", sh("getprop sys.boot_completed"))
 path = sh("pm path com.test.kitkat"); print("kitkat after reboot:", path)
-dp = sh("dumpsys package com.test.kitkat | grep -iE 'codePath|pkgFlags|flags=' | head -n 6"); print(dp)
+dp = sh("dumpsys package com.test.kitkat | grep -iE 'codePath|pkgFlags|flags='"); print(dp)
 check("/system/app/" in path or "SYSTEM" in dp, "after reboot the system knows KitKat Test as a system app")
 launch(); shot("C1_after_reboot")
 check("FATAL EXCEPTION" not in adb("logcat", "-d", "-s", "AndroidRuntime:E"), "no crash in the whole run")
