@@ -23,7 +23,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 240
     env:
       TAG: ${{ inputs.tag }}
       GH_TOKEN: ${{ github.token }}
@@ -34,7 +34,7 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "::error::release $TAG already exists: this workflow never changes an existing release"; exit 1
           fi
-      - name: Make the templates (software emulation, about 15 min per image)
+      - name: Make the templates (software emulation, 15-60 min per image)
         working-directory: apk-runner
         env:
           IMAGES: ${{ inputs.images }}
@@ -48,6 +48,7 @@ jobs:
             python3 apkrun android make-data --out "$RUNNER_TEMP/dist"
           done
           ls -la "$RUNNER_TEMP/dist"; cat "$RUNNER_TEMP/dist/android-data-manifest.json"
+          python3 -c "import json, sys; [print(f'::warning::{t[\"name\"]}: the guest was still busy when it was saved') for t in json.load(open(sys.argv[1]))['templates'] if not t.get('settled', True)]" "$RUNNER_TEMP/dist/android-data-manifest.json"
       - name: Check the templates with apkrun (setup from them, boot, run a sample)
         working-directory: apk-runner
         env:

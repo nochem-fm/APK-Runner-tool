@@ -367,25 +367,29 @@ def make_data(a):
         if rc == 0: break
         if rc == 2 or time.time() - t0 > 3600: sys.exit("make-data: the emulator did not boot")
     boot_s = round(time.time() - t0); log(f"first boot: {boot_s} s; waiting for the first-boot work to finish")
-    t1, calm = time.time(), 0
-    while calm < 2 and time.time() - t1 < 900:
+    # wait for the guest to be idle (twice in a row under 25% busy). The default image was idle ~4 min after its first boot;
+    # google_apis (Play services) stayed at 100% for more than 15 min: measured 2026-12-13, a template saved at a 15 min cap
+    # left ~7 min of that work to every boot from it. Hence a cap of 45 min (APKRUN_SETTLE_MAX).
+    t1, calm, cap = time.time(), 0, int(os.environ.get("APKRUN_SETTLE_MAX", "2700"))
+    while calm < 2 and time.time() - t1 < cap:
         b = guest_busy(); log(f"  guest CPU busy: {'?' if b is None else f'{b:.0%}'}")
         calm = calm + 1 if b is not None and b < 0.25 else 0
     settle_s = round(time.time() - t1)
+    if calm < 2: log(f"WARNING: the guest was still busy after {settle_s} s: the template keeps the rest of that work")
     adb("shell", "su 0 sync", timeout=120); adb("emu", "kill", timeout=60)
     for _ in range(120):
         if emu_pid() is None: break
         time.sleep(1)
     if emu_pid(): sys.exit("make-data: the emulator did not stop")
     meta = {"name": data_name(), "api": API, "image": TAG, "fingerprint": image_fingerprint(), "emulator": _revision(os.path.join(SDK, "emulator")),
-            "first_boot_s": boot_s, "settle_s": settle_s, "made": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), "apkrun": VERSION}
+            "first_boot_s": boot_s, "settle_s": settle_s, "settled": calm >= 2, "made": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), "apkrun": VERSION}
     json.dump(meta, open(os.path.join(AVD_DIR, "template.json"), "w"), indent=1)
     tgz = os.path.join(out, data_name() + ".tar.gz")
     rc, o = sh(["tar", "-cSzf", tgz, "-C", AVD_DIR, "template.json", *DATA_FILES], timeout=600)
     os.remove(os.path.join(AVD_DIR, "template.json"))
     if rc: sys.exit("make-data: tar failed: " + o)
     entry = dict(name=data_name(), file=os.path.basename(tgz), bytes=os.path.getsize(tgz), sha256=sha256(tgz),
-                 fingerprint=meta["fingerprint"], emulator=meta["emulator"], first_boot_s=boot_s, settle_s=settle_s)
+                 fingerprint=meta["fingerprint"], emulator=meta["emulator"], first_boot_s=boot_s, settle_s=settle_s, settled=calm >= 2)
     mp = os.path.join(out, "android-data-manifest.json")
     man = json.load(open(mp)) if os.path.exists(mp) else {"templates": []}
     man["templates"] = [x for x in man["templates"] if x["name"] != entry["name"]] + [entry]
