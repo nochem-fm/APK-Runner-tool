@@ -48,10 +48,10 @@ def emulator_section(e):
     bad = [v for v in vs if v.get("emulator_ok") is False]
     ran = [v for v in vs if v.get("emulator_ok") is not None]
     L = ["", f"### Emulator: {len(ran)} app(s) run, {len(bad)} where the emulator itself failed", "",
-         "| app | why it was picked | emulator | app on the device | time |", "|---|---|---|---|---|"]
+         "| app | why it was picked | image | emulator | app on the device | time |", "|---|---|---|---|---|---|"]
     for v in vs:
         em = {True: "ok", False: "**problem**", None: "-"}[v.get("emulator_ok")]
-        L.append(f"| {v['package']} | {v.get('why', '')[:60]} | {em} | {v.get('text', '')[:150]} | {v.get('seconds', '-')} s |")
+        L.append(f"| {v['package']} | {v.get('why', '')[:60]} | {v.get('image', '-')} | {em} | {v.get('text', '')[:150]} | {v.get('seconds', '-')} s |")
     for v in vs:
         rp = os.path.join(e, v["package"], "recheck.md")
         if os.path.exists(rp):

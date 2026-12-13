@@ -121,13 +121,14 @@ jobs:
   # Robolectric is the fast path; the emulator is the fallback for what it cannot run. This stage checks that the
   # emulator really runs those apps: the ones Robolectric failed or sends to the emulator first, plus a few that
   # passed in Robolectric as a control (if the emulator cannot run an app Robolectric runs, the emulator is at fault).
-  # One emulator boot for all of them; each app is installed, started, its failed screens opened, then uninstalled.
+  # One emulator boot per image (default, and google_apis for ARM-only apps); each app is installed, started, its failed
+  # screens opened, then uninstalled.
   emulator:
     name: Emulator (KVM), failed + control apps
     needs: [pick, run]
     if: always() && needs.pick.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.emulator != 0)
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v4
       - name: Enable KVM
@@ -148,57 +149,83 @@ jobs:
           LIBS=$(python3 -c "import sys; sys.path.insert(0, 'apk-runner/py'); import android_emu as E; print(E.APT_LIBS)")
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $LIBS e2fsprogs
-      - name: apkrun android setup and boot
-        working-directory: apk-runner
-        run: |
-          python3 apkrun android setup
-          start=$(date +%s)
-          for i in 1 2 3; do
-            set +e; python3 apkrun android boot --wait 240; rc=$?; set -e
-            if [ $rc -eq 0 ]; then echo "boot took $(( $(date +%s) - start )) s"; exit 0; fi
-            if [ $rc -ne 3 ]; then echo "boot failed (exit $rc)"; exit $rc; fi
-          done
-          echo "not booted after 3 tries"; exit 1
-      - name: Run each app on the emulator
+      # Each app runs on the image it needs: an app whose native code is ARM only goes to google_apis (it has ARM
+      # translation; release android-v1), every other app to default (AOSP, release android-v2), so the nightly run
+      # tests the default image without losing the ARM-only apps. One boot per image that has apps; each image gets its
+      # own SDK folder, since the two releases bring their own emulator.
+      - name: Run each app on the emulator (default and google_apis images)
         working-directory: apk-runner
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, subprocess, sys, time, urllib.request
+          import hashlib, json, os, shutil, subprocess, sys, time, urllib.request
           sys.path.insert(0, "../.github/ci"); sys.path.insert(0, "py")
-          import corpus_emu, recheck
-          apps = json.load(open("/tmp/emu-apps.json")); t0 = time.time(); budget = 45 * 60
-          for a in apps:
-              pkg = a["package"]; d = f"/tmp/emu/{pkg}"; os.makedirs(d, exist_ok=True)
-              v = {"package": pkg, "why": a["why"]}
-              if time.time() - t0 > budget:
-                  v.update(emulator_ok=None, app_ok=None, text="not run: the stage's time budget was used up")
-                  json.dump(v, open(f"{d}/verdict.json", "w")); continue
-              print("::group::" + pkg + "  (" + a["why"] + ")", flush=True)
-              apk = f"/tmp/emu/{pkg}.apk"; t1 = time.time()
+          import corpus_emu, recheck, android_emu
+          apps = json.load(open("/tmp/emu-apps.json")); t0 = time.time(); budget = 50 * 60
+          groups = {"default": [], "google_apis": []}
+          for a in apps:   # download first: the image depends on the APK's native code
+              pkg = a["package"]; apk = f"/tmp/emu/{pkg}.apk"; os.makedirs(f"/tmp/emu/{pkg}", exist_ok=True)
               try:
                   data = urllib.request.urlopen(a["url"], timeout=120).read()
                   assert hashlib.sha256(data).hexdigest() == a["sha256"], "sha256 does not match the index"
                   open(apk, "wb").write(data)
-                  rob = f"/tmp/reports/{pkg}/report.json"
-                  cmd = ["python3", "apkrun", "android", "run", apk, "--out", d + "/run", "--uninstall", "--tap-wait", "4"]
-                  if os.path.exists(rob) and recheck.make(rob, d + "/recheck.json"): cmd += ["--scenarios", d + "/recheck.json"]
-                  r = subprocess.run(cmd, timeout=480, capture_output=True, text=True, errors="replace")
-                  print("\n".join(l for l in (r.stdout + r.stderr).splitlines() if l.startswith(("[PASS]", "[FAIL]", "[WARN]", "SUMMARY"))))
-                  rep = f"{d}/run/report.json"
-                  if os.path.exists(rep):
-                      e, ok, text = corpus_emu.verdict(json.load(open(rep, encoding="utf-8")), pkg)
-                      if os.path.exists(rob): recheck.compare(rob, rep, d + "/recheck.md")
-                  else:
-                      e, ok, text = False, None, "apkrun android run wrote no report: " + (r.stdout + r.stderr)[-200:].replace("\n", " ")
-              except subprocess.TimeoutExpired:
-                  e, ok, text = False, None, "apkrun android run took over 8 min"
+                  groups[android_emu.image_for(apk)].append(a)
               except Exception as ex:
-                  e, ok, text = None, None, f"not run: {ex}"
-              v.update(emulator_ok=e, app_ok=ok, text=text, seconds=round(time.time() - t1))
-              json.dump(v, open(f"{d}/verdict.json", "w"))
-              print(f"VERDICT {pkg}: emulator {'OK' if e else 'PROBLEM' if e is False else '-'}, {text}  ({v['seconds']} s)")
-              print("::endgroup::", flush=True)
-              if os.path.exists(apk): os.remove(apk)
+                  json.dump({"package": pkg, "why": a["why"], "emulator_ok": None, "app_ok": None, "text": f"not run: {ex}"},
+                            open(f"/tmp/emu/{pkg}/verdict.json", "w"))
+          print("images: " + ", ".join(f"{k} {len(v)} app(s)" for k, v in groups.items()), flush=True)
+
+          def boot(img, env):
+              print(f"::group::setup and boot: {img} image", flush=True)
+              try:
+                  subprocess.run(["python3", "apkrun", "android", "setup"], env=env, check=True)
+                  start = time.time()
+                  for i in range(3):
+                      rc = subprocess.run(["python3", "apkrun", "android", "boot", "--wait", "240"], env=env).returncode
+                      if rc == 0: print(f"boot took {round(time.time() - start)} s ({img} image)"); return None
+                      if rc != 3: return f"boot failed (exit {rc})"
+                  return "not booted after 3 tries"
+              except subprocess.CalledProcessError as ex:
+                  return f"setup failed (exit {ex.returncode})"
+              finally:
+                  print("::endgroup::", flush=True)
+
+          for img, members in groups.items():
+              if not members: continue
+              env = dict(os.environ, APKRUN_EMU_IMAGE=img, APKRUN_ANDROID_SDK=os.path.expanduser(f"~/android-sdk-{img}"))
+              err = boot(img, env)
+              for a in members:
+                  pkg = a["package"]; d = f"/tmp/emu/{pkg}"; apk = f"/tmp/emu/{pkg}.apk"
+                  v = {"package": pkg, "why": a["why"], "image": img}
+                  if err:
+                      v.update(emulator_ok=False, app_ok=None, text=f"{img} image: {err}")
+                  elif time.time() - t0 > budget:
+                      v.update(emulator_ok=None, app_ok=None, text="not run: the stage's time budget was used up")
+                  else:
+                      print("::group::" + pkg + "  (" + a["why"] + f", {img} image)", flush=True)
+                      t1 = time.time()
+                      try:
+                          rob = f"/tmp/reports/{pkg}/report.json"
+                          cmd = ["python3", "apkrun", "android", "run", apk, "--out", d + "/run", "--uninstall", "--tap-wait", "4"]
+                          if os.path.exists(rob) and recheck.make(rob, d + "/recheck.json"): cmd += ["--scenarios", d + "/recheck.json"]
+                          r = subprocess.run(cmd, env=env, timeout=480, capture_output=True, text=True, errors="replace")
+                          print("\n".join(l for l in (r.stdout + r.stderr).splitlines() if l.startswith(("[PASS]", "[FAIL]", "[WARN]", "SUMMARY"))))
+                          rep = f"{d}/run/report.json"
+                          if os.path.exists(rep):
+                              e, ok, text = corpus_emu.verdict(json.load(open(rep, encoding="utf-8")), pkg)
+                              if os.path.exists(rob): recheck.compare(rob, rep, d + "/recheck.md")
+                          else:
+                              e, ok, text = False, None, "apkrun android run wrote no report: " + (r.stdout + r.stderr)[-200:].replace("\n", " ")
+                      except subprocess.TimeoutExpired:
+                          e, ok, text = False, None, "apkrun android run took over 8 min"
+                      except Exception as ex:
+                          e, ok, text = None, None, f"not run: {ex}"
+                      v.update(emulator_ok=e, app_ok=ok, text=text, seconds=round(time.time() - t1))
+                      print(f"VERDICT {pkg}: emulator {'OK' if e else 'PROBLEM' if e is False else '-'}, {text}  ({v['seconds']} s, {img} image)")
+                      print("::endgroup::", flush=True)
+                  json.dump(v, open(f"{d}/verdict.json", "w"))
+                  if os.path.exists(apk): os.remove(apk)
+              subprocess.run(["python3", "apkrun", "android", "stop"], env=env)
+              shutil.rmtree(env["APKRUN_ANDROID_SDK"], ignore_errors=True)   # room on the runner's disk for the next image
           PY
       - uses: actions/upload-artifact@v4
         if: always()
