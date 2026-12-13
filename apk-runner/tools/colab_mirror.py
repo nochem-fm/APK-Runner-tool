@@ -26,7 +26,8 @@ FILES = [
      "1067d4bb884a065f7a73119e8adbfecfe260d5c53018a4cb4f2592061cbf62a2"),
     (f"kotlin-compiler-{KOTLIN_VER}.zip", f"https://github.com/JetBrains/kotlin/releases/download/v{KOTLIN_VER}/kotlin-compiler-{KOTLIN_VER}.zip",
      "eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27"),
-    (f"gradle-{GRADLE_VER}-bin.zip", f"https://services.gradle.org/distributions/gradle-{GRADLE_VER}-bin.zip", None),
+    (f"gradle-{GRADLE_VER}-bin.zip", f"https://services.gradle.org/distributions/gradle-{GRADLE_VER}-bin.zip",
+     "bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531"),
 ]
 NOTES = ("Mirror of the tools `apkrun dev setup` downloads (py/devkit.py), unchanged and checked by sha256, for sandboxes "
          "that cannot reach the original hosts. r8: Google's Maven repository (BSD-3-Clause / Apache-2.0). Kotlin compiler: "

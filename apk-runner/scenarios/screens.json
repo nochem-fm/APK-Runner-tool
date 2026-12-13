@@ -1,0 +1,37 @@
+{"scenarios": [
+ {"name": "a list row opens the next screen (OnItemClickListener); Save = finish() runs onPause and returns a result", "steps": [
+   {"op": "launch_main"},
+   {"op": "click", "text": "bread"},
+   {"op": "assert_text", "id": "name", "equals": "bread"},
+   {"op": "set_text", "id": "name", "value": "rye bread"},
+   {"op": "screenshot", "name": "detail"},
+   {"op": "click", "id": "save"},
+   {"op": "assert_log", "contains": "detail paused: rye bread"},
+   {"op": "assert_text", "id": "status", "equals": "saved: rye bread"}
+ ]},
+ {"name": "Delete asks in a dialog: the dialog is in the screenshot, and its button is clicked by text", "steps": [
+   {"op": "launch_main"},
+   {"op": "click", "text": "milk"},
+   {"op": "click", "id": "delete"},
+   {"op": "assert_exists", "text": "Delete this item?"},
+   {"op": "screenshot", "name": "dialog"},
+   {"op": "click", "text": "Delete"},
+   {"op": "assert_text", "id": "status", "equals": "saved: deleted"}
+ ]},
+ {"name": "BACK closes the screen with no result; the list is resumed", "steps": [
+   {"op": "launch_main"},
+   {"op": "click", "text": "apples"},
+   {"op": "back"},
+   {"op": "assert_text", "id": "status", "equals": "nothing saved"},
+   {"op": "assert_exists", "id": "list"}
+ ]},
+ {"name": "\"follow\": false keeps the old way: the scenario stays on the first screen", "follow": false, "steps": [
+   {"op": "launch_main"},
+   {"op": "click", "text": "apples"},
+   {"op": "assert_activity_started", "activity": ".DetailActivity"},
+   {"op": "assert_exists", "id": "list"}
+ ]},
+ {"name": "explore taps the list rows", "steps": [
+   {"op": "explore", "max": 8}
+ ]}
+]}

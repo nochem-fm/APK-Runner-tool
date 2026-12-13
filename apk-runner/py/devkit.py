@@ -30,7 +30,9 @@ DOWNLOADS = {
            "1067d4bb884a065f7a73119e8adbfecfe260d5c53018a4cb4f2592061cbf62a2", "21 MB"),
     "kotlinc": (f"https://github.com/JetBrains/kotlin/releases/download/v{KOTLIN_VER}/kotlin-compiler-{KOTLIN_VER}.zip",
                 "eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27", "91 MB"),
-    "gradle": (f"https://services.gradle.org/distributions/gradle-{GRADLE_VER}-bin.zip", None, "135 MB"),   # sha256 read from .sha256
+    # pinned, as the others: reading Gradle's .sha256 first failed where services.gradle.org is blocked, before the mirror
+    "gradle": (f"https://services.gradle.org/distributions/gradle-{GRADLE_VER}-bin.zip",
+               "bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531", "135 MB"),
     "cmdline-tools": (f"https://dl.google.com/android/repository/commandlinetools-linux-{CLT_VER}_latest.zip", None, "150 MB"),
 }
 MIRROR = os.environ.get("APKRUN_DEV_MIRROR", "https://github.com/nochem-fm/APK-Runner-tool/releases/download/devkit-v1")
@@ -86,8 +88,14 @@ def fetch(key, dest):
             errors.append(f"{u}: {e}")
             if os.path.exists(tmp): os.remove(tmp)
     else:
-        die("cannot download " + key + ":\n  " + "\n  ".join(errors) + "\n  The network of this sandbox blocks these hosts. "
-            "Mirror the files once with apk-runner/tools/colab_mirror.py (Google Colab), then run setup again.")
+        mirror_404 = any(MIRROR in e and "404" in e for e in errors)
+        die("cannot download " + key + ":\n  " + "\n  ".join(errors) + "\n  The network of this sandbox blocks the original host"
+            + (f", and the mirror release ({MIRROR.rsplit('/', 1)[1]}) does not have the file yet (404). The repository owner fills it "
+               "once, from any machine that reaches the original hosts (Google Colab, a Claude Code session): "
+               "GITHUB_TOKEN=<token with Contents: write> python3 apk-runner/tools/colab_mirror.py" if mirror_404 else
+               ". Mirror the files once with apk-runner/tools/colab_mirror.py (Google Colab)")
+            + "; then run setup again. Meanwhile `apkrun smoke` / `apkrun run` work without the dev kit"
+            + (", and an APK built elsewhere (samples/src/build_sample.sh builds a Java app with the deps already here) runs the same." if key == "r8" else "."))
     if want and sha256(tmp) != want:
         os.remove(tmp); die(f"{key}: sha256 mismatch for {url} (cut off or changed). Run setup again.")
     os.replace(tmp, dest)

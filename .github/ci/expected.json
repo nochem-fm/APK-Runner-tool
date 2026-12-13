@@ -124,6 +124,28 @@
    "min_screens": 2
   },
   {
+   "name": "screens: a list row opens the next screen, finish() closes it with onPause and a result, a dialog in the screenshot and clicked by text",
+   "args": [
+    "run",
+    "samples/screens.apk",
+    "scenarios/screens.json",
+    "--screens",
+    "--no-retry",
+    "--out",
+    "apkrun-report/screens"
+   ],
+   "report": "screens",
+   "report_contains": [
+    "list row(s) tapped through their OnItemClickListener"
+   ],
+   "expect": {
+    "pass": 5,
+    "fail": 0,
+    "warn": 0
+   },
+   "min_screens": 2
+  },
+  {
    "name": "launcher: LauncherApps knows the installed apps (Nova Launcher)",
    "args": [
     "run",

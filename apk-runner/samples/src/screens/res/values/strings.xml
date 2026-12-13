@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Screens</string>
+    <string name="nothing">nothing saved</string>
+    <string name="save">Save</string>
+    <string name="delete">Delete</string>
+    <string name="ask">Delete this item?</string>
+    <string name="cancel">Cancel</string>
+</resources>

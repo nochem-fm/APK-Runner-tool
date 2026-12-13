@@ -4,6 +4,38 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.27 (2026-12-13)
+
+From a report of a free Claude session that built a Hebrew notes app (ListView, an edit screen, a delete dialog) and
+tested it with the tool. `samples/screens.apk` + `scenarios/screens.json` (in `expected.json`) check each item.
+
+- **Screens follow as on a device.** After `click`, `back`, `set_text`, `wait` and `idle`, the app's own screen that it
+  opened is shown, and a screen that called `finish()` is closed with onPause/onStop/onDestroy; the screen under it gets
+  onActivityResult (when it asked) and onRestart/onStart/onResume. Before, a scenario needed a `launch` step for the new
+  screen and a `pause` step so that the app saved its note. `"follow": false` on a scenario keeps the old way. **A scenario that checked the first screen right after a tap that
+  opens another one now sees the new screen**: add `back` before those checks (as `selftest`'s good-flow does now), or
+  `"follow": false`.
+  `scenarios/good_emulator.json` (written for the emulator: click -> second screen -> back) now passes in Robolectric too.
+- **List rows.** `click` on a row of a ListView/GridView, or on a text in it, runs the list's OnItemClickListener (it
+  called performClick() on the TextView, which has no handler, and nothing happened). A view with no click handler passes
+  the tap to the nearest view around it that has one. `explore` taps the first 3 rows of such a list (before, it did not
+  see them and still said "every element found was tried").
+- **Dialogs.** `click`/`assert_*` find views in an open dialog or popup first; `screenshot` draws it on top of the screen
+  with the dim behind it (the delete confirmation was missing from the picture); `dump` lists its views. By `text`, the
+  best match wins: exact text before "contains", a view with a click handler before one without ("Delete" found the
+  dialog's message "Delete this item?" before its button).
+- **Right-aligned one-line fields in screenshots.** A singleLine EditText with `gravity="right"` was drawn left of the
+  right edge: its text is scrolled into place in onPreDraw, which a screenshot skipped. The pre-draw pass runs first now.
+  (The report asked whether the app or the simulation was wrong: the simulation.)
+- `explore` with no `activity` explores the screen the scenario is on (or the launcher activity); it failed with "step is
+  missing 'activity'" after `launch_main`.
+- The `Invalid ID ...` NOTE is printed once per run, with the count over every JVM (the retry run added a 2nd and 3rd copy).
+- `apkrun dev setup` when dl.google.com is blocked: the `devkit-v1` release (mirror of r8, kotlinc, Gradle) did not exist yet,
+  so the fallback answered 404. The error now says so, how the owner fills it (`GITHUB_TOKEN=... python3
+  tools/colab_mirror.py` from Colab or any machine that reaches the sources), and what works meanwhile. The release is now filled
+  (r8, kotlinc, Gradle; checked from a sandbox with the original hosts blocked). Gradle's sha256 is pinned like the
+  others: reading its `.sha256` from services.gradle.org first stopped setup there before it reached the mirror.
+
 ## 1.1.26 (2026-12-13)
 
 **Android dev kit: `apkrun dev`.** Build, decompile, modify, rebuild, align, sign, and one loop that runs the result with
