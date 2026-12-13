@@ -4,6 +4,25 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.26 (2026-12-13)
+
+Emulator without KVM: faster screen reads, taps and boot detection; optional warm /data template.
+
+- **Shell server** (`android/ShellServer.java`, in `wdguard.jar`): one long-lived `app_process` in the emulator runs Android's
+  own `DumpCommand` (uiautomator dump) and `Input` classes for each request, instead of a new Java VM per `uiautomator dump`
+  or `input tap|swipe|keyevent|motionevent`. Measured without KVM: a screen read 7.6 s -> 2.4 s (same nodes), a tap ~5 s ->
+  ~0.6 s. Falls back to the plain adb commands when it is not usable; `APKRUN_NO_SHELL_SERVER=1` turns it off. A dump
+  that fails now reads as "screen not readable" instead of the previous screen's file.
+- **Screenshots** are taken raw (`screencap` without `-p`) and encoded as PNG on the host: same pixels, ~1 s less each.
+  `APKRUN_DEVICE_PNG=1` brings back `screencap -p`.
+- **Boot detection**: polls every 3 s (was 10), checks the watchdog guard every 30 s once it runs, and skips the two
+  `pm list packages` calls of lite mode on the default image (it has no Google apps). Measured: `boot` returned 27 s after
+  `sys.boot_completed=1` before, 1-4 s now.
+- **Warm /data template** (optional, release `android-data-v1`, not published yet): `apkrun android make-data` and the
+  workflow `android-data-release.yml`; `setup` downloads it when it exists. See docs/ANDROID_RELEASE.md.
+- Tried and NOT adopted: multi-thread TCG (boot much slower), 4 GB guest RAM (no change), emulator snapshots (do not load
+  with this emulator without KVM: `Length mismatch ... error while loading state for instance 0x0 of device 'ram'`).
+
 ## 1.1.25 (2026-12-13)
 
 - **Nightly corpus: each app on the image it needs.** The emulator stage of the F-Droid run sends an app whose native code
