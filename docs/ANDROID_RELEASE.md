@@ -53,7 +53,7 @@ Files:
 | release | template |
 |---|---|
 | `android-data-v1` | `default` (published 2026-12-13) |
-| `android-data-v2` | `google_apis`, the image apps with only ARM native code run on (not published yet) |
+| `android-data-v2` | `google_apis`, the image apps with only ARM native code run on (published 2026-12-13) |
 
 A release is never changed, so a template for another image goes into a new tag. `apkrun android setup` searches
 `android-data-v2`, then `android-data-v1`, and downloads the first template for its image whose fingerprint matches;
@@ -61,10 +61,12 @@ otherwise nothing changes (an empty /data, as before). It is only used without K
 itself, and the pre-made image does not boot there). `boot --fresh` goes back to the template. `APKRUN_NO_DATA_TEMPLATE=1`
 turns it off. android-v1 and android-v2 are not touched: the template is a separate release.
 
-Publishing: **Actions** -> **Android /data template release** -> **Run workflow** (defaults: tag `android-data-v2`, image
-`google_apis`; android-data-v1 was made with tag `android-data-v1`, image `default`). The workflow makes each template with
+Publishing: **Actions** -> **Android /data template release** -> **Run workflow**. android-data-v1 was made with tag
+`android-data-v1`, image `default`; android-data-v2 with tag `android-data-v2`, image `google_apis` (the workflow's
+defaults). Both tags exist now, so a run with the defaults stops at once: a new or remade template needs a new tag, and that
+tag added to `DATA_RELEASES` in `apk-runner/py/android_emu.py` first. The workflow makes each template with
 `apkrun android make-data` on the runner WITHOUT enabling KVM (a first boot under software emulation, then it waits until
-the guest is idle, about 15 min per image), checks it (setup from the files, boot, run `samples/good.apk`, and on
+the guest is idle: on the runner default 4 + 4 min, google_apis 9 + 8.5 min), checks it (setup from the files, boot, run `samples/good.apk`, and on
 google_apis also `samples/arm64only.apk`), and only then creates the release. It stops if the tag exists. By hand, on
 Linux without KVM: `APKRUN_NO_DATA_TEMPLATE=1 python3 apkrun android make-data --out dist`.
 

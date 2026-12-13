@@ -1,9 +1,9 @@
 # Builds a NEW release with the warm /data template of an emulator image, for sessions WITHOUT KVM:
 # `apkrun android setup` downloads it when it is there, and the first boot then skips Android's one-time first-boot work
 # (measured in a 4-CPU sandbox without KVM, 2026-12-13: see docs/ANDROID_RELEASE.md). It changes nothing in android-v1 or
-# android-v2: it reads them like any user of apkrun does. Published so far: android-data-v1 (default). apkrun searches
-# android-data-v2 first, then android-data-v1, so the google_apis template (the image ARM-only apps run on) goes into
-# android-data-v2.
+# android-v2: it reads them like any user of apkrun does. Published: android-data-v1 (default) and android-data-v2
+# (google_apis, the image ARM-only apps run on), both 2026-12-13. apkrun searches android-data-v2, then android-data-v1:
+# a new template needs a new tag, added to DATA_RELEASES in apk-runner/py/android_emu.py first.
 # Started by hand only (Actions -> "Android /data template release" -> Run workflow). It never changes or deletes a release:
 # if the tag already exists it stops. KVM is deliberately NOT enabled: the template must be made under software emulation.
 name: Android /data template release
