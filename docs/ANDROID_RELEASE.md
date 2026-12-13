@@ -1,4 +1,4 @@
-# The Android emulator releases (android-v1, android-v2, android-data-v1)
+# The Android emulator releases (android-v1, android-v2, android-data-v1, android-data-v2)
 
 `apkrun android setup` downloads Android 11 (API 30) from this repository's own releases, so it works in a sandbox that
 cannot reach Google's servers. Each release holds three packages from Google's Android SDK repository, unchanged, packed
@@ -33,7 +33,7 @@ gh release create android-v2 --title "Android emulator (android-v2)" --notes-fil
 ```
 The script accepts no licence itself: it uses the ones already accepted next to the machine's sdkmanager.
 
-## Warm /data templates (android-data-v1, optional)
+## Warm /data templates (android-data-v1, android-data-v2, optional)
 
 Without KVM the first boot on an empty /data does Android's one-time first-boot work (package scan without a cache, dex2oat
 of the boot and system server jars, providers' first start): measured 2026-12-13 in a 4-CPU sandbox, `sys.boot_completed`
@@ -45,16 +45,23 @@ were slow too. A template is the AVD's /data files after that work, about 80 MB:
 | `android-data-api30-<image>.tar.gz` | `userdata-qemu.img` (the pre-made sparse ext4 /data), `userdata-qemu.img.qcow2` (the emulator's overlay with everything Android wrote), `encryptionkey.img` + `.qcow2` (the metadata-encryption key disk), `template.json` |
 | `android-data-manifest.json` | name, size, sha256 and the system image's build fingerprint of each template |
 
-`apkrun android setup` downloads the one for its image when the release exists and the fingerprint matches its image;
+| release | template |
+|---|---|
+| `android-data-v1` | `default` (published 2026-12-13) |
+| `android-data-v2` | `google_apis`, the image apps with only ARM native code run on (not published yet) |
+
+A release is never changed, so a template for another image goes into a new tag. `apkrun android setup` searches
+`android-data-v2`, then `android-data-v1`, and downloads the first template for its image whose fingerprint matches;
 otherwise nothing changes (an empty /data, as before). It is only used without KVM (with KVM the emulator makes /data
 itself, and the pre-made image does not boot there). `boot --fresh` goes back to the template. `APKRUN_NO_DATA_TEMPLATE=1`
 turns it off. android-v1 and android-v2 are not touched: the template is a separate release.
 
-Publishing: **Actions** -> **Android /data template release** -> **Run workflow** (tag `android-data-v1`, images
-`default`, or `default google_apis`). The workflow makes each template with `apkrun android make-data` on the runner
-WITHOUT enabling KVM (a first boot under software emulation, then it waits until the guest is idle, about 15 min per
-image), checks it (setup from the files, boot, run `samples/good.apk`), and only then creates the release. It stops if the
-tag exists. By hand, on Linux without KVM: `APKRUN_NO_DATA_TEMPLATE=1 python3 apkrun android make-data --out dist`.
+Publishing: **Actions** -> **Android /data template release** -> **Run workflow** (defaults: tag `android-data-v2`, image
+`google_apis`; android-data-v1 was made with tag `android-data-v1`, image `default`). The workflow makes each template with
+`apkrun android make-data` on the runner WITHOUT enabling KVM (a first boot under software emulation, then it waits until
+the guest is idle, about 15 min per image), checks it (setup from the files, boot, run `samples/good.apk`, and on
+google_apis also `samples/arm64only.apk`), and only then creates the release. It stops if the tag exists. By hand, on
+Linux without KVM: `APKRUN_NO_DATA_TEMPLATE=1 python3 apkrun android make-data --out dist`.
 
 ## Licences
 

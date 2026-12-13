@@ -295,7 +295,10 @@ def reset_userdata(use_template=True):
 # (the pre-made ext4 image plus the emulator's qcow2 overlay and the metadata-encryption key disk) saved after one first
 # boot and that work, made by `apkrun android make-data` and published as a release. Used only without KVM (with KVM the
 # emulator makes /data itself) and only for the system image it was made with (build fingerprint). Off: APKRUN_NO_DATA_TEMPLATE=1.
-DATA_RELEASE = os.environ.get("APKRUN_ANDROID_DATA_RELEASE") or RELEASE_BASE + "android-data-v1"
+# Releases searched in order, the first one holding this image's template wins: android-data-v2 (google_apis, the image ARM-only
+# apps run on) and android-data-v1 (default; a release is never changed, so a new image's template goes into a new tag).
+DATA_RELEASES = ([os.environ["APKRUN_ANDROID_DATA_RELEASE"]] if os.environ.get("APKRUN_ANDROID_DATA_RELEASE")
+                 else [RELEASE_BASE + "android-data-v2", RELEASE_BASE + "android-data-v1"])
 DATA_FILES = ("userdata-qemu.img", "userdata-qemu.img.qcow2", "encryptionkey.img", "encryptionkey.img.qcow2")
 
 def data_name(): return f"android-data-api{API}-{TAG}"
@@ -315,21 +318,24 @@ def data_template():
     return d if all(os.path.exists(os.path.join(d, f)) for f in DATA_FILES) else None
 
 def fetch_data_template():
-    """setup: get this image's warm /data template from DATA_RELEASE if it is published there (a missing release or
+    """setup: get this image's warm /data template from the first of DATA_RELEASES that publishes it (a missing release or
     template is not an error: /data is then made empty, as before)."""
-    import urllib.error
     if os.environ.get("APKRUN_NO_DATA_TEMPLATE") or API != 30 or kvm_usable() or data_template(): return
-    try:
-        with urllib.request.urlopen(f"{DATA_RELEASE}/android-data-manifest.json", timeout=60) as r: man = json.load(r)
-    except Exception as e:
-        log(f"no warm /data template ({DATA_RELEASE}: {getattr(e, 'code', e)}): the first boot makes /data from empty"); return
-    t = next((x for x in man.get("templates", []) if x.get("name") == data_name()), None)
-    if not t or t.get("fingerprint") != image_fingerprint():
-        log(f"no warm /data template for this image in {DATA_RELEASE}: the first boot makes /data from empty"); return
+    t = rel = None
+    for rel in DATA_RELEASES:
+        try:
+            with urllib.request.urlopen(f"{rel}/android-data-manifest.json", timeout=60) as r: man = json.load(r)
+        except Exception as e:
+            log(f"  no warm /data template in {rel} ({getattr(e, 'code', e)})"); continue
+        t = next((x for x in man.get("templates", []) if x.get("name") == data_name() and x.get("fingerprint") == image_fingerprint()), None)
+        if t: break
+        log(f"  no warm /data template for this image ({data_name()}) in {rel}")
+    if not t:
+        log("no warm /data template for this image: the first boot makes /data from empty"); return
     tmp = os.path.join(SDK, "apkrun-data", t["file"]); os.makedirs(os.path.dirname(tmp), exist_ok=True)
-    log("download", t["file"], f"{t['bytes']/1e6:.0f} MB (warm /data template)")
+    log("download", t["file"], f"{t['bytes']/1e6:.0f} MB (warm /data template, {rel})")
     try:
-        with urllib.request.urlopen(f"{DATA_RELEASE}/{t['file']}", timeout=120) as r, open(tmp, "wb") as f: shutil.copyfileobj(r, f, 1 << 22)
+        with urllib.request.urlopen(f"{rel}/{t['file']}", timeout=120) as r, open(tmp, "wb") as f: shutil.copyfileobj(r, f, 1 << 22)
     except Exception as e:
         log("WARNING: template download failed, the first boot makes /data from empty:", e); return
     if sha256(tmp) != t["sha256"]: os.remove(tmp); log("WARNING: template sha256 mismatch: not used"); return
