@@ -38,7 +38,12 @@ The script accepts no licence itself: it uses the ones already accepted next to 
 Without KVM the first boot on an empty /data does Android's one-time first-boot work (package scan without a cache, dex2oat
 of the boot and system server jars, providers' first start): measured 2026-12-13 in a 4-CPU sandbox, `sys.boot_completed`
 came after 7-8.5 min and the guest then stayed 100% busy for about 5 more minutes, so the first app's install and launch
-were slow too. A template is the AVD's /data files after that work, about 80 MB:
+were slow too. The google_apis image is heavier: measured the same way, its first boot took 10.5-13.5 min and the guest
+then stayed busy for another ~15 min. A template is the AVD's /data files after that work (default ~80 MB, google_apis
+~130 MB). With it, measured on google_apis (4 CPUs, no KVM): boot 800 s -> 296 s, then the first run of
+`samples/arm64only.apk` 673 s -> 437 s (the rest is work every boot of that image does). `make-data` waits up to 45 min
+(`APKRUN_SETTLE_MAX`) for the guest to be idle before it saves the template, and records whether it was (`settled`).
+Files:
 
 | file | what |
 |---|---|

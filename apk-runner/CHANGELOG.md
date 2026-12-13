@@ -4,6 +4,29 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.30 (2026-12-13)
+
+Warm /data template for the google_apis image too (the image apps with only ARM native code run on).
+
+- `apkrun android setup` looks for its image's template in release `android-data-v2`, then `android-data-v1` (published
+  2026-12-13 with the default image's template). A release is never changed, so google_apis goes into the new tag.
+  `APKRUN_ANDROID_DATA_RELEASE` still replaces the list with one release.
+- Workflow `android-data-release.yml`: defaults to tag `android-data-v2` and image `google_apis`; on google_apis its check
+  also runs `samples/arm64only.apk`; timeout 240 min; a warning when a template was saved while the guest was still busy.
+- `make-data` waits up to 45 min (was 15; `APKRUN_SETTLE_MAX`) for the guest to be idle, and records `settled` in the
+  manifest. google_apis stayed 100% busy for ~15 min after its first boot: a template saved at the old 15 min cap left
+  that work to every boot from it (the first app run was as slow as without a template).
+- Measured in a 4-CPU sandbox without KVM, google_apis (setup, boot, then `run --explore 4 --tap-wait 4`):
+
+  | /data | boot | arm64only.apk | good.apk after it | boot to first report |
+  |---|---|---|---|---|
+  | empty (before) | 800 s | 673 s | 210 s | 1473 s |
+  | template saved at the 15 min cap | 290 s | 687 s | 163 s | 977 s |
+  | template saved idle (this version) | 296 s | 437 s | 145 s | 733 s |
+
+  What remains after a boot from the template is the work every boot of this image does (Play services, phone, launcher):
+  a second boot of an already idle /data was also 100% busy until ~9 min after the start.
+
 ## 1.1.29 (2026-12-13)
 
 Emulator without KVM: faster screen reads, taps and boot detection; optional warm /data template.
@@ -18,7 +41,7 @@ Emulator without KVM: faster screen reads, taps and boot detection; optional war
 - **Boot detection**: polls every 3 s (was 10), checks the watchdog guard every 30 s once it runs, and skips the two
   `pm list packages` calls of lite mode on the default image (it has no Google apps). Measured: `boot` returned 27 s after
   `sys.boot_completed=1` before, 1-4 s now.
-- **Warm /data template** (optional, release `android-data-v1`, not published yet): `apkrun android make-data` and the
+- **Warm /data template** (optional, release `android-data-v1`): `apkrun android make-data` and the
   workflow `android-data-release.yml`; `setup` downloads it when it exists. See docs/ANDROID_RELEASE.md.
 - Tried and NOT adopted: multi-thread TCG (boot much slower), 4 GB guest RAM (no change), emulator snapshots (do not load
   with this emulator without KVM: `Length mismatch ... error while loading state for instance 0x0 of device 'ram'`).
