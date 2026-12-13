@@ -12,7 +12,9 @@ tested it with the tool. `samples/screens.apk` + `scenarios/screens.json` (in `e
 - **Screens follow as on a device.** After `click`, `back`, `set_text`, `wait` and `idle`, the app's own screen that it
   opened is shown, and a screen that called `finish()` is closed with onPause/onStop/onDestroy; the screen under it gets
   onActivityResult (when it asked) and onRestart/onStart/onResume. Before, a scenario needed a `launch` step for the new
-  screen and a `pause` step so that the app saved its note. `"follow": false` on a scenario keeps the old way.
+  screen and a `pause` step so that the app saved its note. `"follow": false` on a scenario keeps the old way. **A scenario that checked the first screen right after a tap that
+  opens another one now sees the new screen**: add `back` before those checks (as `selftest`'s good-flow does now), or
+  `"follow": false`.
   `scenarios/good_emulator.json` (written for the emulator: click -> second screen -> back) now passes in Robolectric too.
 - **List rows.** `click` on a row of a ListView/GridView, or on a text in it, runs the list's OnItemClickListener (it
   called performClick() on the TextView, which has no handler, and nothing happened). A view with no click handler passes

@@ -1591,9 +1591,10 @@ def cmd_selftest(a):
     good_flow = [{"name": "flow: type name, click, expect Hebrew-aware result", "steps": [
         {"op": "launch_main"}, {"op": "assert_text", "id": "title", "equals": "שלום"},
         {"op": "set_text", "id": "input", "value": "נוחעם"}, {"op": "click", "id": "go"},
-        {"op": "assert_text", "id": "title", "equals": "Hi נוחעם"},
-        {"op": "assert_activity_started", "activity": ".SecondActivity"}, {"op": "assert_toast", "contains": "started"},
-        {"op": "assert_log", "contains": "clicked with נוחעם"}]}]
+        # the tap opens SecondActivity, which is shown as on a device (1.1.27); BACK returns to the first screen
+        {"op": "assert_activity_started", "activity": ".SecondActivity"}, {"op": "assert_text", "contains": "2nd:נוחעם"},
+        {"op": "assert_toast", "contains": "started"}, {"op": "assert_log", "contains": "clicked with נוחעם"},
+        {"op": "back"}, {"op": "assert_text", "id": "title", "equals": "Hi נוחעם"}]}]
     one("good.apk", "run", False, good_flow, "good-flow")
     wrong = [{"name": "WRONG expectation (must FAIL)", "steps": [{"op": "launch_main"}, {"op": "assert_text", "id": "title", "equals": "this text is not there"}]}]
     one("good.apk", "run", True, wrong, "good-wrong-assert")
