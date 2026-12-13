@@ -40,8 +40,12 @@ static int recv_fds(int s, int *fds, char *data, int len) {
 static int daemon_main(void) {
     int s = socket(AF_UNIX, SOCK_STREAM, 0); struct sockaddr_un a; socklen_t l = addr(&a);
     if (bind(s, (struct sockaddr *)&a, l) || listen(s, 16)) { perror("su daemon"); return 1; }
-    if (fork()) { printf("su daemon started\n"); return 0; }
-    setsid(); signal(SIGPIPE, SIG_IGN);
+    /* fully detach before adb's shell session ends: old adbd sends SIGHUP to everything on its terminal */
+    signal(SIGHUP, SIG_IGN); signal(SIGPIPE, SIG_IGN);
+    pid_t p1 = fork();
+    if (p1) { waitpid(p1, 0, 0); usleep(300000); printf("su daemon started\n"); return 0; }
+    setsid();
+    if (fork()) _exit(0);          /* the grandchild is the daemon: no session leader, no controlling terminal */
     int dn = open("/dev/null", O_RDWR); dup2(dn, 0); dup2(dn, 1); dup2(dn, 2);
     for (;;) {
         int c = accept(s, 0, 0); if (c < 0) continue;

@@ -9,7 +9,9 @@ print("selinux:", sh("getenforce 2>&1"), "| system mount:", sh("mount | grep ' /
 adb("root"); time.sleep(3); adb("wait-for-device"); print("remount:", adb("remount"))
 adb("push", "su", "/data/local/tmp/su", check=True)
 print(sh("cat /data/local/tmp/su > /system/xbin/su && chown 0:0 /system/xbin/su && chmod 755 /system/xbin/su && ls -l /system/xbin/su"))
-def start_su(): print(sh("/system/xbin/su --daemon"))
+def start_su():
+    print(sh("/system/xbin/su --daemon </dev/null >/dev/null 2>&1; echo started"))
+    time.sleep(1); print("su check:", sh("echo id | /system/xbin/su 2>&1"))
 start_su()
 print("busybox before:", sh("ls /system/xbin/busybox 2>&1; ls /data/adb 2>&1"))
 sh("rm -f /system/xbin/busybox; sync; mount -o remount,ro /system"); print("system ro:", sh("mount | grep ' /system '"))
