@@ -18,8 +18,10 @@ jobs:
         working-directory: sai-test
         run: |
           file su   # prebuilt from su.c: gcc -m32 -nostdlib -static -fno-pic -no-pie -fno-stack-protector -fno-builtin -O2
-          curl -fsSL -o busybox https://busybox.net/downloads/binaries/1.31.0-i686-uclibc/busybox \
-            || { sudo dpkg --add-architecture i386 && sudo apt-get update -qq && apt-get download busybox-static:i386 && dpkg-deb -x busybox-static_*.deb bb && cp bb/bin/busybox busybox; }
+          # Ubuntu's static i386 busybox (a static binary runs on Android's kernel); busybox.net as a fallback
+          { sudo dpkg --add-architecture i386 && sudo apt-get update -qq && apt-get download busybox-static:i386 \
+              && dpkg-deb -x busybox-static_*.deb bb && cp "$(find bb -name busybox -type f | head -n 1)" busybox; } \
+            || curl -fsSL --max-time 60 -o busybox https://busybox.net/downloads/binaries/1.31.0-i686-uclibc/busybox
           chmod 755 busybox && file busybox
           python3 -c "import PIL" || pip install pillow
       - name: Android 4.4 emulator and the test
