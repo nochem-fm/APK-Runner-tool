@@ -76,11 +76,23 @@ jobs:
           python3 apkrun dev loop /tmp/tip-src/apktool --scenarios /tmp/p.json | tee /tmp/re.txt && grep -q "RESULT: 1 pass, 0 fail" /tmp/re.txt
           python3 apkrun dev verify /tmp/tip-src/apktool/build-apkrun/tip-src-rebuilt.apk
 
-      - name: Gradle build (AGP + Kotlin + AndroidX) with the runner's SDK, then the loop
+      - name: Gradle templates (Material 3 views in Kotlin and Java, Compose Material 3) with the runner's SDK -> loop
         working-directory: apk-runner
         run: |
-          python3 apkrun dev new /tmp/gapp --gradle --lang kotlin --package com.example.gapp
-          python3 apkrun dev loop /tmp/gapp --explore | tee /tmp/g.txt && grep -q "0 fail" /tmp/g.txt
+          for t in views:kotlin views:java compose:kotlin; do
+            ui=${t%%:*}; lang=${t##*:}; d=/tmp/g-$ui-$lang
+            python3 apkrun dev new $d --ui $ui --lang $lang --package com.example.g${ui}${lang}
+            python3 apkrun dev loop $d --scenarios $d/scenarios.json | tee /tmp/g.txt
+            grep -q "RESULT: 1 pass, 0 fail" /tmp/g.txt
+          done
+
+      - name: Release build with R8, and an App Bundle turned into a universal APK
+        working-directory: apk-runner
+        run: |
+          python3 apkrun dev loop /tmp/g-views-java --release --scenarios /tmp/g-views-java/scenarios.json | tee /tmp/r.txt
+          grep -q "RESULT: 1 pass, 0 fail" /tmp/r.txt
+          python3 apkrun dev loop /tmp/g-views-kotlin --aab --scenarios /tmp/g-views-kotlin/scenarios.json | tee /tmp/a.txt
+          grep -q "RESULT: 1 pass, 0 fail" /tmp/a.txt
 
   robolectric:
     name: Robolectric selftest (API ${{ matrix.api }})

@@ -36,8 +36,6 @@ DOWNLOADS = {
 MIRROR = os.environ.get("APKRUN_DEV_MIRROR", "https://github.com/nochem-fm/APK-Runner-tool/releases/download/devkit-v1")
 MIRRORED = ("r8", "kotlinc", "gradle")   # never the Android SDK: its licence is accepted per user through sdkmanager
 SDK_PACKAGES = ["platform-tools", "build-tools;35.0.0", "platforms;android-36"]
-# versions of the Gradle template (`dev new --gradle`): AGP 8.13 runs on Gradle 8.13+ and compiles against API 36
-AGP_VER, KGP_VER = "8.13.2", "2.2.21"
 
 def log(*a): print(*a, file=sys.stderr, flush=True)
 
@@ -239,6 +237,10 @@ def write_wrappers():
     if t["build-tools"]:
         for n in ("apksigner", "dexdump", "aapt"):
             if os.path.exists(os.path.join(t["build-tools"], n)): w[n] = f'exec {q(os.path.join(t["build-tools"], n))} "$@"'
+        # not adb: the emulator (apkrun android) runs its own adb, and an adb of another version kills that server
+        for n in ("apkanalyzer", "sdkmanager", "lint"):
+            f = os.path.join(SDK, "cmdline-tools", "latest", "bin", n)
+            if os.path.exists(f): w[n] = f'exec {q(f)} --sdk_root={q(SDK)} "$@"' if n == "sdkmanager" else f'exec {q(f)} "$@"'
     if t["gradle"] and os.path.isabs(t["gradle"][0]): w["gradle"] = f'exec {q(t["gradle"][0])} "$@"'
     for n, body in w.items():
         if body: write_exec(os.path.join(BIN, n), "#!/bin/sh\n" + body + "\n")
@@ -429,7 +431,9 @@ def build_gradle(p, a):
     lp = os.path.join(p, "local.properties")
     if not os.path.exists(lp):
         open(lp, "w").write(f"sdk.dir={sdk}\n"); log(f"wrote {lp} (sdk.dir={sdk})")
-    task = getattr(a, "task", None) or ("assembleRelease" if getattr(a, "release", False) else "assembleDebug")
+    aab = getattr(a, "aab", False)
+    task = getattr(a, "task", None) or (("bundle" if aab else "assemble") + ("Release" if getattr(a, "release", False) else "Debug"))
+    aab = aab or task.split(":")[-1].startswith("bundle")
     env = dict(os.environ, ANDROID_HOME=sdk, ANDROID_SDK_ROOT=sdk)
     t0 = time.time()
     log(f"gradle {task} in {p} ...")
@@ -441,14 +445,50 @@ def build_gradle(p, a):
         errs = [l for l in out.splitlines() if re.search(r"^e: |error:|FAILURE|What went wrong|^> ", l)]
         print("\n".join(errs[:60]) or out[-5000:], file=sys.stderr)
         die(f"gradle {task} FAILED (full log: {p}/build-gradle.log)", 1)
+    if aab:
+        return aab_to_apk(p, task, a)
+    # our own signed copies (-signed.apk) are outputs of an earlier round, never the build's
     apks = [f for f in glob.glob(os.path.join(p, "**", "build", "outputs", "apk", "**", "*.apk"), recursive=True)
-            if os.path.getmtime(f) >= t0 - 5]
-    if not apks: die(f"gradle {task} succeeded but wrote no APK under */build/outputs/apk/")
+            if not f.endswith("-signed.apk")]
+    # an up-to-date build keeps the old file: take the newest APK of this build type (debug/release from the task name)
+    bt = "release" if "release" in task.lower() else "debug" if "debug" in task.lower() else ""
+    apks = [f for f in apks if not bt or f"{os.sep}{bt}{os.sep}" in f] or apks
+    if not apks: die(f"gradle {task} succeeded but wrote no APK under */build/outputs/apk/ (an .aab task? use assemble*)")
     apk = max(apks, key=os.path.getmtime)
     if "unsigned" in os.path.basename(apk):    # a release build with no signingConfig: align + sign with the debug key
         return align_sign(apk, apk.replace("-unsigned", "-signed"), a)
     if getattr(a, "out", None): shutil.copy(apk, a.out); apk = os.path.abspath(a.out)
     return apk
+
+def aab_to_apk(p, task, a):
+    """bundle* task -> the .aab, then bundletool's universal APK (every split merged) aligned and signed, to run it."""
+    bt = "release" if "release" in task.lower() else "debug"
+    aabs = [f for f in glob.glob(os.path.join(p, "**", "build", "outputs", "bundle", "**", "*.aab"), recursive=True)
+            if f"{os.sep}{bt}{os.sep}" in f]
+    if not aabs: die(f"gradle {task} wrote no .aab under */build/outputs/bundle/")
+    aab = max(aabs, key=os.path.getmtime)
+    t = need("bundletool", "zipalign", "uber-apk-signer")
+    out = os.path.join(os.path.dirname(aab), "apkrun"); shutil.rmtree(out, ignore_errors=True); os.makedirs(out)
+    apks = os.path.join(out, "universal.apks")
+    run(["java", "-jar", t["bundletool"], "build-apks", "--bundle", aab, "--output", apks, "--mode", "universal"], quiet=True)
+    with zipfile.ZipFile(apks) as z: open(os.path.join(out, "universal-unsigned.apk"), "wb").write(z.read("universal.apk"))
+    log(f"AAB: {aab} -> bundletool universal APK (the Play Store would instead serve per-device splits from the .aab)")
+    return align_sign(os.path.join(out, "universal-unsigned.apk"), getattr(a, "out", None) or os.path.join(out, "universal.apk"), a)
+
+def warm(a):
+    """Build each Gradle template once, so AppCompat, Material 3, ConstraintLayout, Compose and Kotlin are in Gradle's cache:
+    a new project's first build then downloads nothing (and works with --gradle-args --offline)."""
+    import devkit_templates as TPL
+    if not find_sdk(DEV): die("dev warm needs the Android SDK (apkrun dev setup --android-sdk; the user accepts the licence)")
+    base = os.path.join(DEV, "warm")
+    for ui, lang in (("views", "kotlin"), ("compose", "kotlin")):
+        d = os.path.join(base, f"{ui}-{lang}")
+        if not os.path.isdir(d): TPL.create(d, f"com.apkrun.warm.{ui}", f"warm-{ui}", ui, lang)
+        t0 = time.time()
+        build_gradle(d, argparse.Namespace(task=f"assembleDebug", release=False, aab=False, out=None, gradle_args=None, ks=None))
+        print(f"WARM {ui}/{lang}: {time.time() - t0:.0f} s")
+    print("Gradle cache ready: " + ", ".join(f"{k} {v}" for k, v in TPL.VERSIONS.items()))
+    return 0
 
 def build_apktool(p, a):
     t = need("apktool", "zipalign", "uber-apk-signer")
@@ -540,136 +580,15 @@ def smali(a):
 
 # ------------------------------------------------------------------ new project
 def new(a):
+    import devkit_templates as TPL
     d = os.path.abspath(a.dir)
     if os.path.exists(d) and os.listdir(d): die(f"{d} exists and is not empty")
-    pkg = a.package
-    if not re.fullmatch(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", pkg): die("--package must look like com.example.app")
-    name = a.name or os.path.basename(d)
-    if a.gradle:
-        src = os.path.join(d, "app", "src", "main")
-        write(os.path.join(d, "settings.gradle.kts"), f"""pluginManagement {{
-    repositories {{ google(); mavenCentral(); gradlePluginPortal() }}
-}}
-dependencyResolutionManagement {{
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories {{ google(); mavenCentral() }}
-}}
-rootProject.name = "{name}"
-include(":app")
-""")
-        write(os.path.join(d, "build.gradle.kts"), f"""plugins {{
-    id("com.android.application") version "{AGP_VER}" apply false
-    id("org.jetbrains.kotlin.android") version "{KGP_VER}" apply false
-}}
-""")
-        write(os.path.join(d, "gradle.properties"), "android.useAndroidX=true\norg.gradle.jvmargs=-Xmx2g\nkotlin.code.style=official\n")
-        write(os.path.join(d, "app", "build.gradle.kts"), f"""plugins {{
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-}}
-android {{
-    namespace = "{pkg}"
-    compileSdk = 36
-    defaultConfig {{
-        applicationId = "{pkg}"
-        minSdk = 24
-        targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
-    }}
-    compileOptions {{ sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }}
-}}
-kotlin {{ jvmToolchain(17) }}
-dependencies {{
-    implementation("androidx.appcompat:appcompat:1.7.1")
-}}
-""")
-        write(os.path.join(d, ".gitignore"), "build/\n.gradle/\nlocal.properties\nbuild-gradle.log\n")
-        manifest = f"""<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:label="{name}" android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
-        <activity android:name=".MainActivity" android:exported="true">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity>
-    </application>
-</manifest>
-"""
-        base = "androidx.appcompat.app.AppCompatActivity"
-    else:
-        src = d
-        manifest = f"""<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{pkg}" android:versionCode="1" android:versionName="1.0">
-    <application android:label="{name}" android:theme="@android:style/Theme.Material.Light.DarkActionBar">
-        <activity android:name=".MainActivity" android:exported="true">
-            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
-        </activity>
-    </application>
-</manifest>
-"""
-        base = "android.app.Activity"
-    write(os.path.join(src, "AndroidManifest.xml"), manifest)
-    code_dir = os.path.join(src, "java" if a.gradle else "src", *pkg.split("."))
-    if a.lang == "kotlin":
-        write(os.path.join(code_dir, "MainActivity.kt"), f"""package {pkg}
-
-import android.os.Bundle
-import android.widget.Button
-import android.widget.TextView
-
-class MainActivity : {base}() {{
-    private var count = 0
-
-    override fun onCreate(savedInstanceState: Bundle?) {{
-        super.onCreate(savedInstanceState)
-        setContentView(R.layout.main)
-        val label = findViewById<TextView>(R.id.label)
-        findViewById<Button>(R.id.button).setOnClickListener {{
-            count++
-            label.text = getString(R.string.count, count)
-        }}
-    }}
-}}
-""")
-    else:
-        write(os.path.join(code_dir, "MainActivity.java"), f"""package {pkg};
-
-import android.os.Bundle;
-import android.widget.Button;
-import android.widget.TextView;
-
-public class MainActivity extends {base} {{
-    private int count = 0;
-
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {{
-        super.onCreate(savedInstanceState);
-        setContentView(R.layout.main);
-        final TextView label = findViewById(R.id.label);
-        ((Button) findViewById(R.id.button)).setOnClickListener(v -> {{
-            count++;
-            label.setText(getString(R.string.count, count));
-        }});
-    }}
-}}
-""")
-    write(os.path.join(src, "res", "layout", "main.xml"), """<?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent" android:layout_height="match_parent"
-    android:orientation="vertical" android:padding="24dp" android:gravity="center">
-    <TextView android:id="@+id/label" android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:text="@string/hello" android:textSize="22sp" />
-    <Button android:id="@+id/button" android:layout_width="wrap_content" android:layout_height="wrap_content"
-        android:text="@string/tap" />
-</LinearLayout>
-""")
-    write(os.path.join(src, "res", "values", "strings.xml"), """<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="hello">Hello</string>
-    <string name="tap">Tap</string>
-    <string name="count">Tapped %1$d times</string>
-</resources>
-""")
-    print(f"NEW {'Gradle' if a.gradle else 'light'} {a.lang} project: {d}\n  next: apkrun dev loop {d}")
+    if not re.fullmatch(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", a.package): die("--package must look like com.example.app")
+    ui = a.ui or ("views" if a.gradle else "light")
+    try: what = TPL.create(d, a.package, a.name or os.path.basename(d), ui, a.lang)
+    except ValueError as e: die(str(e))
+    print(f"NEW {what} project: {d}\n  next: apkrun dev loop {d} --scenarios {d}/scenarios.json"
+          + ("\n  needs the Android SDK (Gradle)" if ui != "light" and not T()["android-sdk"] else ""))
     return 0
 
 def write(p, text):
@@ -743,6 +662,7 @@ def main(argv):
     s.add_argument("--android-sdk", action="store_true", help="also the Android SDK (Gradle builds). Google's licence: ask the user first")
     s.add_argument("--accept-android-sdk-license", action="store_true", help="the USER accepted the Android SDK licence (never on your own)")
     s.add_argument("--gradle", action="store_true", help=f"also Gradle {GRADLE_VER} when there is none on PATH")
+    sp.add_parser("warm", help="fill Gradle's cache with AppCompat, Material 3, ConstraintLayout, Compose (builds the templates once)")
     st = sp.add_parser("status", help="what is installed"); st.add_argument("--json", action="store_true")
     sp.add_parser("path", help="print the folder of the tool commands (export PATH=$(apkrun dev path):$PATH)")
 
@@ -751,6 +671,7 @@ def main(argv):
         p.add_argument("--out", default=None, help="where to write the APK")
         p.add_argument("--release", action="store_true", help="release build (light: d8 --release; Gradle: assembleRelease, signed with the debug key if unsigned)")
         p.add_argument("--task", default=None, help="Gradle task (default assembleDebug)")
+        p.add_argument("--aab", action="store_true", help="Gradle: build the App Bundle (bundleDebug/bundleRelease), then a universal APK from it with bundletool, to run")
         p.add_argument("--gradle-args", nargs=argparse.REMAINDER, default=None, help="passed to Gradle as is (must be last)")
         p.add_argument("--no-shrink", action="store_true", help="light build: dex the whole Kotlin stdlib / libs/*.jar (default: R8 drops the "
                        "library code the app does not use; the app's own classes are always kept)")
@@ -781,11 +702,14 @@ def main(argv):
     sm = sp.add_parser("smali", help="smali folder -> classes.dex"); sm.add_argument("input"); sm.add_argument("--out", default=None); sm.add_argument("--api", type=int, default=24)
     nw = sp.add_parser("new", help="create a small project to start from")
     nw.add_argument("dir"); nw.add_argument("--package", default="com.example.app"); nw.add_argument("--name", default=None)
-    nw.add_argument("--lang", choices=("kotlin", "java"), default="kotlin"); nw.add_argument("--gradle", action="store_true", help="Gradle + AndroidX (needs the Android SDK)")
+    nw.add_argument("--lang", choices=("kotlin", "java"), default="kotlin")
+    nw.add_argument("--ui", choices=("light", "views", "compose"), default=None, help="light = plain android.*, no Gradle (default); "
+                    "views = Gradle + AndroidX + Material 3 widgets; compose = Gradle + Jetpack Compose + Material 3 (Kotlin)")
+    nw.add_argument("--gradle", action="store_true", help="same as --ui views")
     a = ap.parse_args(argv)
     if a.dcmd == "path":
         if not os.path.isdir(BIN): write_wrappers()
         print(BIN); return 0
     if a.dcmd == "build": build(a); return 0
     return {"setup": setup, "status": status, "loop": loop, "decompile": decompile, "sign": sign, "verify": verify,
-            "baksmali": baksmali, "smali": smali, "new": new}[a.dcmd](a)
+            "baksmali": baksmali, "smali": smali, "new": new, "warm": warm}[a.dcmd](a)

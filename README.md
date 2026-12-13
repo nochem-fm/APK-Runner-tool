@@ -187,7 +187,10 @@ PASS אומר "הקוד רץ בלי לקרוס בסימולציה הזו", לא 
 
 ```
 python3 apk-runner/apkrun dev setup                      # ~10 שניות, אין רישיון לאשר
-python3 apk-runner/apkrun dev new myapp --lang kotlin    # פרויקט חדש (או --lang java, או --gradle)
+python3 apk-runner/apkrun dev new myapp --lang kotlin    # פרויקט קל, בלי Gradle (או --lang java)
+python3 apk-runner/apkrun dev new myapp --ui views       # Gradle + Material 3 (Kotlin או --lang java)
+python3 apk-runner/apkrun dev new myapp --ui compose     # Gradle + Jetpack Compose + Material 3
+python3 apk-runner/apkrun dev warm                       # מוריד מראש את Material, ‏AppCompat ו-Compose למטמון של Gradle
 python3 apk-runner/apkrun dev loop myapp --explore --locale he
 python3 apk-runner/apkrun dev loop myapp --scenarios checks.json
 python3 apk-runner/apkrun dev decompile app.apk          # קוד Java לקריאה + smali ומשאבים לעריכה
@@ -200,7 +203,9 @@ python3 apk-runner/apkrun dev sign app.apk               # zipalign + חתימה
 | מה | כלי |
 |---|---|
 | קימפול Java ו-Kotlin בלי Gradle | aapt2, ‏javac, ‏kotlinc 2.5.0, ‏d8/R8 9.6.1 (lambdas עובדים, R8 משמיט קוד ספריות שלא בשימוש) |
-| קימפול פרויקט Gradle (AGP, ‏AndroidX) | Gradle 8.14.3 או ה-gradlew של הפרויקט, ו-Android SDK (צריך את האישור שלך, ראו למטה) |
+| קימפול פרויקט Gradle (AGP, ‏AndroidX) | Gradle 8.14.3 או ה-gradlew של הפרויקט, ו-Android SDK (צריך את האישור שלך, ראו למטה). גם `--release` עם R8 ו-`--aab` (App Bundle) |
+| Material | תבנית Views: ‏Material Components 1.13 (ערכת Material 3 עם מצב כהה, Toolbar, כרטיס, שדה טקסט, כפתור, Snackbar) ו-ConstraintLayout. תבנית Compose: ‏Compose BOM עם Material 3. כל הגרסאות במקום אחד: `py/devkit_templates.py` |
+| כלי SDK | apksigner, ‏apkanalyzer, ‏lint, ‏dexdump, ‏sdkmanager (בלי adb, כדי לא לשבור את ה-adb של האמולטור) |
 | דיקומפילציה | jadx 1.5.7 (קוד Java), ‏apktool 3.0.3 (smali ומשאבים), ‏baksmali/smali 3.0.10 |
 | בנייה מחדש, יישור וחתימה | apktool, ‏zipalign של AOSP, ‏apksig דרך uber-apk-signer (v1+v2+v3, עם בדיקה) |
 | עוד | bundletool ‏(aab), ‏APKEditor (איחוד split APKs), ‏`apkrun dev path` נותן את כולם כפקודות |
@@ -212,7 +217,9 @@ Claude ישאל אותך קודם, ורק אחרי אישור יריץ `apkrun d
 **נבדק בפועל (2026-12-13, סשן Claude Code):** מחשבון טיפ לדוגמה (`apk-runner/samples/src/tipcalc`, ‏Kotlin ו-Java, עברית):
 בנייה 10 שניות והרצה 7 שניות. עם באג עיגול שהוכנס בכוונה הלולאה דיווחה `Each pays 93.33` במקום 93.34, ואחרי התיקון 3/3 עברו.
 אפליקציה אמיתית מ-F-Droid ‏(RPN): פירוק ב-3 שניות, שינוי ב-smali ובמשאבים, בנייה וחתימה בשנייה, והקוד ששונה רץ.
-Gradle: התוספים (AGP 8.13.2, ‏Kotlin) יורדים, אבל הבנייה עצמה צריכה SDK ולכן נבדקת ב-CI.
+אחרי שאישרת את הרישיון, ה-SDK הותקן ב-25 שניות. בנייה ראשונה עם Gradle (כולל הורדת הספריות): ‏Material 3 עם Views לקח 69 שניות, ו-Compose עם Material 3 לקח 70 שניות.
+התרחיש של כל תבנית עבר, וב-`--explore --locale he` הכפתור של Material נלחץ וה-Snackbar הופיע מימין לשמאל.
+גם release עם R8 ו-App Bundle שהומר ל-APK רצו ועברו. בנייה חוזרת בלי שינוי: 1-2 שניות.
 
 **רשת:** בסשן Claude Code כל ההורדות עובדות. בסביבה שחוסמת אותן יש [`apk-runner/tools/colab_mirror.py`](apk-runner/tools/colab_mirror.py):
 מריצים אותו פעם אחת ב-Google Colab, והוא מעתיק את הקבצים ל-release ‏`devkit-v1` של הריפו (הטוקן נקרא מ-Colab Secrets או מ-getpass ולא מודפס).

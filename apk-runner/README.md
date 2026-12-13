@@ -331,7 +331,10 @@ python3 apkrun dev setup                        # ~10 s after `apkrun setup`; no
 python3 apkrun dev status                       # what is installed, what each build needs
 export PATH=$(python3 apkrun dev path):$PATH    # aapt2 apktool jadx smali baksmali d8 r8 kotlinc zipalign bundletool ...
 
-python3 apkrun dev new myapp --lang kotlin --package com.me.app     # or --lang java, or --gradle
+python3 apkrun dev new myapp --lang kotlin --package com.me.app     # light: plain android.*, no Gradle
+python3 apkrun dev new myapp --ui views --lang java                 # Gradle + AndroidX + Material 3 widgets (Kotlin or Java)
+python3 apkrun dev new myapp --ui compose                           # Gradle + Jetpack Compose + Material 3
+python3 apkrun dev warm                         # once per session: Material/AppCompat/Compose into Gradle's cache
 python3 apkrun dev loop myapp --explore --locale he                 # build -> smoke --explore -> summary
 python3 apkrun dev loop myapp --scenarios checks.json               # build -> scenarios that assert results
 python3 apkrun dev loop myapp --emulator                            # build -> apkrun android run (boot it first)
@@ -339,6 +342,8 @@ python3 apkrun dev loop myapp --emulator                            # build -> a
 python3 apkrun dev decompile app.apk            # apkrun-decompiled/app/{java/sources, apktool}
 #   edit apkrun-decompiled/app/apktool/smali*/... or res/..., then:
 python3 apkrun dev loop apkrun-decompiled/app/apktool --scenarios s.json   # apktool b -> zipalign -> sign -> run
+python3 apkrun dev loop myapp --release        # Gradle assembleRelease with R8 (minify), signed with the debug key
+python3 apkrun dev loop myapp --aab            # bundleDebug -> .aab -> bundletool universal APK -> run
 python3 apkrun dev sign some.apk                # zipalign -p 4 + v1/v2/v3 signature (debug key, or --ks with $APKRUN_KS_PASS)
 python3 apkrun dev verify some.apk
 ```
@@ -355,6 +360,22 @@ android-28..34.jar, apktool 3.0.3, jadx 1.5.7, smali/baksmali 3.0.10, uber-apk-s
 (BSD-3/Apache-2); kotlinc 2.5.0 from JetBrains' GitHub release (Apache-2); Gradle 8.14.3 from services.gradle.org when no
 Gradle 8.14.3 is on PATH.
 
+**Templates (`dev new`).** Each has English and Hebrew strings (`values-iw`), RTL on, and a `scenarios.json` that
+types a name, taps the button and checks the log line, so `dev loop <dir> --scenarios <dir>/scenarios.json` passes from
+the start. Library versions live in one place, `VERSIONS` in `py/devkit_templates.py`:
+| `--ui` | what | needs |
+|---|---|---|
+| `light` (default) | `android.app.Activity`, platform widgets | nothing |
+| `views` | AppCompat + Material Components 1.13 (Material 3 DayNight theme, MaterialToolbar, MaterialCardView, outlined TextInputLayout, MaterialButton, Snackbar), ConstraintLayout, R8 in release | SDK |
+| `compose` | Jetpack Compose (BOM 2025.10.01) + Material 3 (Scaffold, TopAppBar, Card, OutlinedTextField, Button, SnackbarHost, light/dark scheme), Kotlin only | SDK |
+Material, AndroidX and Compose need Gradle (they are .aar libraries with resources, resolved from Google's Maven
+repository): the light build does not take them.
+
+**With the SDK the dev kit also gives** (`apkrun dev path`): `apksigner`, `dexdump`, `aapt` (build-tools),
+`apkanalyzer`, `lint`, `sdkmanager` (cmdline-tools). Not `adb`: the emulator (`apkrun android`) runs its own adb, and
+an adb of another version kills that server. `dev warm` builds the two Gradle templates once (about 70 s each the first
+time, then seconds), so later builds download nothing and work with `--gradle-args --offline`.
+
 **The Android SDK** (platform 36, build-tools 35, platform-tools; for Gradle builds) is Google's, under the Android SDK
 licence, which **the user** must accept. `apkrun dev setup --android-sdk` alone writes the licence to
 `.apkrun/dev/android-sdk-license.txt` and stops. After the user agrees: `apkrun dev setup --android-sdk
@@ -365,8 +386,10 @@ emulator's `~/android-sdk`). An existing SDK is used as is: `$ANDROID_HOME`, `$A
 **Measured in a Claude Code session (4 CPU, 15 GB, 2026-12-13):** `dev setup` 9 s. `samples/src/tipcalc` (Kotlin + Java):
 build 10 s, scenarios 7 s; with a planted rounding bug the loop reports `text is 'Each pays 93.33', expected equals 'Each
 pays 93.34'`, fixed -> 3/3. A real F-Droid app (RPN 2.0.4): decompile 3 s, a smali string and a resource changed, rebuild
-+ align + sign 1 s, the scenario sees the patched code run. Gradle: AGP 8.13.2 and the Kotlin plugin resolve from Google's
-Maven repository; `assembleDebug` needs the SDK, so it was checked in CI (job `devkit`), not in the session.
++ align + sign 1 s, the scenario sees the patched code run. Android SDK (after the user accepted its licence): 25 s.
+Gradle, first build with an empty cache: Material 3 views (Kotlin) 69 s, Compose Material 3 70 s; each template's
+scenario passes, and `--explore --locale he` taps the MaterialButton and shows the Snackbar, right to left. Java views
+`--release` (R8) 64 s, 2.2 MB; `--aab` -> universal APK 7 s, runs. A build with nothing changed: 1-2 s.
 
 **Network.** In a Claude Code session every source above is reachable (github.com's web pages and API answer 403, but
 release downloads work). A sandbox that blocks dl.google.com, JetBrains or Gradle: run `tools/colab_mirror.py` once in

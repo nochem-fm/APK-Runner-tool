@@ -83,7 +83,9 @@ Videos and logcat stay in the run's artifacts: give the user the run's link for 
 When the user asks to write, build, fix, decompile or change an app, use `apkrun dev` (details: README.md "Android dev kit").
 ```
 python3 apkrun dev setup                                  # ~10 s, nothing to accept
-python3 apkrun dev new myapp --lang kotlin --package com.me.app   # light project (no Gradle); --gradle for AGP + AndroidX
+python3 apkrun dev new myapp --lang kotlin --package com.me.app   # light project (no Gradle, plain android.*)
+python3 apkrun dev new myapp --ui views    # Gradle + Material 3 widgets (Kotlin or --lang java); --ui compose: Compose + Material 3
+python3 apkrun dev warm                    # once, with the SDK: Material/AppCompat/Compose into Gradle's cache
 python3 apkrun dev loop myapp --explore --locale he       # build -> apkrun smoke -> FAILs with the app's own stack frames
 python3 apkrun dev loop myapp --scenarios checks.json     # better: scenarios that assert the expected results
 python3 apkrun dev decompile app.apk                      # java/sources (read) + apktool/ (smali + res: edit these)
@@ -94,7 +96,10 @@ export PATH=$(python3 apkrun dev path):$PATH              # jadx apktool smali b
   screenshots before you say it works. A launch-only smoke is not proof that a feature works: write a scenario with
   `assert_text` / `assert_log` for what the user asked for.
 - Light build: `AndroidManifest.xml`, `res/`, `src/` (.java + .kt), `assets/`, `libs/*.jar`, `jniLibs/`. Lambdas and Kotlin
-  work (d8/R8 desugar). No AndroidX / .aar: plain `android.*` widgets, or a Gradle project.
+  work (d8/R8 desugar). No AndroidX / Material / Compose / .aar: those need a Gradle project (`--ui views|compose`).
+- Gradle: `--release` (R8), `--aab` (App Bundle -> universal APK to run), `--task`, `--gradle-args --offline`. A first
+  build downloads the libraries (~70 s); run long builds in the background if a tool call could be cut.
+- Never put `adb` from the dev kit's SDK on PATH next to the emulator: two adb versions kill each other's server.
 - **Gradle needs the Android SDK, whose licence the USER must accept.** Never pass `--accept-android-sdk-license` on your
   own. First `apkrun dev setup --android-sdk` (writes the licence text, installs nothing), tell the user in Hebrew that the
   Android SDK has Google's licence (https://developer.android.com/studio/terms) and ask; only after their yes run it with

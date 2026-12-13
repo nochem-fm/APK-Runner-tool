@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "py"))
 import devkit as D
+import devkit_templates as TPL
 
 
 class KindTest(unittest.TestCase):
@@ -28,7 +29,7 @@ class NewProjectTest(unittest.TestCase):
     def tearDown(self): shutil.rmtree(self.d)
 
     def make(self, **kw):
-        a = argparse.Namespace(dir=os.path.join(self.d, "p"), package="com.example.t", name=None, lang="kotlin", gradle=False)
+        a = argparse.Namespace(dir=os.path.join(self.d, "p"), package="com.example.t", name=None, lang="kotlin", gradle=False, ui=None)
         vars(a).update(kw)
         with redirect_stdout(io.StringIO()): D.new(a)
         return a.dir
@@ -38,23 +39,41 @@ class NewProjectTest(unittest.TestCase):
         self.assertEqual(D.kind_of(p), "light")
         self.assertIn('package="com.example.t"', open(os.path.join(p, "AndroidManifest.xml")).read())
         self.assertTrue(os.path.exists(os.path.join(p, "src", "com", "example", "t", "MainActivity.kt")))
-        self.assertTrue(os.path.exists(os.path.join(p, "res", "layout", "main.xml")))
+        self.assertTrue(os.path.exists(os.path.join(p, "res", "layout", "activity_main.xml")))
+        self.assertIn("שלום", open(os.path.join(p, "res", "values-iw", "strings.xml"), encoding="utf-8").read())
+        json.load(open(os.path.join(p, "scenarios.json")))
 
     def test_light_java(self):
         p = self.make(lang="java")
         self.assertTrue(os.path.exists(os.path.join(p, "src", "com", "example", "t", "MainActivity.java")))
 
-    def test_gradle_kotlin(self):
-        p = self.make(gradle=True)
+    def test_views_material3(self):
+        p = self.make(gradle=True)      # --gradle = --ui views
         self.assertEqual(D.kind_of(p), "gradle")
         app = open(os.path.join(p, "app", "build.gradle.kts")).read()
         self.assertIn('namespace = "com.example.t"', app)
-        root = open(os.path.join(p, "build.gradle.kts")).read()
-        self.assertIn(D.AGP_VER, root); self.assertIn(D.KGP_VER, root)
+        self.assertIn("com.google.android.material:material:" + TPL.VERSIONS["material"], app)
+        self.assertNotIn("jvmToolchain", app)          # a toolchain pin fails where only another JDK is installed
+        self.assertIn("Theme.Material3.DayNight", open(os.path.join(p, "app", "src", "main", "res", "values", "themes.xml")).read())
+        self.assertIn(TPL.VERSIONS["agp"], open(os.path.join(p, "build.gradle.kts")).read())
         self.assertTrue(os.path.exists(os.path.join(p, "app", "src", "main", "java", "com", "example", "t", "MainActivity.kt")))
         self.assertIn("local.properties", open(os.path.join(p, ".gitignore")).read())
 
-    def test_bad_package_and_non_empty_dir_are_refused(self):
+    def test_views_java_has_no_kotlin_plugin(self):
+        p = self.make(ui="views", lang="java")
+        self.assertNotIn("kotlin", open(os.path.join(p, "app", "build.gradle.kts")).read())
+        self.assertTrue(os.path.exists(os.path.join(p, "app", "src", "main", "java", "com", "example", "t", "MainActivity.java")))
+
+    def test_compose_material3(self):
+        p = self.make(ui="compose")
+        app = open(os.path.join(p, "app", "build.gradle.kts")).read()
+        self.assertIn("compose-bom:" + TPL.VERSIONS["compose-bom"], app)
+        self.assertIn("androidx.compose.material3:material3", app)
+        self.assertIn("compose = true", app)
+        self.assertIn("org.jetbrains.kotlin.plugin.compose", open(os.path.join(p, "build.gradle.kts")).read())
+
+    def test_compose_in_java_and_bad_input_are_refused(self):
+        with self.assertRaises(SystemExit): self.make(ui="compose", lang="java")
         with self.assertRaises(SystemExit): self.make(package="NoDots")
         p = self.make()
         with self.assertRaises(SystemExit): self.make()   # same folder, now not empty
