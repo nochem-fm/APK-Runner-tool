@@ -30,7 +30,9 @@ tested it with the tool. `samples/screens.apk` + `scenarios/screens.json` (in `e
 - The `Invalid ID ...` NOTE is printed once per run, with the count over every JVM (the retry run added a 2nd and 3rd copy).
 - `apkrun dev setup` when dl.google.com is blocked: the `devkit-v1` release (mirror of r8, kotlinc, Gradle) did not exist yet,
   so the fallback answered 404. The error now says so, how the owner fills it (`GITHUB_TOKEN=... python3
-  tools/colab_mirror.py` from Colab or any machine that reaches the sources), and what works meanwhile.
+  tools/colab_mirror.py` from Colab or any machine that reaches the sources), and what works meanwhile. The release is now filled
+  (r8, kotlinc, Gradle; checked from a sandbox with the original hosts blocked). Gradle's sha256 is pinned like the
+  others: reading its `.sha256` from services.gradle.org first stopped setup there before it reached the mirror.
 
 ## 1.1.26 (2026-12-13)
 
