@@ -104,6 +104,13 @@ def sh(cmd, timeout=60, env=None, shell=False):
         return 124, "timeout"
 
 def adb(*args, timeout=30):
+    if args and args[0] == "shell":
+        # `input tap|swipe|keyevent|motionevent` with plain arguments: one request to the shell server (srv) instead of
+        # a new Java VM per call; anything else (several commands, `input text`, ...) goes to adb as before
+        cmd = " ".join(args[1:])
+        if INPUT_RE.fullmatch(cmd):
+            o = srv(cmd, timeout=timeout + 30)
+            if o is not None and o is not False: return 0, ""
     return sh([ADB] + list(args), timeout=timeout)
 
 def load_state():
@@ -228,7 +235,7 @@ def setup(a=None):
             if "x86_64" not in n: os.remove(os.path.join(d, n))
     if os.geteuid() == 0:
         sh("apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq " + APT_LIBS, timeout=280, shell=True)
-    make_avd(); make_shim()
+    fetch_data_template(); make_avd(); make_shim()
     print("android setup OK. Next: apkrun android boot --wait 240   (repeat until BOOTED)")
     return 0
 
@@ -256,13 +263,22 @@ def _makes_userdata_30():
     Without KVM (software CPU) the pre-made image keeps working, and saves the 7.4 GB the emulator wants for its own."""
     return kvm_usable() and shutil.disk_usage(os.path.expanduser("~")).free / 2**30 >= 8
 
-def reset_userdata():
+def reset_userdata(use_template=True):
     """Pre-made SPARSE 6 GB ext4 /data. The emulator would otherwise refuse to start with <7.4 GB free disk;
     a raw 1 MB template has no filesystem and Android then never mounts /data (verified: system_server never started).
     With KVM and enough disk no image is made: boot() passes -wipe-data instead (see emulator_makes_userdata)."""
     for n in os.listdir(AVD_DIR):
         if n.startswith(("userdata-qemu", "cache.img", "encryptionkey.img")) or n.endswith(".lock"): os.remove(os.path.join(AVD_DIR, n))
     if emulator_makes_userdata(): return
+    t = data_template() if use_template else None
+    if t and not kvm_usable():
+        for f in DATA_FILES:
+            rc, out = sh(["cp", "--sparse=always", os.path.join(t, f), os.path.join(AVD_DIR, f)], timeout=120)
+            if rc: log("WARNING: copying the warm /data template failed, making an empty /data instead:", out); break
+        else:
+            log("/data: the warm template (state after a first boot; see `apkrun android make-data`)"); return
+        for f in DATA_FILES:
+            if os.path.exists(os.path.join(AVD_DIR, f)): os.remove(os.path.join(AVD_DIR, f))
     if kvm_usable():
         log("WARNING: KVM but less than 8 GB free disk: using the pre-made /data image, which does not boot with KVM on "
             "Android 11 (zygote restart loop). Free disk space (8 GB after setup) and run `apkrun android setup` again.")
@@ -270,6 +286,113 @@ def reset_userdata():
     with open(img, "wb") as f: f.truncate(6442450944)
     rc, out = sh(["mke2fs", "-t", "ext4", "-F", "-b", "4096", "-N", "65536", "-L", "userdata", "-O", "^has_journal", "-E", "lazy_itable_init=1", img])
     if rc: sys.exit("mke2fs failed (apt-get install e2fsprogs): " + out)
+
+# ------------------------------------------------------------------ warm /data template (software CPU only)
+# A first boot on an empty /data spends minutes on one-time work (package scan without a cache, dex2oat of the boot and
+# system server jars, providers' first start): measured 2026-12-13 without KVM, the boot was 468 s and the guest then stayed
+# 100% busy for another ~5 min, so the first app's install took 114 s instead of 5 s. A template is the AVD's /data files
+# (the pre-made ext4 image plus the emulator's qcow2 overlay and the metadata-encryption key disk) saved after one first
+# boot and that work, made by `apkrun android make-data` and published as a release. Used only without KVM (with KVM the
+# emulator makes /data itself) and only for the system image it was made with (build fingerprint). Off: APKRUN_NO_DATA_TEMPLATE=1.
+DATA_RELEASE = os.environ.get("APKRUN_ANDROID_DATA_RELEASE") or RELEASE_BASE + "android-data-v1"
+DATA_FILES = ("userdata-qemu.img", "userdata-qemu.img.qcow2", "encryptionkey.img", "encryptionkey.img.qcow2")
+
+def data_name(): return f"android-data-api{API}-{TAG}"
+def data_dir(): return os.path.join(SDK, "apkrun-data", data_name())
+
+def image_fingerprint():
+    try: return re.search(r"ro\.system\.build\.fingerprint=(\S+)", open(os.path.join(SDK, IMG, "build.prop")).read()).group(1)
+    except Exception: return None
+
+def data_template():
+    """folder of a warm /data template usable for this image, or None"""
+    if os.environ.get("APKRUN_NO_DATA_TEMPLATE"): return None
+    d = data_dir()
+    try: meta = json.load(open(os.path.join(d, "template.json")))
+    except Exception: return None
+    if meta.get("fingerprint") != image_fingerprint() or meta.get("api") != API: return None
+    return d if all(os.path.exists(os.path.join(d, f)) for f in DATA_FILES) else None
+
+def fetch_data_template():
+    """setup: get this image's warm /data template from DATA_RELEASE if it is published there (a missing release or
+    template is not an error: /data is then made empty, as before)."""
+    import urllib.error
+    if os.environ.get("APKRUN_NO_DATA_TEMPLATE") or API != 30 or kvm_usable() or data_template(): return
+    try:
+        with urllib.request.urlopen(f"{DATA_RELEASE}/android-data-manifest.json", timeout=60) as r: man = json.load(r)
+    except Exception as e:
+        log(f"no warm /data template ({DATA_RELEASE}: {getattr(e, 'code', e)}): the first boot makes /data from empty"); return
+    t = next((x for x in man.get("templates", []) if x.get("name") == data_name()), None)
+    if not t or t.get("fingerprint") != image_fingerprint():
+        log(f"no warm /data template for this image in {DATA_RELEASE}: the first boot makes /data from empty"); return
+    tmp = os.path.join(SDK, "apkrun-data", t["file"]); os.makedirs(os.path.dirname(tmp), exist_ok=True)
+    log("download", t["file"], f"{t['bytes']/1e6:.0f} MB (warm /data template)")
+    try:
+        with urllib.request.urlopen(f"{DATA_RELEASE}/{t['file']}", timeout=120) as r, open(tmp, "wb") as f: shutil.copyfileobj(r, f, 1 << 22)
+    except Exception as e:
+        log("WARNING: template download failed, the first boot makes /data from empty:", e); return
+    if sha256(tmp) != t["sha256"]: os.remove(tmp); log("WARNING: template sha256 mismatch: not used"); return
+    shutil.rmtree(data_dir(), ignore_errors=True); os.makedirs(data_dir())
+    rc, out = sh(f"tar -xzf '{tmp}' -C '{data_dir()}'", timeout=280, shell=True); os.remove(tmp)
+    if rc or not data_template():
+        shutil.rmtree(data_dir(), ignore_errors=True); log("WARNING: template unpack failed, not used:", out[-300:]); return
+    log("warm /data template ready:", data_dir())
+
+def guest_busy(window=20):
+    """share of guest CPU time not idle over `window` s (from /proc/stat), or None"""
+    rc, o = adb("shell", f"head -1 /proc/stat; sleep {window}; head -1 /proc/stat", timeout=window + 60)
+    rows = [list(map(int, l.split()[1:])) for l in o.splitlines() if l.startswith("cpu ")]
+    if rc or len(rows) != 2: return None
+    tot = sum(rows[1]) - sum(rows[0]); idle = rows[1][3] + rows[1][4] - rows[0][3] - rows[0][4]
+    return 1 - idle / tot if tot > 0 else None
+
+def make_data(a):
+    """Make this image's warm /data template: a first boot on an empty /data without KVM, wait until the guest has finished
+    its first-boot work, stop cleanly, pack the AVD's /data files. For the release workflow (android-data-release.yml)."""
+    if kvm_usable(): sys.exit("make-data needs software emulation (no KVM): with KVM the emulator makes /data itself, and the "
+                              "template's pre-made /data image does not boot with KVM. Run it where /dev/kvm is not usable.")
+    if API != 30: sys.exit("make-data: only Android 11 (API 30) uses a pre-made /data")
+    out = os.path.abspath(a.out); os.makedirs(out, exist_ok=True)
+    stop(); make_avd(); reset_userdata(use_template=False)
+    t0 = time.time()
+    while True:
+        rc = boot(argparse_ns(wait=280, fresh=False, full=False, no_gms=False))
+        if rc == 0: break
+        if rc == 2 or time.time() - t0 > 3600: sys.exit("make-data: the emulator did not boot")
+    boot_s = round(time.time() - t0); log(f"first boot: {boot_s} s; waiting for the first-boot work to finish")
+    t1, calm = time.time(), 0
+    while calm < 2 and time.time() - t1 < 900:
+        b = guest_busy(); log(f"  guest CPU busy: {'?' if b is None else f'{b:.0%}'}")
+        calm = calm + 1 if b is not None and b < 0.25 else 0
+    settle_s = round(time.time() - t1)
+    adb("shell", "su 0 sync", timeout=120); adb("emu", "kill", timeout=60)
+    for _ in range(120):
+        if emu_pid() is None: break
+        time.sleep(1)
+    if emu_pid(): sys.exit("make-data: the emulator did not stop")
+    meta = {"name": data_name(), "api": API, "image": TAG, "fingerprint": image_fingerprint(), "emulator": _revision(os.path.join(SDK, "emulator")),
+            "first_boot_s": boot_s, "settle_s": settle_s, "made": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), "apkrun": VERSION}
+    json.dump(meta, open(os.path.join(AVD_DIR, "template.json"), "w"), indent=1)
+    tgz = os.path.join(out, data_name() + ".tar.gz")
+    rc, o = sh(["tar", "-cSzf", tgz, "-C", AVD_DIR, "template.json", *DATA_FILES], timeout=600)
+    os.remove(os.path.join(AVD_DIR, "template.json"))
+    if rc: sys.exit("make-data: tar failed: " + o)
+    entry = dict(name=data_name(), file=os.path.basename(tgz), bytes=os.path.getsize(tgz), sha256=sha256(tgz),
+                 fingerprint=meta["fingerprint"], emulator=meta["emulator"], first_boot_s=boot_s, settle_s=settle_s)
+    mp = os.path.join(out, "android-data-manifest.json")
+    man = json.load(open(mp)) if os.path.exists(mp) else {"templates": []}
+    man["templates"] = [x for x in man["templates"] if x["name"] != entry["name"]] + [entry]
+    json.dump(man, open(mp, "w"), indent=1)
+    print(f"template {tgz} ({entry['bytes']/1e6:.0f} MB): first boot {boot_s} s, then {settle_s} s of first-boot work")
+    return 0
+
+def _revision(d):
+    try: return re.search(r"Pkg\.Revision=(\S+)", open(os.path.join(d, "source.properties")).read()).group(1)
+    except Exception: return None
+
+def argparse_ns(**kw):
+    import argparse
+    return argparse.Namespace(**kw)
 
 def make_shim():
     if (os.cpu_count() or 1) >= 2: return
@@ -326,11 +449,17 @@ LITE_DISABLE = ["com.google.android.googlequicksearchbox", "com.google.android.a
                 "com.google.android.setupwizard", "com.google.android.tts", "com.android.chrome", "com.google.android.deskclock"]
 LITE_GMS = ["com.google.android.gms", "com.google.android.gsf"]   # only with --no-gms: apps using Play services will then fail
 
+LITE_ALREADY = []
+
 def lighten(no_gms=False):
     """returns the packages disabled now (empty if already done or impossible)."""
+    # the default AOSP image has none of these Google apps: skip the two `pm list packages` calls, made right after
+    # boot while the guest is still 100% busy with first-boot work
+    if TAG == "default": return []
     rc, out = adb("shell", "pm list packages -d", timeout=120)
     if rc != 0: return []
     already = set(l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:"))
+    LITE_ALREADY[:] = sorted(already & set(LITE_DISABLE + LITE_GMS))   # e.g. disabled in a warm /data template
     rc, out = adb("shell", "pm list packages", timeout=120)
     there = set(l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:"))
     # the default image has none of these Google apps: nothing to disable there
@@ -367,19 +496,22 @@ def boot(a):
         time.sleep(15)
         if emu_pid() is None:
             print("emulator exited immediately:\n" + "".join(open(os.path.expanduser("~/apkrun-emulator.log")).readlines()[-8:])); return 2
-    deadline = time.time() + a.wait
+    deadline = time.time() + a.wait; guard_seen = 0
     while time.time() < deadline:
         if emu_pid() is None:
             print("emulator process died. log tail:\n" + "".join(open(os.path.expanduser("~/apkrun-emulator.log")).readlines()[-10:])); return 2
-        ensure_guard()
+        # once the guard runs, check it every 30 s, not on every poll: each check is 3 adb calls, and right after boot
+        # the guest is 100% busy for minutes (measured 2026-12-13, no KVM), so every call there costs seconds
+        if time.time() - guard_seen > 30 and ensure_guard() in ("running", "started"): guard_seen = time.time()
         if booted():
             el = time.time() - st.get("started", time.time()); st["boot_seconds"] = round(el)
             if not getattr(a, "full", False):
                 off = lighten(getattr(a, "no_gms", False))
-                if off: st["lite_disabled"] = sorted(set(st.get("lite_disabled", []) + off)); log(f"lite: disabled {len(off)} Google apps not needed for testing")
+                if off or LITE_ALREADY: st["lite_disabled"] = sorted(set(st.get("lite_disabled", []) + off + LITE_ALREADY))
+                if off: log(f"lite: disabled {len(off)} Google apps not needed for testing")
             save_state(st)
             print(f"BOOTED after {el/60:.1f} min since start"); return 0
-        time.sleep(10)
+        time.sleep(3)   # was 10: boot is detected up to 7 s sooner, and a poll is one getprop
     el = (time.time() - st.get("started", time.time())) / 60
     _, st1 = adb("get-state", timeout=8); _, svc = adb("shell", "getprop init.svc.zygote", timeout=8)
     print(f"NOT YET booted ({el:.1f} min since start; adb={st1.strip()[:40]}, zygote={svc.strip()[:20]}). Call `apkrun android boot --wait N` again.")
@@ -642,7 +774,28 @@ def _run(a):
     return finish(a, apk, pkg, res, out, t0)
 
 # ------------------------------------------------------------------ interaction (taps, UI tree)
+def png_from_raw(raw):
+    """PNG bytes from `screencap` without -p (header: width, height, pixel format[, dataspace]; then RGBA pixels), or None.
+    Encoding the PNG on the host instead of in the emulator: under software CPU emulation `screencap -p` took 3.1 s and the
+    raw capture 2.1 s (measured 2026-12-13, Android 11, 720x1280). Same pixels; only the PNG compression differs."""
+    import struct, zlib
+    if len(raw) < 12: return None
+    w, h, fmt = struct.unpack_from("<III", raw)
+    hdr = len(raw) - w * h * 4
+    if fmt != 1 or hdr not in (12, 16) or not (0 < w < 10000 and 0 < h < 10000): return None   # 1 = RGBA_8888
+    stride = w * 4
+    body = b"".join(b"\x00" + raw[hdr + y * stride: hdr + (y + 1) * stride] for y in range(h))
+    def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(body, 3)) + chunk(b"IEND", b""))
+
 def screencap(path):
+    if not os.environ.get("APKRUN_DEVICE_PNG"):
+        try: r = subprocess.run([ADB, "exec-out", "screencap"], capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired: r = None
+        png = png_from_raw(r.stdout) if r is not None and r.returncode == 0 else None
+        if png:
+            open(path, "wb").write(png); return True
     try: r = subprocess.run([ADB, "exec-out", "screencap", "-p"], capture_output=True, timeout=60)
     except subprocess.TimeoutExpired: return False
     if r.returncode == 0 and r.stdout[:4] == b"\x89PNG":
@@ -659,11 +812,76 @@ def secure_window(pkg):
         if cur and re.search(r"\bfl=.*\bSECURE\b", l): return True
     return False
 
+UI_XML = "/data/local/tmp/apkrun-ui.xml"
+SRV = {"p": None, "q": None, "fails": 0}
+
+def _srv_stop():
+    p = SRV["p"]; SRV["p"] = None
+    if p and p.poll() is None:
+        try: p.stdin.write("quit\n"); p.stdin.flush(); p.wait(timeout=5)
+        except Exception:
+            try: p.kill()
+            except Exception: pass
+
+def _srv_line(timeout):
+    import queue
+    try: return SRV["q"].get(timeout=timeout)
+    except queue.Empty: return None
+
+def srv(request, timeout=120):
+    """Run `dump PATH` or `input ...` in one long-lived process in the emulator (android/ShellServer.java: Android's own
+    DumpCommand and Input classes, run again for each request). Returns the answer after "SRV OK" ("" for input, the XML
+    for dump), False when the device answered "SRV FAIL", or None when the server is not usable: the caller then runs the
+    plain adb command, as before. Under software CPU emulation `uiautomator dump` took ~6 s and `input tap` ~5 s, ~4 s of
+    each starting its Java VM (measured 2026-12-13). APKRUN_NO_SHELL_SERVER=1 turns it off; after 2 failures (no answer,
+    process gone) in a run it is not tried again."""
+    if os.environ.get("APKRUN_NO_SHELL_SERVER") or SRV["fails"] >= 2: return None
+    import base64, queue, threading, atexit
+    p = SRV["p"]
+    if p is None or p.poll() is not None:
+        try:
+            p = subprocess.Popen([ADB, "shell", "CLASSPATH=/system/framework/uiautomator.jar:/system/framework/input.jar:"
+                                  "/data/local/tmp/wdguard.jar exec app_process /system/bin apkrun.ShellServer"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                 encoding="utf-8", errors="replace", bufsize=1)
+        except OSError: SRV["fails"] = 99; return None
+        q = queue.Queue(); SRV.update(p=p, q=q)
+        def pump(f=p.stdout, q=q):
+            for l in f: q.put(l.rstrip("\r\n"))
+            q.put(None)
+        threading.Thread(target=pump, daemon=True).start()
+        if not SRV.get("atexit"): atexit.register(_srv_stop); SRV["atexit"] = True
+        while True:
+            l = _srv_line(90)
+            if l == "SRV READY": break
+            if l is None:   # no jar with ShellServer on the device (APKRUN_NO_GUARD), or app_process failed
+                _srv_stop(); SRV["fails"] += 1; return None
+    try: p.stdin.write(request + "\n"); p.stdin.flush()
+    except Exception: _srv_stop(); SRV["fails"] += 1; return None
+    while True:
+        l = _srv_line(timeout)
+        if l is None: _srv_stop(); SRV["fails"] += 1; return None
+        if l == "SRV OK" or l.startswith("SRV OK "):
+            data = l[7:]
+            return base64.b64decode(data).decode("utf-8", "replace") if request.startswith("dump ") else data
+        if l.startswith("SRV FAIL"): return False
+        # other lines are what the commands print themselves ("UI hierchary dumped to: ...")
+
+INPUT_RE = re.compile(r"input (tap|swipe|keyevent|motionevent)( [A-Za-z0-9_]+)+")
+
+def uidump():
+    """the screen's uiautomator XML through srv(): "" when the screen could not be read now, None: server not usable"""
+    o = srv("dump " + UI_XML)
+    return "" if o is False else o
+
 def ui_nodes():
     """uiautomator view of the screen (also sees Jetpack Compose, which exposes semantics to accessibility).
     Each clickable node gets a label made of its own and its descendants' text/content-desc. ~15 s under TCG."""
     import xml.etree.ElementTree as ET
-    rc, o = adb("shell", "uiautomator dump /data/local/tmp/apkrun-ui.xml >/dev/null 2>&1; cat /data/local/tmp/apkrun-ui.xml", timeout=120)
+    o = uidump()
+    if o is None:
+        rc, o = adb("shell", f"uiautomator dump {UI_XML} >/dev/null 2>&1; cat {UI_XML}", timeout=120)
+    else: rc = 0
     i = o.find("<?xml")
     if rc != 0 or i < 0: return None
     try: root = ET.fromstring(o[i:o.rfind(">") + 1])

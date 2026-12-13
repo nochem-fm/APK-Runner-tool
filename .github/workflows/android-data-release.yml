@@ -1,0 +1,74 @@
+# Builds a NEW release with the warm /data template of an emulator image (android-data-v1), for sessions WITHOUT KVM:
+# `apkrun android setup` downloads it when it is there, and the first boot then skips Android's one-time first-boot work
+# (measured in a 4-CPU sandbox without KVM, 2026-12-13: see docs/ANDROID_RELEASE.md). It changes nothing in android-v1 or
+# android-v2: it reads them like any user of apkrun does.
+# Started by hand only (Actions -> "Android /data template release" -> Run workflow). It never changes or deletes a release:
+# if the tag already exists it stops. KVM is deliberately NOT enabled: the template must be made under software emulation.
+name: Android /data template release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to create (must not exist yet)
+        type: string
+        default: android-data-v1
+      images:
+        description: "Images to make a template for (space separated): default google_apis"
+        type: string
+        default: default
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stop if the release exists
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::release $TAG already exists: this workflow never changes an existing release"; exit 1
+          fi
+      - name: Make the templates (software emulation, about 15 min per image)
+        working-directory: apk-runner
+        env:
+          IMAGES: ${{ inputs.images }}
+        run: |
+          test ! -w /dev/kvm || { echo "::error::KVM is usable here; the template must be made without it"; exit 1; }
+          LIBS=$(python3 -c "import sys; sys.path.insert(0, 'py'); import android_emu as E; print(E.APT_LIBS)")
+          sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $LIBS e2fsprogs
+          for img in $IMAGES; do
+            export APKRUN_EMU_IMAGE=$img APKRUN_ANDROID_SDK=$HOME/android-sdk-$img APKRUN_NO_DATA_TEMPLATE=1
+            python3 apkrun android setup
+            python3 apkrun android make-data --out "$RUNNER_TEMP/dist"
+          done
+          ls -la "$RUNNER_TEMP/dist"; cat "$RUNNER_TEMP/dist/android-data-manifest.json"
+      - name: Check the templates with apkrun (setup from them, boot, run a sample)
+        working-directory: apk-runner
+        env:
+          IMAGES: ${{ inputs.images }}
+        run: |
+          (cd "$RUNNER_TEMP/dist" && nohup python3 -m http.server 8765 > /dev/null 2>&1 &)
+          sleep 2
+          for img in $IMAGES; do
+            export APKRUN_EMU_IMAGE=$img APKRUN_ANDROID_SDK=$HOME/android-sdk-$img APKRUN_ANDROID_DATA_RELEASE=http://127.0.0.1:8765
+            python3 apkrun android setup 2>&1 | tee setup.log
+            grep -q "warm /data template ready" setup.log || { echo "::error::setup did not take the $img template"; exit 1; }
+            for i in 1 2 3 4 5 6 7; do python3 apkrun android boot --wait 280 && break; done
+            python3 apkrun android run samples/good.apk --explore 4 --tap-wait 4 --out "apkrun-report/good-$img"
+            python3 apkrun android stop
+          done
+      - name: Create the release
+        run: |
+          cd "$RUNNER_TEMP/dist"
+          cat > RELEASE_NOTES.md <<'EOF'
+          Warm /data templates for `apkrun android` without KVM: the emulator's /data after one first boot of the image
+          (Android 11, from releases android-v2 / android-v1) and its first-boot work. `apkrun android setup` downloads the
+          one for its image when this release exists; `APKRUN_NO_DATA_TEMPLATE=1` turns it off. Made by
+          `.github/workflows/android-data-release.yml` with `apkrun android make-data`; see docs/ANDROID_RELEASE.md.
+          EOF
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Android /data templates ($TAG)" --notes-file RELEASE_NOTES.md \
+            --latest=false android-data-*.tar.gz android-data-manifest.json

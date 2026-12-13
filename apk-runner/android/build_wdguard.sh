@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build android/wdguard.jar from the .java files here (WatchdogGuard, SetClip) with the tools `apkrun setup` downloaded.
+# Build android/wdguard.jar from the .java files here (WatchdogGuard, SetClip, ShellServer) with the tools `apkrun setup` downloaded.
 # Usage: sh android/build_wdguard.sh [out.jar]     (default: android/wdguard.jar)
 # CI builds it on every run and the emulator job uses the fresh build, so the checked-in jar cannot drift from the source.
 set -eu

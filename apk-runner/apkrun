@@ -1654,6 +1654,8 @@ def main():
                     help="pick the image this app needs (google_apis when its native code is ARM only, else default)")
     asp.add_parser("image-for", help="print the image an app needs: default, or google_apis when its native code is ARM only").add_argument("apk")
     asp.add_parser("status", parents=[av]); asp.add_parser("stop", parents=[av])
+    amd = asp.add_parser("make-data", parents=[av], help="make the warm /data template of this image (first boot without KVM, "
+                         "then pack /data) for a release: see docs/ANDROID_RELEASE.md"); amd.add_argument("--out", default="dist")
     ab = asp.add_parser("boot", parents=[av]); ab.add_argument("--wait", type=int, default=240, help="seconds to wait per call (tool calls die at 300s; call again until BOOTED)"); ab.add_argument("--fresh", action="store_true", help="wipe /data first")
     ab.add_argument("--full", action="store_true", help="keep all Google apps (default: disable the ones not needed for testing, to save CPU)")
     ab.add_argument("--no-gms", action="store_true", help="also disable Google Play services (faster; apps that need Play services will fail)")
@@ -1687,7 +1689,7 @@ def main():
             log(f"--for {os.path.basename(a.for_apk)}: the {a.image} image" + (" (ARM-only native code needs ARM translation)" if a.image == "google_apis" else ""))
         if getattr(a, "image", None): os.environ["APKRUN_EMU_IMAGE"] = a.image
         sys.path.insert(0, os.path.join(ROOT, "py")); import android_emu as E
-        return {"setup": E.setup, "boot": E.boot, "status": E.status, "run": E.run, "stop": E.stop}[a.acmd](a)
+        return {"setup": E.setup, "boot": E.boot, "status": E.status, "run": E.run, "stop": E.stop, "make-data": E.make_data}[a.acmd](a)
     if a.cmd == "setup": setup(a.api); return 0
     if getattr(a, "su", None): os.environ["APKRUN_SU"] = a.su
     if getattr(a, "su_answers", None): os.environ["APKRUN_SU_ANSWERS"] = os.path.abspath(a.su_answers)
