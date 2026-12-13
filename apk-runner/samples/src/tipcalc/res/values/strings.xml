@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tip Calc</string>
+    <string name="title">Split the bill</string>
+    <string name="bill">Bill</string>
+    <string name="percent">Tip %</string>
+    <string name="people">People</string>
+    <string name="calc">Calculate</string>
+    <string name="each_pays">Each pays %1$s</string>
+    <string name="bad_input">Check the numbers</string>
+</resources>

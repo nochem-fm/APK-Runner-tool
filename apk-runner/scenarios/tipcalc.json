@@ -1,0 +1,26 @@
+{"scenarios": [
+ {"name": "bill 250, tip 12%, 3 people -> each pays 93.34 (rounded up)", "steps": [
+   {"op": "launch_main"},
+   {"op": "set_text", "id": "bill", "value": "250"},
+   {"op": "set_text", "id": "percent", "value": "12"},
+   {"op": "set_text", "id": "people", "value": "3"},
+   {"op": "click", "id": "calc"},
+   {"op": "assert_text", "id": "result", "equals": "Each pays 93.34"},
+   {"op": "assert_log", "contains": "result=Each pays 93.34"}
+ ]},
+ {"name": "bill with agorot: 99.9, tip 10%, 2 people -> 54.95", "steps": [
+   {"op": "launch_main"},
+   {"op": "set_text", "id": "bill", "value": "99.9"},
+   {"op": "set_text", "id": "percent", "value": "10"},
+   {"op": "set_text", "id": "people", "value": "2"},
+   {"op": "click", "id": "calc"},
+   {"op": "assert_text", "id": "result", "equals": "Each pays 54.95"}
+ ]},
+ {"name": "zero people is refused, no crash", "steps": [
+   {"op": "launch_main"},
+   {"op": "set_text", "id": "bill", "value": "100"},
+   {"op": "set_text", "id": "people", "value": "0"},
+   {"op": "click", "id": "calc"},
+   {"op": "assert_text", "id": "result", "equals": "Check the numbers"}
+ ]}
+]}
