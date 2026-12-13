@@ -1,7 +1,9 @@
-# Builds a NEW release with the warm /data template of an emulator image (android-data-v1), for sessions WITHOUT KVM:
+# Builds a NEW release with the warm /data template of an emulator image, for sessions WITHOUT KVM:
 # `apkrun android setup` downloads it when it is there, and the first boot then skips Android's one-time first-boot work
 # (measured in a 4-CPU sandbox without KVM, 2026-12-13: see docs/ANDROID_RELEASE.md). It changes nothing in android-v1 or
-# android-v2: it reads them like any user of apkrun does.
+# android-v2: it reads them like any user of apkrun does. Published so far: android-data-v1 (default). apkrun searches
+# android-data-v2 first, then android-data-v1, so the google_apis template (the image ARM-only apps run on) goes into
+# android-data-v2.
 # Started by hand only (Actions -> "Android /data template release" -> Run workflow). It never changes or deletes a release:
 # if the tag already exists it stops. KVM is deliberately NOT enabled: the template must be made under software emulation.
 name: Android /data template release
@@ -11,17 +13,17 @@ on:
       tag:
         description: Release tag to create (must not exist yet)
         type: string
-        default: android-data-v1
+        default: android-data-v2
       images:
         description: "Images to make a template for (space separated): default google_apis"
         type: string
-        default: default
+        default: google_apis
 permissions:
   contents: write
 jobs:
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 240
     env:
       TAG: ${{ inputs.tag }}
       GH_TOKEN: ${{ github.token }}
@@ -32,7 +34,7 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "::error::release $TAG already exists: this workflow never changes an existing release"; exit 1
           fi
-      - name: Make the templates (software emulation, about 15 min per image)
+      - name: Make the templates (software emulation, 15-60 min per image)
         working-directory: apk-runner
         env:
           IMAGES: ${{ inputs.images }}
@@ -46,6 +48,7 @@ jobs:
             python3 apkrun android make-data --out "$RUNNER_TEMP/dist"
           done
           ls -la "$RUNNER_TEMP/dist"; cat "$RUNNER_TEMP/dist/android-data-manifest.json"
+          python3 -c "import json, sys; [print(f'::warning::{t[\"name\"]}: the guest was still busy when it was saved') for t in json.load(open(sys.argv[1]))['templates'] if not t.get('settled', True)]" "$RUNNER_TEMP/dist/android-data-manifest.json"
       - name: Check the templates with apkrun (setup from them, boot, run a sample)
         working-directory: apk-runner
         env:
@@ -59,6 +62,9 @@ jobs:
             grep -q "warm /data template ready" setup.log || { echo "::error::setup did not take the $img template"; exit 1; }
             for i in 1 2 3 4 5 6 7; do python3 apkrun android boot --wait 280 && break; done
             python3 apkrun android run samples/good.apk --explore 4 --tap-wait 4 --out "apkrun-report/good-$img"
+            if [ "$img" = google_apis ]; then   # the image's reason to exist: an app with only ARM native code
+              python3 apkrun android run samples/arm64only.apk --explore 4 --tap-wait 4 --out "apkrun-report/arm64only-$img"
+            fi
             python3 apkrun android stop
           done
       - name: Create the release

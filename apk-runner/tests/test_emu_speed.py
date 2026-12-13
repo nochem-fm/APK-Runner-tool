@@ -1,6 +1,6 @@
 """Emulator speed-ups without KVM (2026-12-13): screenshots encoded on the host, the long-lived process for uiautomator dump and input,
 and the warm /data template. No emulator needed: adb and the release are stand-ins."""
-import importlib, io, json, os, struct, tarfile, tempfile, unittest, zlib
+import importlib, io, json, os, shutil, struct, tarfile, tempfile, unittest, zlib
 from unittest import mock
 import helpers  # noqa: F401
 import android_emu
@@ -199,6 +199,36 @@ class DataTemplateTest(unittest.TestCase):
         with self.serve([entry], data), mock.patch.object(self.E, "kvm_usable", return_value=False):
             self.E.fetch_data_template()                       # sha256 does not match
         self.assertIsNone(self.E.data_template())
+
+    def test_each_image_finds_its_template_in_the_release_that_has_it(self):
+        """android-data-v1 holds default only, android-data-v2 google_apis: a release is never changed, so a new image's
+        template lives in a newer tag, and setup searches android-data-v2 then android-data-v1"""
+        import hashlib, urllib.error
+        self.assertEqual([r.rsplit("/", 1)[1] for r in self.E.DATA_RELEASES], ["android-data-v2", "android-data-v1"])
+        img = os.path.join(self.sdk, "system-images/android-30/google_apis/x86_64"); os.makedirs(img)
+        open(os.path.join(img, "build.prop"), "w").write(f"ro.system.build.fingerprint={self.FP}\n")
+        data = self.tgz()
+        def entry(tag): return {"name": f"android-data-api30-{tag}", "file": f"android-data-api30-{tag}.tar.gz", "bytes": len(data),
+                                "sha256": hashlib.sha256(data).hexdigest(), "fingerprint": self.FP}
+        for tag, v2 in (("google_apis", [entry("google_apis")]), ("default", [entry("google_apis")]), ("default", None)):
+            E = load(self.sdk, tag); asked = []
+            def urlopen(url, timeout=None):
+                asked.append(url.split("/download/")[1])
+                rel, name = url.split("/download/")[1].split("/")
+                if rel == "android-data-v2" and v2 is None: raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+                if name == "android-data-manifest.json":
+                    return io.BytesIO(json.dumps({"templates": v2 if rel == "android-data-v2" else [entry("default")]}).encode())
+                return io.BytesIO(data)
+            with mock.patch.object(E.urllib.request, "urlopen", side_effect=urlopen), mock.patch.object(E, "kvm_usable", return_value=False):
+                E.fetch_data_template()
+            self.assertEqual(E.data_template(), E.data_dir(), (tag, asked))
+            want = "android-data-v2" if tag == "google_apis" else "android-data-v1"
+            self.assertEqual(asked[-1], f"{want}/android-data-api30-{tag}.tar.gz")
+            shutil.rmtree(E.data_dir())
+
+    def test_the_env_release_replaces_the_list(self):
+        with mock.patch.dict(os.environ, {"APKRUN_ANDROID_DATA_RELEASE": "http://127.0.0.1:8765"}):
+            self.assertEqual(importlib.reload(android_emu).DATA_RELEASES, ["http://127.0.0.1:8765"])
 
     def test_no_release_is_not_an_error_and_kvm_needs_no_template(self):
         import urllib.error
