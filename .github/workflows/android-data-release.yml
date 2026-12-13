@@ -1,4 +1,4 @@
-# Builds a NEW release with the warm /data template of an emulator image (android-data-v1), for sessions WITHOUT KVM:
+# Builds a NEW release with the warm /data template of an emulator image (android-data-v1: default; android-data-v2: google_apis), for sessions WITHOUT KVM:
 # `apkrun android setup` downloads it when it is there, and the first boot then skips Android's one-time first-boot work
 # (measured in a 4-CPU sandbox without KVM, 2026-12-13: see docs/ANDROID_RELEASE.md). It changes nothing in android-v1 or
 # android-v2: it reads them like any user of apkrun does.
@@ -11,17 +11,17 @@ on:
       tag:
         description: Release tag to create (must not exist yet)
         type: string
-        default: android-data-v1
+        default: android-data-v2
       images:
-        description: "Images to make a template for (space separated): default google_apis"
+        description: "Images to make a template for (space separated): default google_apis (android-data-v1 has default)"
         type: string
-        default: default
+        default: google_apis
 permissions:
   contents: write
 jobs:
   release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 200
     env:
       TAG: ${{ inputs.tag }}
       GH_TOKEN: ${{ github.token }}
@@ -32,7 +32,7 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "::error::release $TAG already exists: this workflow never changes an existing release"; exit 1
           fi
-      - name: Make the templates (software emulation, about 15 min per image)
+      - name: Make the templates (software emulation, 15-30 min per image)
         working-directory: apk-runner
         env:
           IMAGES: ${{ inputs.images }}
@@ -59,6 +59,8 @@ jobs:
             grep -q "warm /data template ready" setup.log || { echo "::error::setup did not take the $img template"; exit 1; }
             for i in 1 2 3 4 5 6 7; do python3 apkrun android boot --wait 280 && break; done
             python3 apkrun android run samples/good.apk --explore 4 --tap-wait 4 --out "apkrun-report/good-$img"
+            # google_apis is the image for ARM-only apps: check that one runs from the template too
+            if [ "$img" = google_apis ]; then python3 apkrun android run samples/arm64only.apk --explore 4 --tap-wait 4 --out apkrun-report/arm64only; fi
             python3 apkrun android stop
           done
       - name: Create the release

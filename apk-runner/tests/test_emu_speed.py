@@ -1,6 +1,6 @@
 """Emulator speed-ups without KVM (2026-12-13): screenshots encoded on the host, the long-lived process for uiautomator dump and input,
 and the warm /data template. No emulator needed: adb and the release are stand-ins."""
-import importlib, io, json, os, struct, tarfile, tempfile, unittest, zlib
+import importlib, io, json, os, shutil, struct, tarfile, tempfile, unittest, zlib
 from unittest import mock
 import helpers  # noqa: F401
 import android_emu
@@ -199,6 +199,29 @@ class DataTemplateTest(unittest.TestCase):
         with self.serve([entry], data), mock.patch.object(self.E, "kvm_usable", return_value=False):
             self.E.fetch_data_template()                       # sha256 does not match
         self.assertIsNone(self.E.data_template())
+
+    def test_newest_release_with_a_template_for_this_image_wins(self):
+        """android-data-v2 (google_apis) is tried before android-data-v1 (default); a missing or unrelated v2 falls through"""
+        import hashlib, urllib.error
+        data = self.tgz()
+        entry = {"name": "android-data-api30-default", "file": "android-data-api30-default.tar.gz", "bytes": len(data),
+                 "sha256": hashlib.sha256(data).hexdigest(), "fingerprint": self.FP}
+        other = dict(entry, name="android-data-api30-google_apis")
+        for v2 in (urllib.error.HTTPError("u", 404, "Not Found", {}, None), [other]):
+            shutil.rmtree(self.E.data_dir(), ignore_errors=True)
+            urls = []
+            def urlopen(url, timeout=None, v2=v2):
+                urls.append(url.rsplit("/", 2)[-2] + "/" + url.rsplit("/", 1)[-1])
+                if "android-data-v2" in url:
+                    if isinstance(v2, Exception): raise v2
+                    return io.BytesIO(json.dumps({"templates": v2}).encode())
+                if url.endswith("manifest.json"): return io.BytesIO(json.dumps({"templates": [entry]}).encode())
+                return io.BytesIO(data)
+            with mock.patch.object(self.E.urllib.request, "urlopen", side_effect=urlopen), mock.patch.object(self.E, "kvm_usable", return_value=False):
+                self.E.fetch_data_template()
+            self.assertEqual(self.E.data_template(), self.E.data_dir())
+            self.assertEqual(urls, ["android-data-v2/android-data-manifest.json", "android-data-v1/android-data-manifest.json",
+                                    "android-data-v1/android-data-api30-default.tar.gz"])
 
     def test_no_release_is_not_an_error_and_kvm_needs_no_template(self):
         import urllib.error
