@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">מחשבון טיפ</string>
+    <string name="title">חלוקת החשבון</string>
+    <string name="bill">סכום</string>
+    <string name="percent">טיפ %</string>
+    <string name="people">סועדים</string>
+    <string name="calc">חשב</string>
+    <string name="each_pays">כל אחד משלם %1$s</string>
+    <string name="bad_input">בדוק את המספרים</string>
+</resources>

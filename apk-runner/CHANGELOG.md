@@ -4,6 +4,37 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.26 (2026-12-13)
+
+**Android dev kit: `apkrun dev`.** Build, decompile, modify, rebuild, align, sign, and one loop that runs the result with
+apkrun. `py/devkit.py`; the existing commands and the emulator code are unchanged.
+
+- `apkrun dev setup`: every tool, with no licence to accept: aapt2, android.jar, apktool 3.0.3, jadx 1.5.7, smali/baksmali
+  3.0.10, uber-apk-signer, bundletool, APKEditor (the deps release, as before), AOSP zipalign (taken out of
+  uber-apk-signer), d8/r8 9.6.1 (Google's Maven repository) and kotlinc 2.5.0 (JetBrains' release), pinned by sha256.
+  About 10 s after `apkrun setup`. `apkrun dev path` gives one command per tool (`export PATH=$(apkrun dev path):$PATH`).
+- `apkrun dev build <folder>`: a light build with no Gradle and no Android SDK (`AndroidManifest.xml`, `res/`, `src/` with
+  `.java` and `.kt`, `assets/`, `libs/*.jar`, `jniLibs/`): aapt2, kotlinc, javac against android.jar (lambdas work: a
+  small LambdaMetafactory stub plays the SDK's core-lambda-stubs.jar), d8, or R8 that drops unused library code (the
+  Kotlin stdlib: 768 KB -> 12 KB) and keeps every class of the app; zipalign -p 4 and v1+v2+v3 signing, both checked.
+  A Gradle project (gradlew or build.gradle[.kts]) builds with Gradle and the Android SDK; an apktool folder is rebuilt
+  with apktool.
+- The Android SDK has Google's licence, which the USER must accept: `apkrun dev setup --android-sdk` alone writes the text
+  to a file and stops; `--accept-android-sdk-license` is given only after the user said yes. It goes to `.apkrun/dev/android-sdk`,
+  not the emulator's `~/android-sdk`.
+- `apkrun dev loop <project>`: build -> `apkrun smoke` (or `run` with `--scenarios`, or `android run` with `--emulator`) ->
+  the result line and, for each FAIL/WARN, the failed step, the error, the app's own stack frames and its last log lines.
+  Fix, run the same command again; `loop-history.txt` keeps one line per round.
+- `apkrun dev decompile app.apk`: Java source (jadx) for reading, and smali + decoded resources (apktool) for editing;
+  `apkrun dev build|loop <out>/apktool` rebuilds, aligns, signs and runs it. Also `dev sign`, `dev verify`, `dev smali`,
+  `dev baksmali`, `dev new` (a light or Gradle project in Kotlin or Java).
+- `samples/src/tipcalc` (Kotlin activity + Java class, Hebrew strings) and `scenarios/tipcalc.json` (expected results).
+- CI job `devkit`: setup, light build + scenarios, the loop catching a planted bug, decompile -> patch smali -> rebuild ->
+  sign -> run, and a Gradle + AGP + AndroidX build with the runner's SDK.
+- `tools/colab_mirror.py`: for a sandbox that cannot reach dl.google.com / JetBrains / Gradle, copies r8, kotlinc and Gradle
+  into release `devkit-v1` from Google Colab (token from Colab Secrets or getpass, never printed); `dev setup` falls back
+  to that release. Not needed in a Claude Code session (measured: every source is reachable).
+
 ## 1.1.25 (2026-12-13)
 
 - **Nightly corpus: each app on the image it needs.** The emulator stage of the F-Droid run sends an app whose native code

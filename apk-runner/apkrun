@@ -1598,6 +1598,9 @@ def cmd_selftest(a):
     return 1 if bad else 0
 
 def main():
+    if sys.argv[1:2] == ["dev"]:   # Android dev kit: build, decompile, modify, rebuild, sign, loop (py/devkit.py)
+        sys.path.insert(0, os.path.join(ROOT, "py")); import devkit
+        return devkit.main(sys.argv[2:])
     ap = argparse.ArgumentParser(prog="apkrun", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"apkrun {VERSION}")
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -1641,6 +1644,8 @@ def main():
     gq = gsp.add_parser("result", help="wait for the run started by `github run`, then read its reports and screenshots")
     gq.add_argument("--out", default=None, help="the folder `github run` wrote (default: the newest under apkrun-report/)")
     gq.add_argument("--wait", type=int, default=240); gq.add_argument("--keep-branch", action="store_true")
+    sp.add_parser("dev", help="Android dev kit: build (Java/Kotlin, Gradle), decompile (jadx, smali), rebuild, zipalign, sign, "
+                  "and `dev loop` = build -> run -> fix. `apkrun dev -h`")
     an = sp.add_parser("android", help="real Android emulator backend"); asp = an.add_subparsers(dest="acmd", required=True)
     av = argparse.ArgumentParser(add_help=False)
     av.add_argument("--api", type=int, default=None, choices=(30, 34), help="Android version of the emulator: 30 = Android 11 "

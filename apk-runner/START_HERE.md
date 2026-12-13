@@ -79,16 +79,32 @@ Videos and logcat stay in the run's artifacts: give the user the run's link for 
 - Battery: `{"op":"sim_battery","level":41,"charging":true,"plugged":"ac","current_ua":1620000,"temp":315,"voltage":4180}`
   (same op on the emulator, where current and voltage cannot be set).
 
-## Building a new app here (no Gradle, no Android SDK)
-The deps hold a full build toolchain: aapt2, dex-tools (dx), apktool, uber-apk-signer, android-28..34 jars.
-`samples/src/build_sample.sh <name>` builds `<name>/{AndroidManifest.xml,res,src}` into `<name>.apk` (min 24, target 34):
+## Building, decompiling and changing apps: `apkrun dev` (the build -> run -> fix loop)
+When the user asks to write, build, fix, decompile or change an app, use `apkrun dev` (details: README.md "Android dev kit").
 ```
-cd samples/src && sh build_sample.sh myapp        # -> samples/src/myapp.apk, signed v1+v2+v3
+python3 apkrun dev setup                                  # ~10 s, nothing to accept
+python3 apkrun dev new myapp --lang kotlin --package com.me.app   # light project (no Gradle); --gradle for AGP + AndroidX
+python3 apkrun dev loop myapp --explore --locale he       # build -> apkrun smoke -> FAILs with the app's own stack frames
+python3 apkrun dev loop myapp --scenarios checks.json     # better: scenarios that assert the expected results
+python3 apkrun dev decompile app.apk                      # java/sources (read) + apktool/ (smali + res: edit these)
+python3 apkrun dev loop apkrun-decompiled/app/apktool     # apktool b -> zipalign -> sign -> run
+export PATH=$(python3 apkrun dev path):$PATH              # jadx apktool smali baksmali d8 r8 kotlinc zipalign aapt2 ...
 ```
-It is `aapt2 compile` + `aapt2 link` (R.java), `javac -source 8`, `d2j-jar2dex`, `zip`, `uber-apk-signer`. If you write
-your own script: a failed `javac` must stop it (`javac ... | grep ...` hides the exit code: a broken APK with no
-classes was built that way), and check that `classes.dex` exists. dx does not take lambdas (invokedynamic needs
-min-sdk 26): use anonymous classes, or Java 8 APIs only. No androidx: plain `android.*` widgets.
+- THE LOOP: fix the code, run the SAME `dev loop` command again, until the result is what the user wants. Look at the
+  screenshots before you say it works. A launch-only smoke is not proof that a feature works: write a scenario with
+  `assert_text` / `assert_log` for what the user asked for.
+- Light build: `AndroidManifest.xml`, `res/`, `src/` (.java + .kt), `assets/`, `libs/*.jar`, `jniLibs/`. Lambdas and Kotlin
+  work (d8/R8 desugar). No AndroidX / .aar: plain `android.*` widgets, or a Gradle project.
+- **Gradle needs the Android SDK, whose licence the USER must accept.** Never pass `--accept-android-sdk-license` on your
+  own. First `apkrun dev setup --android-sdk` (writes the licence text, installs nothing), tell the user in Hebrew that the
+  Android SDK has Google's licence (https://developer.android.com/studio/terms) and ask; only after their yes run it with
+  `--accept-android-sdk-license`. If they say no: the light build, or GitHub Actions (runners have the SDK).
+- Signing: the debug key of uber-apk-signer (the same in every session, so updates install over each other). A release
+  key: `--ks file.jks --ks-alias a` with the password in `$APKRUN_KS_PASS`; never put a password on the command line or in a file.
+- Decompile/patch only apps the user builds or may change (their own, open source). The "Never" rule below still holds.
+- A download blocked by the sandbox's network: `dev setup` tries release `devkit-v1` of this repository; if that is
+  empty too, tell the user to run `apk-runner/tools/colab_mirror.py` in Google Colab (README "Android dev kit").
+- `samples/src/build_sample.sh` (the old dx + aapt2 script for the sample apps) still works; for new work use `apkrun dev`.
 
 ## Video (`--video`)
 The user can get a video of the run, next to the screenshots. Add `--video` when they ask for a video, and offer it

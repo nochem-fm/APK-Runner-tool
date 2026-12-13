@@ -178,10 +178,52 @@ PASS אומר "הקוד רץ בלי לקרוס בסימולציה הזו", לא 
 
 בדיקה עצמית (`apkrun selftest`): ALL OK.
 
+## סביבת פיתוח לאנדרואיד: לבנות, לפרק, לשנות ולהריץ (`apkrun dev`)
+מעבר לבדיקה של APK מוכן, Claude יכול גם לכתוב ולבנות אפליקציה, לפרק APK קיים, לשנות אותו ולבנות אותו מחדש, הכל בסנדבוקס.
+**הלולאה: `apkrun dev loop <תיקייה>`** בונה את ה-APK, מריץ אותו עם הכלי ומדפיס מה נכשל ובאיזו שורה בקוד של האפליקציה.
+מתקנים ומריצים שוב את אותה פקודה.
+
+<div dir="ltr">
+
+```
+python3 apk-runner/apkrun dev setup                      # ~10 שניות, אין רישיון לאשר
+python3 apk-runner/apkrun dev new myapp --lang kotlin    # פרויקט חדש (או --lang java, או --gradle)
+python3 apk-runner/apkrun dev loop myapp --explore --locale he
+python3 apk-runner/apkrun dev loop myapp --scenarios checks.json
+python3 apk-runner/apkrun dev decompile app.apk          # קוד Java לקריאה + smali ומשאבים לעריכה
+python3 apk-runner/apkrun dev loop apkrun-decompiled/app/apktool   # בנייה מחדש, zipalign, חתימה, הרצה
+python3 apk-runner/apkrun dev sign app.apk               # zipalign + חתימה v1/v2/v3
+```
+
+</div>
+
+| מה | כלי |
+|---|---|
+| קימפול Java ו-Kotlin בלי Gradle | aapt2, ‏javac, ‏kotlinc 2.5.0, ‏d8/R8 9.6.1 (lambdas עובדים, R8 משמיט קוד ספריות שלא בשימוש) |
+| קימפול פרויקט Gradle (AGP, ‏AndroidX) | Gradle 8.14.3 או ה-gradlew של הפרויקט, ו-Android SDK (צריך את האישור שלך, ראו למטה) |
+| דיקומפילציה | jadx 1.5.7 (קוד Java), ‏apktool 3.0.3 (smali ומשאבים), ‏baksmali/smali 3.0.10 |
+| בנייה מחדש, יישור וחתימה | apktool, ‏zipalign של AOSP, ‏apksig דרך uber-apk-signer (v1+v2+v3, עם בדיקה) |
+| עוד | bundletool ‏(aab), ‏APKEditor (איחוד split APKs), ‏`apkrun dev path` נותן את כולם כפקודות |
+
+**Android SDK ורישיון:** בנייה עם Gradle צריכה את ה-Android SDK של Google, ואת הרישיון שלו **אתה** מאשר, לא Claude.
+Claude ישאל אותך קודם, ורק אחרי אישור יריץ `apkrun dev setup --android-sdk --accept-android-sdk-license`.
+בלי SDK הבנייה הקלה (בלי Gradle) עובדת, וגם GitHub Actions (יש שם SDK).
+
+**נבדק בפועל (2026-12-13, סשן Claude Code):** מחשבון טיפ לדוגמה (`apk-runner/samples/src/tipcalc`, ‏Kotlin ו-Java, עברית):
+בנייה 10 שניות והרצה 7 שניות. עם באג עיגול שהוכנס בכוונה הלולאה דיווחה `Each pays 93.33` במקום 93.34, ואחרי התיקון 3/3 עברו.
+אפליקציה אמיתית מ-F-Droid ‏(RPN): פירוק ב-3 שניות, שינוי ב-smali ובמשאבים, בנייה וחתימה בשנייה, והקוד ששונה רץ.
+Gradle: התוספים (AGP 8.13.2, ‏Kotlin) יורדים, אבל הבנייה עצמה צריכה SDK ולכן נבדקת ב-CI.
+
+**רשת:** בסשן Claude Code כל ההורדות עובדות. בסביבה שחוסמת אותן יש [`apk-runner/tools/colab_mirror.py`](apk-runner/tools/colab_mirror.py):
+מריצים אותו פעם אחת ב-Google Colab, והוא מעתיק את הקבצים ל-release ‏`devkit-v1` של הריפו (הטוקן נקרא מ-Colab Secrets או מ-getpass ולא מודפס).
+
+**שינוי אפליקציות:** רק אפליקציות שלך או בקוד פתוח. הכלל של הכלי לא משתנה: לא משנים אפליקציה כדי לעקוף את ההגנות שלה.
+
 ## בדיקות אוטומטיות (CI)
 כל שינוי בריפו (push ל-main וכל PR) עובר בדיקה אוטומטית ב-GitHub Actions, והתג בראש הדף מראה אם האחרונה עברה.
 - **Robolectric:** בדיקה עצמית על אפליקציות הדוגמה ב-API 28, 34 ו-36.
 - **אמולטור:** אנדרואיד 11 ואנדרואיד 14 אמיתיים עם KVM, כולל התרחישים (הקלדה בעברית, שיחה, SMS, רשת), וגם הקלטת וידאו.
+- **סביבת הפיתוח (`apkrun dev`):** בנייה קלה ותרחישים, באג שהלולאה צריכה לתפוס, פירוק ושינוי smali ובנייה מחדש, ובניית Gradle עם AndroidX.
 - **בדיקות יחידה:** בדיקות של חלקי הכלי עצמו, רצות בשנייה (`python3 -m unittest discover -s apk-runner/tests`).
 - **Compose ו-workflow:** בונה אפליקציית Jetpack Compose לדוגמה ומריץ עליה את ה-workflow של הדרך השלישית.
 - **אפליקציות אמיתיות (כל לילה):** 40 אפליקציות אקראיות מ-F-Droid ב-Robolectric. אחר כך עד 10 מהן באמולטור:
@@ -202,7 +244,8 @@ apk-runner/
   apkrun               הכלי (python3)
   harness/src/apkrun/  Harness.java (מריץ תרחישים ב-Robolectric), JarFix.java (מתקן המרת dex->jar)
   android/             WatchdogGuard (שומר על מערכת האמולטור מלקרוס), גרסה בנויה wdguard.jar
-  py/                  backend של האמולטור, תיקון עברית במשאבים
+  py/                  backend של האמולטור, תיקון עברית במשאבים, devkit.py (apkrun dev)
+  tools/               colab_mirror.py (מראה להורדות של apkrun dev), make_android_release.py
   shellsim/            פקודות root/shell מדומות (נרשמות, לא מורצות)
   samples/, scenarios/ אפליקציות ותרחישים לבדיקה עצמית (apkrun selftest)
   tests/               בדיקות יחידה של הכלי

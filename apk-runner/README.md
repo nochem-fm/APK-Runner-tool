@@ -321,6 +321,62 @@ on `samples/launcher.apk` (API 28/34/36), NOT yet re-run on Nova itself (its APK
 screens crashing on an empty Intent (app behaviour, check with a real Intent); iRobot needs network (not testable here);
 `apkrun selftest`: ALL OK (2026-12-11).
 
+## Android dev kit: build, decompile, modify, rebuild, sign (`apkrun dev`, 1.1.26)
+
+One loop: **`apkrun dev loop <project>`** builds the APK, runs it with apkrun and prints what failed and where in the
+app's code. Fix, run the same command again. Code: `py/devkit.py`.
+
+```
+python3 apkrun dev setup                        # ~10 s after `apkrun setup`; nothing to accept
+python3 apkrun dev status                       # what is installed, what each build needs
+export PATH=$(python3 apkrun dev path):$PATH    # aapt2 apktool jadx smali baksmali d8 r8 kotlinc zipalign bundletool ...
+
+python3 apkrun dev new myapp --lang kotlin --package com.me.app     # or --lang java, or --gradle
+python3 apkrun dev loop myapp --explore --locale he                 # build -> smoke --explore -> summary
+python3 apkrun dev loop myapp --scenarios checks.json               # build -> scenarios that assert results
+python3 apkrun dev loop myapp --emulator                            # build -> apkrun android run (boot it first)
+
+python3 apkrun dev decompile app.apk            # apkrun-decompiled/app/{java/sources, apktool}
+#   edit apkrun-decompiled/app/apktool/smali*/... or res/..., then:
+python3 apkrun dev loop apkrun-decompiled/app/apktool --scenarios s.json   # apktool b -> zipalign -> sign -> run
+python3 apkrun dev sign some.apk                # zipalign -p 4 + v1/v2/v3 signature (debug key, or --ks with $APKRUN_KS_PASS)
+python3 apkrun dev verify some.apk
+```
+
+| project folder | how it builds | needs |
+|---|---|---|
+| `AndroidManifest.xml`, `res/`, `src/` (`.java`, `.kt`), optional `assets/`, `libs/*.jar`, `jniLibs/<abi>/*.so` | light: aapt2 -> kotlinc -> javac (`-source 8`, android.jar boot class path) -> d8, or R8 keeping all app classes and dropping unused library code -> zip -> zipalign -> sign | nothing to accept. No AndroidX/.aar (no dependency resolution): use plain `android.*` |
+| `gradlew` or `build.gradle[.kts]` | the project's gradlew, else Gradle 8.14.3; `assembleDebug` (`--release`, `--task`, `--gradle-args`). Writes `local.properties` if missing. An unsigned release APK is aligned and signed | the Android SDK (below) |
+| `apktool.yml` (from `dev decompile`) | `apktool b` -> zipalign -> sign | nothing to accept |
+
+**Where each tool comes from** (pinned versions, sha256-checked): the deps release of this repository (aapt2 9.5.3,
+android-28..34.jar, apktool 3.0.3, jadx 1.5.7, smali/baksmali 3.0.10, uber-apk-signer 1.3.0 with apksig, bundletool
+1.18.3, APKEditor 1.4.9); AOSP zipalign 33.0.2 from inside uber-apk-signer; r8/d8 9.6.1 from Google's Maven repository
+(BSD-3/Apache-2); kotlinc 2.5.0 from JetBrains' GitHub release (Apache-2); Gradle 8.14.3 from services.gradle.org when no
+Gradle 8.14.3 is on PATH.
+
+**The Android SDK** (platform 36, build-tools 35, platform-tools; for Gradle builds) is Google's, under the Android SDK
+licence, which **the user** must accept. `apkrun dev setup --android-sdk` alone writes the licence to
+`.apkrun/dev/android-sdk-license.txt` and stops. After the user agrees: `apkrun dev setup --android-sdk
+--accept-android-sdk-license` (sdkmanager from dl.google.com; installs into `.apkrun/dev/android-sdk`, separate from the
+emulator's `~/android-sdk`). An existing SDK is used as is: `$ANDROID_HOME`, `$ANDROID_SDK_ROOT` or `sdk.dir` in
+`local.properties` (GitHub runners have one with the licences accepted).
+
+**Measured in a Claude Code session (4 CPU, 15 GB, 2026-12-13):** `dev setup` 9 s. `samples/src/tipcalc` (Kotlin + Java):
+build 10 s, scenarios 7 s; with a planted rounding bug the loop reports `text is 'Each pays 93.33', expected equals 'Each
+pays 93.34'`, fixed -> 3/3. A real F-Droid app (RPN 2.0.4): decompile 3 s, a smali string and a resource changed, rebuild
++ align + sign 1 s, the scenario sees the patched code run. Gradle: AGP 8.13.2 and the Kotlin plugin resolve from Google's
+Maven repository; `assembleDebug` needs the SDK, so it was checked in CI (job `devkit`), not in the session.
+
+**Network.** In a Claude Code session every source above is reachable (github.com's web pages and API answer 403, but
+release downloads work). A sandbox that blocks dl.google.com, JetBrains or Gradle: run `tools/colab_mirror.py` once in
+Google Colab. It copies r8, kotlinc and Gradle, sha256-checked, into release `devkit-v1` of this repository (token from
+Colab Secrets `GITHUB_TOKEN` or getpass, never printed), and `dev setup` falls back to that release. The Android SDK is
+never mirrored (its licence is per user).
+
+**Modifying apps.** Decompiling and rebuilding is for apps you build or may change (your own, open source). The rule of
+this tool stays: never patch an app to get past its own protection or environment checks so that a test "passes".
+
 ## Samples
 `samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`. `samples/r8.apk` imitates what R8 leaves in real apps (a removed constructor, a class merged into guava, a disabled provider); `.github/ci/check_samples.py` checks all of them.
 
