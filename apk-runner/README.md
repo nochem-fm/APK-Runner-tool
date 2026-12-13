@@ -32,7 +32,9 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 | op | fields |
 |---|---|
 | launch_main / launch | `activity` (".Name" or full), `extras`, `action`, `categories` (list) |
-| click / set_text / assert_exists | view by `id` (resource name or 0xHEX), `text` (contains) or `desc`; set_text also `value` |
+| click / set_text / assert_exists | view by `id` (resource name or 0xHEX), `text` (contains) or `desc`; set_text also `value`. An open dialog or popup is searched first, then the screen; by `text`/`desc` the best match wins (exact text before "contains", a view with a click handler before one without, a shown view before a hidden one) |
+| (screens) | as on a device: after `click`, `back`, `set_text`, `wait` and `idle`, a screen of the app that the app opened is shown (the one under it gets onPause, then onStop), and a screen that called `finish()` (or got BACK) is closed: onPause, onActivityResult of the screen under it when it asked for a result, its onRestart/onStart/onResume, then onStop/onDestroy. No `launch` or `pause` step is needed for that. `"follow": false` on a scenario keeps the old way (the scenario stays on the first screen; `assert_activity_started` still sees the Intent) |
+| (list rows) | a `click` on a row of a ListView/GridView (or on a text inside it) reaches the list's OnItemClickListener, as a finger does; a view with no click handler passes the tap to the nearest view around it that has one |
 | assert_text | optional view selector + `equals` / `contains` / `regex` (no selector = all text on screen) |
 | assert_activity_started | `activity`, and/or `action` + `data_contains` (an Intent to another app, e.g. a browser link: `{"op":"assert_activity_started","action":"android.intent.action.VIEW","data_contains":"example.org"}`) |
 | assert_toast / assert_log | `contains` / `contains` |
@@ -49,7 +51,7 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 | grant | `permission` |
 | dump | prints the view tree; any step may also have `"dump": true` |
 | fail | `message` (forces a failure) |
-| explore | `activity`, optional `max` (12): taps every clickable view once, each on a fresh launch; records started activity / toast / dialog / finish / crash per tap (`smoke --explore` adds one per activity) |
+| explore | optional `activity` (default: the screen the scenario is on, or the launcher activity), optional `max` (40): taps every clickable view once, the first 3 rows of a list with an OnItemClickListener, then gestures; records started activity / toast / dialog / finish / crash per tap (`smoke --explore` adds one per activity) |
 
 Jetpack Compose: `click`, `set_text`, `assert_text` and `assert_exists` also find Compose elements, through the semantics
 tree: `text` (contained in the node's text), `desc` (content description) or `id` (the `testTag`). A Compose click runs
@@ -84,7 +86,9 @@ extras - read the failure before assuming a bug.
 
 ## Screenshots (real rendering)
 `apkrun smoke app.apk --locale he --screens` renders every launched Activity to a PNG (`apkrun-report/<apk>/screens/`), and the
-`screenshot` op (`name`, `width`, `height`) does it inside your own scenarios. Uses Robolectric native graphics (real Skia and
+`screenshot` op (`name`, `width`, `height`) does it inside your own scenarios. A dialog or popup that is open is drawn on top
+of the screen, with the dim behind it, where the window manager puts it; one-line text fields get their pre-draw pass first,
+so `gravity="right"` / `"end"` text is drawn at the right edge as on a device. Uses Robolectric native graphics (real Skia and
 fonts), so Hebrew/RTL layout, colors, icons are visible; **Claude can open the PNG with the Read tool and look at it**.
 Notes: it is a one-frame render of the view tree, not a live screen: no animations in progress, no WebView, no SurfaceView/video,
 no system bars. Slower (about 2x). Verified on API 34 only. `harness/src/org/robolectric/nativeruntime/BitmapRegionDecoderNatives.java`
@@ -320,6 +324,85 @@ null `resolveActivity()`. Since 1.1.1 `LauncherState` (a shadow) answers from th
 on `samples/launcher.apk` (API 28/34/36), NOT yet re-run on Nova itself (its APK is not in this repo). VLC's 6 Robolectric FAILs are its exported TV and benchmark
 screens crashing on an empty Intent (app behaviour, check with a real Intent); iRobot needs network (not testable here);
 `apkrun selftest`: ALL OK (2026-12-11).
+
+## Android dev kit: build, decompile, modify, rebuild, sign (`apkrun dev`, 1.1.26)
+
+One loop: **`apkrun dev loop <project>`** builds the APK, runs it with apkrun and prints what failed and where in the
+app's code. Fix, run the same command again. Code: `py/devkit.py`.
+
+```
+python3 apkrun dev setup                        # ~10 s after `apkrun setup`; nothing to accept
+python3 apkrun dev status                       # what is installed, what each build needs
+export PATH=$(python3 apkrun dev path):$PATH    # aapt2 apktool jadx smali baksmali d8 r8 kotlinc zipalign bundletool ...
+
+python3 apkrun dev new myapp --lang kotlin --package com.me.app     # light: plain android.*, no Gradle
+python3 apkrun dev new myapp --ui views --lang java                 # Gradle + AndroidX + Material 3 widgets (Kotlin or Java)
+python3 apkrun dev new myapp --ui compose                           # Gradle + Jetpack Compose + Material 3
+python3 apkrun dev warm                         # once per session: Material/AppCompat/Compose into Gradle's cache
+python3 apkrun dev loop myapp --explore --locale he                 # build -> smoke --explore -> summary
+python3 apkrun dev loop myapp --scenarios checks.json               # build -> scenarios that assert results
+python3 apkrun dev loop myapp --emulator                            # build -> apkrun android run (boot it first)
+
+python3 apkrun dev decompile app.apk            # apkrun-decompiled/app/{java/sources, apktool}
+#   edit apkrun-decompiled/app/apktool/smali*/... or res/..., then:
+python3 apkrun dev loop apkrun-decompiled/app/apktool --scenarios s.json   # apktool b -> zipalign -> sign -> run
+python3 apkrun dev loop myapp --release        # Gradle assembleRelease with R8 (minify), signed with the debug key
+python3 apkrun dev loop myapp --aab            # bundleDebug -> .aab -> bundletool universal APK -> run
+python3 apkrun dev sign some.apk                # zipalign -p 4 + v1/v2/v3 signature (debug key, or --ks with $APKRUN_KS_PASS)
+python3 apkrun dev verify some.apk
+```
+
+| project folder | how it builds | needs |
+|---|---|---|
+| `AndroidManifest.xml`, `res/`, `src/` (`.java`, `.kt`), optional `assets/`, `libs/*.jar`, `jniLibs/<abi>/*.so` | light: aapt2 -> kotlinc -> javac (`-source 8`, android.jar boot class path) -> d8, or R8 keeping all app classes and dropping unused library code -> zip -> zipalign -> sign | nothing to accept. No AndroidX/.aar (no dependency resolution): use plain `android.*` |
+| `gradlew` or `build.gradle[.kts]` | the project's gradlew, else Gradle 8.14.3; `assembleDebug` (`--release`, `--task`, `--gradle-args`). Writes `local.properties` if missing. An unsigned release APK is aligned and signed | the Android SDK (below) |
+| `apktool.yml` (from `dev decompile`) | `apktool b` -> zipalign -> sign | nothing to accept |
+
+**Where each tool comes from** (pinned versions, sha256-checked): the deps release of this repository (aapt2 9.5.3,
+android-28..34.jar, apktool 3.0.3, jadx 1.5.7, smali/baksmali 3.0.10, uber-apk-signer 1.3.0 with apksig, bundletool
+1.18.3, APKEditor 1.4.9); AOSP zipalign 33.0.2 from inside uber-apk-signer; r8/d8 9.6.1 from Google's Maven repository
+(BSD-3/Apache-2); kotlinc 2.5.0 from JetBrains' GitHub release (Apache-2); Gradle 8.14.3 from services.gradle.org when no
+Gradle 8.14.3 is on PATH.
+
+**Templates (`dev new`).** Each has English and Hebrew strings (`values-iw`), RTL on, and a `scenarios.json` that
+types a name, taps the button and checks the log line, so `dev loop <dir> --scenarios <dir>/scenarios.json` passes from
+the start. Library versions live in one place, `VERSIONS` in `py/devkit_templates.py`:
+| `--ui` | what | needs |
+|---|---|---|
+| `light` (default) | `android.app.Activity`, platform widgets | nothing |
+| `views` | AppCompat + Material Components 1.13 (Material 3 DayNight theme, MaterialToolbar, MaterialCardView, outlined TextInputLayout, MaterialButton, Snackbar), ConstraintLayout, R8 in release | SDK |
+| `compose` | Jetpack Compose (BOM 2025.10.01) + Material 3 (Scaffold, TopAppBar, Card, OutlinedTextField, Button, SnackbarHost, light/dark scheme), Kotlin only | SDK |
+Material, AndroidX and Compose need Gradle (they are .aar libraries with resources, resolved from Google's Maven
+repository): the light build does not take them.
+
+**With the SDK the dev kit also gives** (`apkrun dev path`): `apksigner`, `dexdump`, `aapt` (build-tools),
+`apkanalyzer`, `lint`, `sdkmanager` (cmdline-tools). Not `adb`: the emulator (`apkrun android`) runs its own adb, and
+an adb of another version kills that server. `dev warm` builds the two Gradle templates once (about 70 s each the first
+time, then seconds), so later builds download nothing and work with `--gradle-args --offline`.
+
+**The Android SDK** (platform 36, build-tools 35, platform-tools; for Gradle builds) is Google's, under the Android SDK
+licence, which **the user** must accept. `apkrun dev setup --android-sdk` alone writes the licence to
+`.apkrun/dev/android-sdk-license.txt` and stops. After the user agrees: `apkrun dev setup --android-sdk
+--accept-android-sdk-license` (sdkmanager from dl.google.com; installs into `.apkrun/dev/android-sdk`, separate from the
+emulator's `~/android-sdk`). An existing SDK is used as is: `$ANDROID_HOME`, `$ANDROID_SDK_ROOT` or `sdk.dir` in
+`local.properties` (GitHub runners have one with the licences accepted).
+
+**Measured in a Claude Code session (4 CPU, 15 GB, 2026-12-13):** `dev setup` 9 s. `samples/src/tipcalc` (Kotlin + Java):
+build 10 s, scenarios 7 s; with a planted rounding bug the loop reports `text is 'Each pays 93.33', expected equals 'Each
+pays 93.34'`, fixed -> 3/3. A real F-Droid app (RPN 2.0.4): decompile 3 s, a smali string and a resource changed, rebuild
++ align + sign 1 s, the scenario sees the patched code run. Android SDK (after the user accepted its licence): 25 s.
+Gradle, first build with an empty cache: Material 3 views (Kotlin) 69 s, Compose Material 3 70 s; each template's
+scenario passes, and `--explore --locale he` taps the MaterialButton and shows the Snackbar, right to left. Java views
+`--release` (R8) 64 s, 2.2 MB; `--aab` -> universal APK 7 s, runs. A build with nothing changed: 1-2 s.
+
+**Network.** In a Claude Code session every source above is reachable (github.com's web pages and API answer 403, but
+release downloads work). A sandbox that blocks dl.google.com, JetBrains or Gradle: run `tools/colab_mirror.py` once in
+Google Colab. It copies r8, kotlinc and Gradle, sha256-checked, into release `devkit-v1` of this repository (token from
+Colab Secrets `GITHUB_TOKEN` or getpass, never printed), and `dev setup` falls back to that release. The Android SDK is
+never mirrored (its licence is per user).
+
+**Modifying apps.** Decompiling and rebuilding is for apps you build or may change (your own, open source). The rule of
+this tool stays: never patch an app to get past its own protection or environment checks so that a test "passes".
 
 ## Samples
 `samples/good.apk`, `samples/broken.apk`, `samples/simapp.apk` (+ `scenarios/sim_demo.json`) (sources + build script in `samples/src`) back `apkrun selftest`. `samples/r8.apk` imitates what R8 leaves in real apps (a removed constructor, a class merged into guava, a disabled provider); `.github/ci/check_samples.py` checks all of them.

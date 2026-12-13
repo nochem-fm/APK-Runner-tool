@@ -21,7 +21,10 @@ Claude מקבל APK, מריץ אותו, רואה צילומי מסך, קורא �
 | מתאים ל | אפליקציות קלות: מעט קבצי dex, בלי ספריות ענק. נבדק בפועל על הרצה בתוכנית החינמית | כל אפליקציה, גם כבדות (למשל K-tune: 23 קבצי dex, 62 אלף מחלקות) |
 
 **לא חייבים Claude Code.** לאפליקציה קלה מספיק Claude רגיל, גם בחינם: הוא משכפל את הריפו, מוריד את התלויות (כ-0.6GB) ומריץ את
-האפליקציה ב-Robolectric. האמולטור לא ירוץ שם (מעט מעבדים, בלי KVM), ואפליקציה כבדה עלולה לחרוג מזמן ההרצה של פקודה בודדת
+האפליקציה ב-Robolectric. האמולטור לא מתאים שם: בבדיקה בתוכנית החינמית (מעבד אחד, 3.9GB זיכרון, בלי KVM) הוא עלה אחרי כ-7 דקות
+ותפס כמעט את כל הזיכרון, כך שכל לחיצה איטית מאוד ואי אפשר להריץ לידו Robolectric (הרצת אפליקציה עליו שם לא נבדקה). גם בנייה עם
+Gradle לא אפשרית שם, כי הרשת חוסמת את מאגרי Maven ו-Google (רק בנייה קלה עובדת; `apkrun env` מציג את זה בשורת GRADLE).
+אפליקציה כבדה עלולה לחרוג מזמן ההרצה של פקודה בודדת
 (ההכנה של K-tune לקחה 4 דקות על 4 מעבדים). במקרה כזה עוברים ל-Claude Code.
 
 ## דרך שלישית: GitHub Actions (אמולטור אמיתי, בלי סביבה חזקה)
@@ -178,10 +181,59 @@ PASS אומר "הקוד רץ בלי לקרוס בסימולציה הזו", לא 
 
 בדיקה עצמית (`apkrun selftest`): ALL OK.
 
+## סביבת פיתוח לאנדרואיד: לבנות, לפרק, לשנות ולהריץ (`apkrun dev`)
+מעבר לבדיקה של APK מוכן, Claude יכול גם לכתוב ולבנות אפליקציה, לפרק APK קיים, לשנות אותו ולבנות אותו מחדש, הכל בסנדבוקס.
+**הלולאה: `apkrun dev loop <תיקייה>`** בונה את ה-APK, מריץ אותו עם הכלי ומדפיס מה נכשל ובאיזו שורה בקוד של האפליקציה.
+מתקנים ומריצים שוב את אותה פקודה.
+
+<div dir="ltr">
+
+```
+python3 apk-runner/apkrun dev setup                      # ~10 שניות, אין רישיון לאשר
+python3 apk-runner/apkrun dev new myapp --lang kotlin    # פרויקט קל, בלי Gradle (או --lang java)
+python3 apk-runner/apkrun dev new myapp --ui views       # Gradle + Material 3 (Kotlin או --lang java)
+python3 apk-runner/apkrun dev new myapp --ui compose     # Gradle + Jetpack Compose + Material 3
+python3 apk-runner/apkrun dev warm                       # מוריד מראש את Material, ‏AppCompat ו-Compose למטמון של Gradle
+python3 apk-runner/apkrun dev loop myapp --explore --locale he
+python3 apk-runner/apkrun dev loop myapp --scenarios checks.json
+python3 apk-runner/apkrun dev decompile app.apk          # קוד Java לקריאה + smali ומשאבים לעריכה
+python3 apk-runner/apkrun dev loop apkrun-decompiled/app/apktool   # בנייה מחדש, zipalign, חתימה, הרצה
+python3 apk-runner/apkrun dev sign app.apk               # zipalign + חתימה v1/v2/v3
+```
+
+</div>
+
+| מה | כלי |
+|---|---|
+| קימפול Java ו-Kotlin בלי Gradle | aapt2, ‏javac, ‏kotlinc 2.5.0, ‏d8/R8 9.6.1 (lambdas עובדים, R8 משמיט קוד ספריות שלא בשימוש) |
+| קימפול פרויקט Gradle (AGP, ‏AndroidX) | Gradle 8.14.3 או ה-gradlew של הפרויקט, ו-Android SDK (צריך את האישור שלך, ראו למטה). גם `--release` עם R8 ו-`--aab` (App Bundle) |
+| Material | תבנית Views: ‏Material Components 1.13 (ערכת Material 3 עם מצב כהה, Toolbar, כרטיס, שדה טקסט, כפתור, Snackbar) ו-ConstraintLayout. תבנית Compose: ‏Compose BOM עם Material 3. כל הגרסאות במקום אחד: `py/devkit_templates.py` |
+| כלי SDK | apksigner, ‏apkanalyzer, ‏lint, ‏dexdump, ‏sdkmanager (בלי adb, כדי לא לשבור את ה-adb של האמולטור) |
+| דיקומפילציה | jadx 1.5.7 (קוד Java), ‏apktool 3.0.3 (smali ומשאבים), ‏baksmali/smali 3.0.10 |
+| בנייה מחדש, יישור וחתימה | apktool, ‏zipalign של AOSP, ‏apksig דרך uber-apk-signer (v1+v2+v3, עם בדיקה) |
+| עוד | bundletool ‏(aab), ‏APKEditor (איחוד split APKs), ‏`apkrun dev path` נותן את כולם כפקודות |
+
+**Android SDK ורישיון:** בנייה עם Gradle צריכה את ה-Android SDK של Google, ואת הרישיון שלו **אתה** מאשר, לא Claude.
+Claude ישאל אותך קודם, ורק אחרי אישור יריץ `apkrun dev setup --android-sdk --accept-android-sdk-license`.
+בלי SDK הבנייה הקלה (בלי Gradle) עובדת, וגם GitHub Actions (יש שם SDK).
+
+**נבדק בפועל (2026-12-13, סשן Claude Code):** מחשבון טיפ לדוגמה (`apk-runner/samples/src/tipcalc`, ‏Kotlin ו-Java, עברית):
+בנייה 10 שניות והרצה 7 שניות. עם באג עיגול שהוכנס בכוונה הלולאה דיווחה `Each pays 93.33` במקום 93.34, ואחרי התיקון 3/3 עברו.
+אפליקציה אמיתית מ-F-Droid ‏(RPN): פירוק ב-3 שניות, שינוי ב-smali ובמשאבים, בנייה וחתימה בשנייה, והקוד ששונה רץ.
+אחרי שאישרת את הרישיון, ה-SDK הותקן ב-25 שניות. בנייה ראשונה עם Gradle (כולל הורדת הספריות): ‏Material 3 עם Views לקח 69 שניות, ו-Compose עם Material 3 לקח 70 שניות.
+התרחיש של כל תבנית עבר, וב-`--explore --locale he` הכפתור של Material נלחץ וה-Snackbar הופיע מימין לשמאל.
+גם release עם R8 ו-App Bundle שהומר ל-APK רצו ועברו. בנייה חוזרת בלי שינוי: 1-2 שניות.
+
+**רשת:** בסשן Claude Code כל ההורדות עובדות. בסביבה שחוסמת אותן יש [`apk-runner/tools/colab_mirror.py`](apk-runner/tools/colab_mirror.py):
+מריצים אותו פעם אחת ב-Google Colab, והוא מעתיק את הקבצים ל-release ‏`devkit-v1` של הריפו (הטוקן נקרא מ-Colab Secrets או מ-getpass ולא מודפס).
+
+**שינוי אפליקציות:** רק אפליקציות שלך או בקוד פתוח. הכלל של הכלי לא משתנה: לא משנים אפליקציה כדי לעקוף את ההגנות שלה.
+
 ## בדיקות אוטומטיות (CI)
 כל שינוי בריפו (push ל-main וכל PR) עובר בדיקה אוטומטית ב-GitHub Actions, והתג בראש הדף מראה אם האחרונה עברה.
 - **Robolectric:** בדיקה עצמית על אפליקציות הדוגמה ב-API 28, 34 ו-36.
 - **אמולטור:** אנדרואיד 11 ואנדרואיד 14 אמיתיים עם KVM, כולל התרחישים (הקלדה בעברית, שיחה, SMS, רשת), וגם הקלטת וידאו.
+- **סביבת הפיתוח (`apkrun dev`):** בנייה קלה ותרחישים, באג שהלולאה צריכה לתפוס, פירוק ושינוי smali ובנייה מחדש, ובניית Gradle עם AndroidX.
 - **בדיקות יחידה:** בדיקות של חלקי הכלי עצמו, רצות בשנייה (`python3 -m unittest discover -s apk-runner/tests`).
 - **Compose ו-workflow:** בונה אפליקציית Jetpack Compose לדוגמה ומריץ עליה את ה-workflow של הדרך השלישית.
 - **אפליקציות אמיתיות (כל לילה):** 40 אפליקציות אקראיות מ-F-Droid ב-Robolectric. אחר כך עד 10 מהן באמולטור:
@@ -196,19 +248,22 @@ PASS אומר "הקוד רץ בלי לקרוס בסימולציה הזו", לא 
 
 ```
 apk-runner/
-  START_HERE.md        הוראות ל-Claude בתחילת כל סשן
+  START_HERE.md        הוראות ל-Claude בתחילת כל סשן (הליבה; הפירוט ב-docs/CLAUDE_DETAILS.md)
   README.md            תיעוד טכני מלא (באנגלית)
   CHANGELOG.md         מה השתנה בכל גרסה (VERSION: מספר הגרסה)
   apkrun               הכלי (python3)
   harness/src/apkrun/  Harness.java (מריץ תרחישים ב-Robolectric), JarFix.java (מתקן המרת dex->jar)
   android/             WatchdogGuard (שומר על מערכת האמולטור מלקרוס), גרסה בנויה wdguard.jar
-  py/                  backend של האמולטור, תיקון עברית במשאבים
+  py/                  backend של האמולטור, תיקון עברית במשאבים, devkit.py (apkrun dev)
+  tools/               colab_mirror.py (מראה להורדות של apkrun dev), make_android_release.py
   shellsim/            פקודות root/shell מדומות (נרשמות, לא מורצות)
   samples/, scenarios/ אפליקציות ותרחישים לבדיקה עצמית (apkrun selftest)
   tests/               בדיקות יחידה של הכלי
 .github/workflows/     ci.yml (הבדיקות של הריפו), apk-test.yml (הדרך השלישית), corpus.yml (F-Droid בלילה), pinned.yml (אפליקציות קבועות)
 templates/apk-test.yml להעתקה לריפו שלכם
 docs/GITHUB_ACTIONS.md הסבר מלא על הדרך השלישית
+docs/CLAUDE_DETAILS.md ההמשך של START_HERE: אמולטור, סרטון, apkrun dev, סביבה חלשה
+START_HERE.md          הפניה ל-apk-runner/START_HERE.md
 ```
 
 </div>

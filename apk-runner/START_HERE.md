@@ -1,157 +1,68 @@
 # START HERE (instructions for Claude, every new session)
 
 User: נוחעם, Hebrew speaker, phone only. Reply in Hebrew, short. Files and code in English.
+This is the core. The rest is in `docs/CLAUDE_DETAILS.md` (repository root): read the section named below when you need it.
 
-## Step 1: before anything else, run
+## 1. First command
 ```
-python3 apkrun env
+cd apk-runner && python3 apkrun env
 ```
-It measures this sandbox (CPU, RAM, KVM, free disk) and prints which tool to use.
+It measures the sandbox and prints: `CHOSEN TOOL` (robolectric / emulator), `GITHUB ROUTE` (can this session run the app
+on GitHub Actions), `NETWORK` (which download hosts answer), `GRADLE` (whether Gradle builds can work here), `DISK` and
+`MEMORY` (what each way costs against what is free). Believe these lines; do not retry what they call unavailable.
 
-`apkrun env` also checks the THIRD WAY: whether this session can run the app on GitHub Actions (a `gh` client or a
-GH_TOKEN, and a repository of the user's it may push to, not APK-Runner-tool itself). Its `GITHUB ROUTE:` line says
-AVAILABLE or why not.
+## 2. Tell the user, in Hebrew, before anything else
+Send the sentence `apkrun env` prints under "TELL THE USER FIRST" (one or two sentences, with the real numbers), before
+downloads, builds or tests. When `GITHUB ROUTE: AVAILABLE` it also offers GitHub's emulator: push nothing before the
+user's yes (then: details, "GitHub Actions from the session").
 
-## Step 2: IMMEDIATELY tell the user, in Hebrew, which tool you use and why
-Use the Hebrew sentence that `apkrun env` prints ("TELL THE USER FIRST"). Do this as the first message,
-before downloads, builds or tests. One or two sentences, include the real numbers.
-When `GITHUB ROUTE: AVAILABLE`, that sentence already offers the GitHub emulator and asks for a yes. Do not push before
-the user's yes. After it: `python3 apkrun github run app.apk --repo OWNER/REPO` (from `env`; add `--backend emulator`,
-`--emulator-api 34`, `--animations`, `--scenarios f.json`, `--locale he` as asked). It pushes a temporary branch
-`apkrun-test/...` with the app and a one-off workflow, waits up to `--wait` s (default 240), then reads the reports and the
-screenshots back from the job logs into `apkrun-report/<app>/github/` and deletes the branch. If it prints STILL RUNNING,
-call `python3 apkrun github result` again (each call waits again). Look at the PNGs and send them, as for the other ways.
-Videos and logcat stay in the run's artifacts: give the user the run's link for them.
+## 3. Run the app
+- `robolectric` (the usual case): `python3 apkrun smoke app.apk --locale he --screens --explore`, or a scenario:
+  `python3 apkrun run app.apk scen.json`. Setup is automatic on the first run (~0.6 GB, 20-50 s; on an image with no
+  `javac` it also installs a JDK with apt-get, which needs root and archive.ubuntu.com, ~1 min more).
+- `emulator` (strong sandbox): `python3 apkrun android boot --wait 240` until BOOTED (it sets itself up first, ~4 GB),
+  then `python3 apkrun android run app.apk --package <pkg> --explore 25`. Run the Robolectric smoke first for a fast result.
+- Weak sandbox and the user needs a real device: GitHub Actions (`GITHUB ROUTE`), not this session's emulator. Measured
+  on a free chat sandbox (1 CPU, 3.9 GB, no KVM): it boots in ~7 min and then holds ~3.2 GB, so each tap costs 12-30 s and
+  Robolectric next to it runs out of memory; running an app there was not measured. Details: "Emulator in this session".
+- A tool call is cut after ~300 s. Long runs: `setsid nohup python3 apkrun smoke ... > /tmp/smoke.out 2>&1 &`, then poll;
+  `--resume` after a cut. `time` exists only in bash: `bash -c "time python3 apkrun ..."`. Details: "Weak sandbox".
 
-## Step 3: use the chosen tool
-- `robolectric` (weak sandbox, the usual case): `apkrun smoke app.apk --locale he --screens` / `apkrun run app.apk scen.json`.
-  Do NOT start the emulator. It does not work on a weak sandbox (measured: 1 CPU, no KVM -> framework restart loop, apps cannot launch).
-- `emulator` (strong sandbox only): `apkrun android setup`, then `apkrun android boot --wait 240` repeatedly until BOOTED,
-  then `apkrun android run app.apk --package <pkg>` (tool-call timeout 600 s). Boot ~9 min, first install+launch 5-7 min;
-  background jobs die after each tool call (the tool handles it with setsid). The watchdog guard keeps system_server alive.
-  Also run the Robolectric smoke so the user gets a fast result first. Set up with `apkrun android setup --for app.apk`:
-  an app whose native code is ARM only needs the google_apis image (ARM translation); the default image cannot install it.
-- If the emulator was chosen but misbehaves (framework restarts, `Can't find service: package`, activity manager unreachable),
-  say so and fall back to Robolectric. Never report "tested" for something that did not run.
+## 4. Read the report, then tell the user
+- `apkrun-report/<apk name>/report.txt` first, then every `screens/*.png` (look at each one), then send them.
+- THE GOAL IS TO USE THE APP (taps, flows), NOT ONLY TO OPEN IT. Repeat the `COVERAGE` line: `LAUNCH ONLY` / `EXPLORED`
+  means nothing checked that a feature works.
+- `FAKE ANSWERS` (SIM, network, location, Play services ... were simulated), `SIMULATED ROOT/SHELL`, `WARN [flaky]`,
+  `SKIP [packed]`, `NOT TESTED`: say each one. Details: "Practical".
+- Final message, e.g.: "הרצתי את הקוד של האפליקציה ב-Robolectric (סימולציה של אנדרואיד 14): X/Y עברו. פקודות root רק
+  נרשמו ולא רצו באמת. לא נבדק: ...". Include the screenshots. Never call it "tested on a device".
 
-- A real device is needed but `apkrun env` says `robolectric` (weak sandbox): use **GitHub Actions** instead of the
-  session's emulator, with `apkrun github run` (Step 2) when `GITHUB ROUTE: AVAILABLE`. GitHub's runners have KVM, so
-  Android 11 boots in about 40 s. Pushing to the user's repository needs their yes. When the route is not available,
-  say why (the `GITHUB ROUTE` line) and that the user can copy `templates/apk-test.yml` to their own repository, or open
-  the session on one of their repositories too. Details: `docs/GITHUB_ACTIONS.md`.
-
-## Practical
-- `setup` runs automatically on the first `smoke`/`run`/`inspect` (about 20-40 s, downloads from the GitHub release). No need to call it.
-- Reports and screenshots: `apkrun-report/<apk name>/` in the current directory (`report.txt` first, `screens/*.png`).
-  Look at every PNG yourself (Read tool), then deliver them to the user (copy to the outputs folder / send them).
-- THE GOAL IS TO USE THE APP (taps, flows), NOT ONLY TO OPEN IT. A launch-only result is partial: say so.
-  Robolectric: `smoke --explore` (View and Compose buttons, then long press / drag / swipes as real touch events, screen by screen, follows the app's own activities, BACK when done) or a scenario (`apkrun run app.apk scen.json`).
-  Emulator: `apkrun android run app.apk --package <pkg> --explore 25` (sees Compose too, screenshot per tap in `screens/tap-NN.png`);
-  `--tap "text:<button text>"` for a specific flow (e.g. onboarding); `--scenarios file.json` runs a scenario file
-  (same format as Robolectric; typing in any language, simulated call/SMS/network/GPS/battery) on the device. Each tap costs ~12-30 s under emulation: run it in the background.
-  `run` turns animations off; add `--tap-wait 4` (recommended, default 8) for faster taps. Run apps ONE AFTER ANOTHER on the emulator
-  (a lock makes a 2nd run wait); Robolectric runs in parallel slow the emulator down.
-- `.xapk` / `.apkm` / `.apks` (split bundles from APKPure/APKMirror/SAI) and a `.zip` that holds one APK are accepted as is:
-  pass the file. Robolectric runs the base APK only (the report says what that leaves out); the emulator installs base + splits.
-  A zip with no APK (an .exe, a guide) is refused with the list of what it holds: tell the user it is not an Android app.
-- Accessibility apps (gesture launchers, back-button / auto-click / app-hiding tools: `apkrun inspect` lists the service) do
-  their work in an AccessibilityService that only runs after the user enables it: in the emulator add `--a11y`
-  (enables it as Settings does, runs edge swipes / swipes / double tap / long press / BACK / RECENTS with and without the
-  service and reports what changed). Keyboard apps: add `--ime` (selects the keyboard, taps its keys in a real text field).
-  Robolectric binds both kinds as the system does and renders a keyboard to `screens/N-keyboard.png`.
-- `--explore` answers system dialogs the app opens (permission, "set as default home app") the way a user who wants the app
-  would, and reports each with a screenshot. Tell the user which dialogs appeared and what was answered.
-- If the report has `SIMULATED ROOT/SHELL`, anything the app shows about root ("root: active") is the simulator's answer.
-- Read the `COVERAGE` line and repeat it to the user: `LAUNCH ONLY` / `EXPLORED` means nothing checked that a feature works.
-- `FAKE ANSWERS`: the app got a simulated answer from a system service or Play services (0/false/null from apkrun's stubs,
-  or a made-up SIM, network, Wi-Fi, location, Bluetooth, sensor or camera from Robolectric: `telephony.*`, `location.*`, ...):
-  say that those screens' PASS rests on the simulation, and name what was made up (e.g. "the SIM and the location were
-  simulated"). `SET BY THE SCENARIO`: a sim_* step chose that answer on purpose; not a fake answer. `WARN [flaky]`: failed once, passed on retry: not a pass, not a proven bug.
-- `SKIP [packed]` / "packed with 360 Jiagu ...": the app's code is encrypted; Robolectric cannot test it. Use the emulator or
-  GitHub Actions. Do not unpack, patch or bypass it; if it refuses the emulator, tell the user that is its own protection.
-
-## Root, battery and service apps (Robolectric)
-- A service the app starts itself (a "Start" button calling startForegroundService) RUNS: onStartCommand, stopService,
-  stopSelf. Explore and click steps wait for the app's background threads, so a toast is reported under its own tap.
-- Fake root: `--su deny` tests the no-root path (su exits 1, no output). `--su-answers answers.json`
-  (`[{"match":"cat .*current_max","stdout":"2000000","exit":0}]`) or the step `{"op":"sim_su",...}` makes a sysfs probe
-  answer. Do not add a test hook to the app for this.
-- Battery: `{"op":"sim_battery","level":41,"charging":true,"plugged":"ac","current_ua":1620000,"temp":315,"voltage":4180}`
-  (same op on the emulator, where current and voltage cannot be set).
-
-## Building a new app here (no Gradle, no Android SDK)
-The deps hold a full build toolchain: aapt2, dex-tools (dx), apktool, uber-apk-signer, android-28..34 jars.
-`samples/src/build_sample.sh <name>` builds `<name>/{AndroidManifest.xml,res,src}` into `<name>.apk` (min 24, target 34):
+## 5. Building or changing an app: `apkrun dev`
 ```
-cd samples/src && sh build_sample.sh myapp        # -> samples/src/myapp.apk, signed v1+v2+v3
+python3 apkrun dev setup                              # ~5-10 s, nothing to accept
+python3 apkrun dev new myapp --lang kotlin            # light project: no Gradle, plain android.* widgets
+python3 apkrun dev loop myapp --explore --locale he   # build -> smoke -> FAILs with the app's stack frames; fix, repeat
 ```
-It is `aapt2 compile` + `aapt2 link` (R.java), `javac -source 8`, `d2j-jar2dex`, `zip`, `uber-apk-signer`. If you write
-your own script: a failed `javac` must stop it (`javac ... | grep ...` hides the exit code: a broken APK with no
-classes was built that way), and check that `classes.dex` exists. dx does not take lambdas (invokedynamic needs
-min-sdk 26): use anonymous classes, or Java 8 APIs only. No androidx: plain `android.*` widgets.
+- `GRADLE: unavailable` (e.g. the free chat): light build only. Otherwise `--ui views|compose` makes a Gradle project.
+- **The Android SDK (Gradle) has Google's licence: THE USER accepts it.** Never pass `--accept-android-sdk-license` on your
+  own: ask in Hebrew first. Decompile, other options, signing: details, "Building, decompiling and changing apps".
 
-## Video (`--video`)
-The user can get a video of the run, next to the screenshots. Add `--video` when they ask for a video, and offer it
-when they ask for screenshots. Two kinds, and the user must be told which one they got:
-- **Emulator** (`apkrun android run ... --video`): a REAL recording of the device screen (Android's `screenrecord`,
-  from the launch to the end of the run) -> `video.mp4`. Software rendering: frames can be few or jumpy. A long
-  recording (slow emulator) also gets `video-fast.mp4`, the same recording sped up (the report gives the factor):
-  send that one first, and say it is sped up.
-- **Robolectric** (`apkrun smoke ... --video`, implies `--screens`): `walkthrough.mp4`, the run's real screenshots
-  one after another, each captioned with what was tapped and what happened. It is NOT a recording, and every frame
-  says so. Robolectric draws single frames, so there is nothing moving to record.
-- If the emulator recording fails (no `screenrecord`, all black), the emulator also falls back to `walkthrough.mp4`,
-  and the report says why (`screen recording` WARN).
-- `report.txt`, `report.json` (`video.kind`: `recording` or `slideshow`) and `report.html` say which kind it is. Send the
-  file to the user and say it in Hebrew, e.g. "זו הקלטה אמיתית של מסך האמולטור" or "זה רצף של צילומי המסך מההרצה, לא הקלטה".
-- ffmpeg makes the MP4 (without it: an animated GIF, if Pillow is installed). If the report says no video was made, say so.
-- NEVER make a video, or a screenshot, from anything but the app running: no screens drawn from the source code
-  (HTML, mockups, the app's icons), even labelled. If the app could not run, say so: there is no video.
-
-**Animations: ask the user, but only where they really can choose.** `run` turns animations off (faster taps), so in
-the recording screens jump instead of sliding. `--animations` keeps them on, as on a phone: real transitions in the
-video, but every tap is slower. Ask the user BEFORE the run, once, ONLY when both are true:
-1. the video will be a real recording: the emulator in this session, or the GitHub workflow you dispatch
-   (input `animations`, `-f 'inputs[animations]=true'`), and
-2. the user has not already said.
-Do NOT ask for Robolectric (no animations exist there: there is nothing to choose), nor for a workflow run started by a
-push (it takes no inputs). Example question (Hebrew, with the real cost):
-"רוצה שאשאיר את האנימציות פועלות? הסרטון ייראה כמו בטלפון (מעברי מסך חלקים), אבל כל לחיצה תיקח יותר זמן
-(בלי KVM: כמה שניות נוספות לכל מעבר, וההרצה כולה עלולה להתארך בהרבה). ברירת המחדל: כבויות, מהיר יותר."
-No answer, or they want speed: run without `--animations`.
-
-## Weak sandbox (1 CPU, free tier): how to run without losing the session
-- One tool call is cut after about 300 s. On 1 CPU a smoke with `--explore` can take longer (a hung screen costs
-  `APKRUN_SCENARIO_STALL`, default 180 s). Start it in the background and poll:
-  `setsid nohup python3 apkrun smoke app.apk --explore > /tmp/smoke.out 2>&1 & echo $! > /tmp/smoke.pid` then check `report.txt` / `tail /tmp/smoke.out`
-  every minute or two. `APKRUN_SCENARIO_STALL=60` shortens the wait for a hung screen (a slow but healthy screen may then be cut).
-- Big apps (hundreds of screens): the whole-run limit is set from the number of scenarios (about 2 s per screen and
-  4 s per explore on 1 CPU, at least 900 s); `--timeout N` overrides it. The run prints a `progress:` line every few
-  percent and ends with one `RESULT:` line. Scenarios the limit cut off are `NOT RUN` (not FAIL).
-- If the sandbox restarts or the run is cut: run the same command again with `--resume`. It keeps the results on disk
-  and runs only the missing scenarios.
-- Speed (1.1.13): scenarios run in several JVMs at once, one per CPU when the memory allows (`APKRUN_JOBS=N` to
-  set the number, `APKRUN_JOBS=1` for the old single JVM). On 1 CPU nothing changes. Each scenario no longer waits 1.5 s
-  at its end for background shell commands unless an app thread is still working.
-- For a big app, first run `smoke` without `--explore` (fast, every screen opens), then `--explore --only 'NAME'` for
-  the screens that matter.
-- An activity whose launch hung is not explored again (WARN "SKIPPED"), so a hang costs once, not twice.
-- `/usr/bin/time` may be missing: use the `wall` time in `report.txt` or bash's `time`.
-- Read logs with Python and `errors="replace"` (`jvm-output.txt`, `jvm-p0.log`, one `jvm-*.log` per JVM): an app's non-UTF-8 bytes can break the
-  bash tool's output. `apkrun` writes its own output as UTF-8 since 1.1.4.
-- To stop a run started that way: `kill -- -$(cat /tmp/smoke.pid)` (its whole process group, the JVM included).
-  Never `pkill -f apkrun`: it also matches the shell that runs the command and kills it.
-- File names in Hebrew or any other language work since 1.1.4 (the work folder is ASCII, Java runs with a UTF-8 locale).
-- `Invalid ID 0x00000000.` lines in the JVM log are the resource table's message for a lookup of resource 0; the report
-  counts them in a NOTE. Harmless unless a scenario shows `Resources$NotFoundException`.
-
-## Final message to the user (Hebrew)
-Say what really ran and what was only simulated, e.g.: "הרצתי את הקוד של האפליקציה ב-Robolectric (סימולציה של אנדרואיד 14):
-X/Y עברו. פקודות root רק נרשמו ולא רצו באמת. לא נבדק: ...". Include the screenshots (and the video, saying which kind). Never call it "tested on a device".
+## Where the rest is (`docs/CLAUDE_DETAILS.md`)
+| when | section |
+|---|---|
+| GitHub route available, or a real device is needed | GitHub Actions from the session; also `docs/GITHUB_ACTIONS.md` |
+| `CHOSEN TOOL: emulator`, or the user asks for the emulator | Emulator in this session |
+| explore, dialogs, split APKs (.xapk/.apks), accessibility/keyboard apps, report lines | Practical |
+| root, battery, service apps | Root, battery and service apps |
+| decompile, Gradle, signing, blocked downloads | Building, decompiling and changing apps |
+| the user asks for a video or screenshots (**read before `--video`**: when to ask about animations) | Video |
+| 1 CPU, long runs, big apps, stopping a run, logs with odd bytes | Weak sandbox |
 
 ## Never
-Never bypass an app's own protection or environment checks (fake device files, patched APKs, faked root markers) to
-make it open. If an app closes itself (report NOTE "activity called finish() during launch"), tell the user that and why.
+- Never bypass an app's own protection or environment checks (fake device files, patched APKs, faked root markers) to
+  make it open. If an app closes itself (NOTE "activity called finish() during launch"), tell the user that and why.
+- Never make a screenshot or video from anything but the app running (no screens drawn from the source code).
+- Never push to the user's repository, or accept a licence, without their yes.
 
 ## Always
 State exactly what executed. Robolectric and the emulator are simulations/limited: read README.md "NOT TESTED" lists and repeat them.

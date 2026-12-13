@@ -4,7 +4,7 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
-## 1.1.26 (2026-12-13)
+## 1.1.29 (2026-12-13)
 
 Emulator without KVM: faster screen reads, taps and boot detection; optional warm /data template.
 
@@ -22,6 +22,103 @@ Emulator without KVM: faster screen reads, taps and boot detection; optional war
   workflow `android-data-release.yml`; `setup` downloads it when it exists. See docs/ANDROID_RELEASE.md.
 - Tried and NOT adopted: multi-thread TCG (boot much slower), 4 GB guest RAM (no change), emulator snapshots (do not load
   with this emulator without KVM: `Length mismatch ... error while loading state for instance 0x0 of device 'ram'`).
+
+## 1.1.28 (2026-12-13)
+
+From a report of a free Claude chat session (1 CPU, 3.9 GB, no KVM, ~10 GB free disk; Google Maven, Maven Central,
+Gradle's hosts and dl.google.com do not resolve there) that ran `env`, `selftest`, `smoke`, `dev setup`, `dev loop` and
+`android setup`/`boot` on 1.1.24.
+
+- **`apkrun env` says what the network and the disk allow.** New lines: `NETWORK` (which download hosts answer: GitHub,
+  dl.google.com, Google Maven, Maven Central, Gradle's portal and distributions; all at once, at most ~6 s), `GRADLE`
+  (`unavailable` with the missing hosts: use the light build or GitHub Actions, do not try `--ui`/`dev warm`/`--gradle`),
+  `DISK` (what setup, the dev kit and the emulator take: ~0.6 / ~0.3 / ~4 GB) and, under 6 GB of RAM, `MEMORY` (the booted
+  emulator holds ~3.2 GB: a Robolectric JVM next to it runs out of memory). `--json` has `network` and `gradle`.
+  `--no-net` or `APKRUN_NO_NET_CHECK=1` skips the check.
+- **The emulator on a weak sandbox, as measured.** START_HERE said it does not work there (framework restart loop). With
+  the watchdog guard it BOOTED after 6.7 min on the free chat sandbox; running an app there was not measured. `env` still
+  chooses Robolectric there, and its sentence to the user now gives the real reasons (slow boot, memory, 12-30 s per tap)
+  instead of "the system crashes in a loop".
+- **`apkrun android boot` sets itself up** when the SDK or the image is missing, as `smoke`/`run`/`inspect` do (it
+  stopped with "not set up").
+- **`apkrun dev setup` does not try a dead host twice.** A host that gave no answer (DNS, proxy, timeout) is skipped for the
+  rest of the run, straight to the devkit-v1 mirror. `APKRUN_DEV_MIRROR_FIRST=1` tries the mirror first, for a network
+  where the original hosts hang. `dev setup --gradle`/`--android-sdk` and `dev new --ui` warn at once when the hosts a
+  Gradle build needs do not answer (the mirror holds Gradle, not the SDK or the Maven libraries).
+- **START_HERE is short** (17 KB -> 5 KB): first command, the message to the user, running, reading the report, `dev`,
+  and the Never/Always rules. The rest moved to `docs/CLAUDE_DETAILS.md`, with a table of which section to read when.
+  It now says: a JDK is installed with apt-get on the first run (root + archive.ubuntu.com, ~1 min); `time` exists only
+  in bash (`bash -c "time ..."`); the `dev loop` is tried with `dev new` (no sample project in the repository).
+- A `START_HERE.md` at the repository root points to `apk-runner/START_HERE.md`.
+
+## 1.1.27 (2026-12-13)
+
+From a report of a free Claude session that built a Hebrew notes app (ListView, an edit screen, a delete dialog) and
+tested it with the tool. `samples/screens.apk` + `scenarios/screens.json` (in `expected.json`) check each item.
+
+- **Screens follow as on a device.** After `click`, `back`, `set_text`, `wait` and `idle`, the app's own screen that it
+  opened is shown, and a screen that called `finish()` is closed with onPause/onStop/onDestroy; the screen under it gets
+  onActivityResult (when it asked) and onRestart/onStart/onResume. Before, a scenario needed a `launch` step for the new
+  screen and a `pause` step so that the app saved its note. `"follow": false` on a scenario keeps the old way. **A scenario that checked the first screen right after a tap that
+  opens another one now sees the new screen**: add `back` before those checks (as `selftest`'s good-flow does now), or
+  `"follow": false`.
+  `scenarios/good_emulator.json` (written for the emulator: click -> second screen -> back) now passes in Robolectric too.
+- **List rows.** `click` on a row of a ListView/GridView, or on a text in it, runs the list's OnItemClickListener (it
+  called performClick() on the TextView, which has no handler, and nothing happened). A view with no click handler passes
+  the tap to the nearest view around it that has one. `explore` taps the first 3 rows of such a list (before, it did not
+  see them and still said "every element found was tried").
+- **Dialogs.** `click`/`assert_*` find views in an open dialog or popup first; `screenshot` draws it on top of the screen
+  with the dim behind it (the delete confirmation was missing from the picture); `dump` lists its views. By `text`, the
+  best match wins: exact text before "contains", a view with a click handler before one without ("Delete" found the
+  dialog's message "Delete this item?" before its button).
+- **Right-aligned one-line fields in screenshots.** A singleLine EditText with `gravity="right"` was drawn left of the
+  right edge: its text is scrolled into place in onPreDraw, which a screenshot skipped. The pre-draw pass runs first now.
+  (The report asked whether the app or the simulation was wrong: the simulation.)
+- `explore` with no `activity` explores the screen the scenario is on (or the launcher activity); it failed with "step is
+  missing 'activity'" after `launch_main`.
+- The `Invalid ID ...` NOTE is printed once per run, with the count over every JVM (the retry run added a 2nd and 3rd copy).
+- `apkrun dev setup` when dl.google.com is blocked: the `devkit-v1` release (mirror of r8, kotlinc, Gradle) did not exist yet,
+  so the fallback answered 404. The error now says so, how the owner fills it (`GITHUB_TOKEN=... python3
+  tools/colab_mirror.py` from Colab or any machine that reaches the sources), and what works meanwhile. The release is now filled
+  (r8, kotlinc, Gradle; checked from a sandbox with the original hosts blocked). Gradle's sha256 is pinned like the
+  others: reading its `.sha256` from services.gradle.org first stopped setup there before it reached the mirror.
+
+## 1.1.26 (2026-12-13)
+
+**Android dev kit: `apkrun dev`.** Build, decompile, modify, rebuild, align, sign, and one loop that runs the result with
+apkrun. `py/devkit.py`; the existing commands and the emulator code are unchanged.
+
+- `apkrun dev setup`: every tool, with no licence to accept: aapt2, android.jar, apktool 3.0.3, jadx 1.5.7, smali/baksmali
+  3.0.10, uber-apk-signer, bundletool, APKEditor (the deps release, as before), AOSP zipalign (taken out of
+  uber-apk-signer), d8/r8 9.6.1 (Google's Maven repository) and kotlinc 2.5.0 (JetBrains' release), pinned by sha256.
+  About 10 s after `apkrun setup`. `apkrun dev path` gives one command per tool (`export PATH=$(apkrun dev path):$PATH`).
+- `apkrun dev build <folder>`: a light build with no Gradle and no Android SDK (`AndroidManifest.xml`, `res/`, `src/` with
+  `.java` and `.kt`, `assets/`, `libs/*.jar`, `jniLibs/`): aapt2, kotlinc, javac against android.jar (lambdas work: a
+  small LambdaMetafactory stub plays the SDK's core-lambda-stubs.jar), d8, or R8 that drops unused library code (the
+  Kotlin stdlib: 768 KB -> 12 KB) and keeps every class of the app; zipalign -p 4 and v1+v2+v3 signing, both checked.
+  A Gradle project (gradlew or build.gradle[.kts]) builds with Gradle and the Android SDK; an apktool folder is rebuilt
+  with apktool.
+- The Android SDK has Google's licence, which the USER must accept: `apkrun dev setup --android-sdk` alone writes the text
+  to a file and stops; `--accept-android-sdk-license` is given only after the user said yes. It goes to `.apkrun/dev/android-sdk`,
+  not the emulator's `~/android-sdk`.
+- `apkrun dev loop <project>`: build -> `apkrun smoke` (or `run` with `--scenarios`, or `android run` with `--emulator`) ->
+  the result line and, for each FAIL/WARN, the failed step, the error, the app's own stack frames and its last log lines.
+  Fix, run the same command again; `loop-history.txt` keeps one line per round.
+- `apkrun dev decompile app.apk`: Java source (jadx) for reading, and smali + decoded resources (apktool) for editing;
+  `apkrun dev build|loop <out>/apktool` rebuilds, aligns, signs and runs it. Also `dev sign`, `dev verify`, `dev smali`,
+  `dev baksmali`, `dev new` (a light or Gradle project in Kotlin or Java).
+- `apkrun dev new --ui views|compose`: Gradle templates with Material 3: AppCompat + Material Components 1.13 (Kotlin or
+  Java), or Jetpack Compose + Material 3 (Compose BOM 2025.10.01). English + Hebrew strings and a scenario that passes.
+  Versions in one place (`py/devkit_templates.py`). `--release` builds with R8; `--aab` builds the App Bundle and runs
+  bundletool's universal APK; `dev warm` puts Material, AppCompat and Compose into Gradle's cache once.
+- With the SDK, `dev path` also has apksigner, dexdump, aapt, apkanalyzer, lint and sdkmanager (not adb: it would kill the
+  emulator's adb server).
+- `samples/src/tipcalc` (Kotlin activity + Java class, Hebrew strings) and `scenarios/tipcalc.json` (expected results).
+- CI job `devkit`: setup, light build + scenarios, the loop catching a planted bug, decompile -> patch smali -> rebuild ->
+  sign -> run, the three Gradle templates, a release build and an App Bundle, with the runner's SDK.
+- `tools/colab_mirror.py`: for a sandbox that cannot reach dl.google.com / JetBrains / Gradle, copies r8, kotlinc and Gradle
+  into release `devkit-v1` from Google Colab (token from Colab Secrets or getpass, never printed); `dev setup` falls back
+  to that release. Not needed in a Claude Code session (measured: every source is reachable).
 
 ## 1.1.25 (2026-12-13)
 
