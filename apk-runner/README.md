@@ -539,6 +539,11 @@ previous one started. `start_service` reaches exported services only (adb runs a
 - ARM-only apps: the API 30 google_apis x86_64 image has ARM translation (`ro.product.cpu.abilist` =
   `x86_64,x86,arm64-v8a,armeabi-v7a,armeabi`, `libndk_translation.so`), so an arm64-only APK installs and its Java/Kotlin UI runs.
   Its ARM `.so` code runs translated on top of software CPU emulation: very slow (Windroid's zstd extraction of its engine).
+- **Shell server, raw screenshots, faster boot detection** (1.1.26, measured 2026-12-13 without KVM): `uiautomator dump`
+  and `input ...` run inside one long-lived `app_process` (`android/ShellServer.java`) instead of a new Java VM each
+  (screen read 7.6 -> 2.4 s, tap ~5 -> ~0.6 s); screenshots are encoded on the host (~1 s less); `boot` notices
+  `sys.boot_completed` within a few seconds. Off: `APKRUN_NO_SHELL_SERVER=1`, `APKRUN_DEVICE_PNG=1`.
+- **Warm /data template** (optional): see docs/ANDROID_RELEASE.md. Not adopted: multi-thread TCG, more guest RAM, snapshots.
 - `booted()` retries with a 30 s adb timeout: right after boot the guest load is 20+ and a 10 s check reported "not booted" wrongly.
 
 ### Honest status (measured 2026-12-10 in a 4 CPU / 15.7 GB / no-KVM sandbox, single-thread TCG)
