@@ -86,8 +86,14 @@ def fetch(key, dest):
             errors.append(f"{u}: {e}")
             if os.path.exists(tmp): os.remove(tmp)
     else:
-        die("cannot download " + key + ":\n  " + "\n  ".join(errors) + "\n  The network of this sandbox blocks these hosts. "
-            "Mirror the files once with apk-runner/tools/colab_mirror.py (Google Colab), then run setup again.")
+        mirror_404 = any(MIRROR in e and "404" in e for e in errors)
+        die("cannot download " + key + ":\n  " + "\n  ".join(errors) + "\n  The network of this sandbox blocks the original host"
+            + (f", and the mirror release ({MIRROR.rsplit('/', 1)[1]}) does not have the file yet (404). The repository owner fills it "
+               "once, from any machine that reaches the original hosts (Google Colab, a Claude Code session): "
+               "GITHUB_TOKEN=<token with Contents: write> python3 apk-runner/tools/colab_mirror.py" if mirror_404 else
+               ". Mirror the files once with apk-runner/tools/colab_mirror.py (Google Colab)")
+            + "; then run setup again. Meanwhile `apkrun smoke` / `apkrun run` work without the dev kit"
+            + (", and an APK built elsewhere (samples/src/build_sample.sh builds a Java app with the deps already here) runs the same." if key == "r8" else "."))
     if want and sha256(tmp) != want:
         os.remove(tmp); die(f"{key}: sha256 mismatch for {url} (cut off or changed). Run setup again.")
     os.replace(tmp, dest)

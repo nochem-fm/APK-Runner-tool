@@ -206,6 +206,14 @@ public class Harness {
     private ActivityController<? extends Activity> ctl;
     private final List<Intent> startedIntents = new ArrayList<>();
     private Activity activity;
+    /** screens under the current one (the app opened the current one from them), top first; see followScreens */
+    private final java.util.Deque<ActivityController<? extends Activity>> backStack = new java.util.ArrayDeque<>();
+    /** the Intent each followed screen was opened with (for onActivityResult when it closes) */
+    private final Map<Activity, Intent> openedWith = new java.util.IdentityHashMap<>();
+    /** startedIntents before this index were already followed or belong to a step that does not follow */
+    private int followed = 0;
+    /** steps after which the screen the app opened is shown, and a screen that finished is closed (as a device does) */
+    private static final java.util.Set<String> FOLLOW_OPS = java.util.Set.of("click", "back", "set_text", "wait", "idle");
     private final List<ServiceController<? extends Service>> services = new ArrayList<>();
     /** Intents of startService/startForegroundService the app sent and the harness has not run yet (see runStartedServices) */
     private final List<Intent> pendingServices = new ArrayList<>();
@@ -451,6 +459,8 @@ public class Harness {
                 failedStep = stepNo + ": " + st;
                 step(st);
                 collect();
+                if (FOLLOW_OPS.contains(str(st, "op", "")) && !(scenario.has("follow") && !scenario.get("follow").getAsBoolean())) followScreens();
+                followed = startedIntents.size();
             }
             failedStep = null;
         } catch (Throwable t) {
@@ -604,11 +614,12 @@ public class Harness {
                     break;
                 }
                 Boolean was = v instanceof android.widget.Checkable ? ((android.widget.Checkable) v).isChecked() : null;
-                if (!v.performClick()) events.add("click: view has no click handler: " + describe(v));
+                String via = tap(v);
+                if (via == null) events.add("click: neither the view nor a view around it has a click handler: " + describe(v));
                 idle();
                 collect();
                 long bg = settleBackground();
-                events.add("clicked " + describe(v) + (was != null ? " (checked " + was + " -> " + ((android.widget.Checkable) v).isChecked() + ")" : "")
+                events.add("clicked " + describe(v) + (via != null && !via.isEmpty() ? " -> " + via : "") + (was != null ? " (checked " + was + " -> " + ((android.widget.Checkable) v).isChecked() + ")" : "")
                         + (bg > 0 ? " (waited " + bg + " ms for the app's background work)" : ""));
                 break;
             }
@@ -1162,7 +1173,9 @@ public class Harness {
         View v = activity().getWindow().getDecorView();
         v.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY));
         v.layout(0, 0, 720, 1280);
-        return render(v, 720, 1280);
+        android.graphics.Bitmap b = render(v, 720, 1280);
+        drawOverlays(b);
+        return b;
     }
 
     private void screenshot(JsonObject st) throws Throwable {
@@ -1173,6 +1186,8 @@ public class Harness {
         v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
         v.layout(0, 0, w, h);
         android.graphics.Bitmap bmp = render(v, w, h);
+        int dialogs = drawOverlays(bmp);
+        if (dialogs > 0) events.add("screenshot: " + dialogs + " window(s) on top drawn too (dialog / popup)");
         File dir = new File(System.getProperty("apkrun.outdir"), "screens");
         dir.mkdirs();
         String nm = str(st, "name", "shot" + screenshots.size()).replaceAll("[^A-Za-z0-9_.-]", "_");
@@ -1229,7 +1244,10 @@ public class Harness {
      *  HTransfer 2026-12-10). On Android 12+ Robolectric can render the window the way the GPU does
      *  (HardwareRenderingScreenshot, with -Drobolectric.pixelCopyRenderMode=hardware); fall back to View.draw on a
      *  software Canvas when that is not available or fails. */
-    private android.graphics.Bitmap render(View v, int w, int h) {
+    private android.graphics.Bitmap render(View v, int w, int h) { return render(v, w, h, true); }
+
+    private android.graphics.Bitmap render(View v, int w, int h, boolean opaque) {
+        bringTextIntoView(v);
         android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             try {
@@ -1245,7 +1263,7 @@ public class Harness {
                 events.add("NOTE: hardware rendering failed, software screenshot instead: " + rootCause(t));
             }
         }
-        bmp.eraseColor(android.graphics.Color.WHITE);
+        bmp.eraseColor(opaque ? android.graphics.Color.WHITE : android.graphics.Color.TRANSPARENT);
         android.graphics.Canvas c = new android.graphics.Canvas(bmp);
         v.draw(c);
         lastRender = "software";
@@ -1267,6 +1285,15 @@ public class Harness {
         // a Switch / CheckBox / RadioButton often has only an OnCheckedChangeListener: performClick() toggles it all the same
         // (ChargeGuard: Switch#sw_autostart was never tapped, though the report said every element was tried)
         if (v.isClickable() && v.isEnabled() && (v.hasOnClickListeners() || v instanceof android.widget.Checkable)) out.add(v);
+        // the rows of a ListView / GridView: a finger on a row reaches the list's OnItemClickListener, not a click handler of
+        // the row, so the rows were not found and explore said "every element found was tried" (notes app 2026-12-13).
+        // The first 3 rows: one row of a list is usually the same code path as the others.
+        else if (v instanceof android.widget.AdapterView && !(v instanceof android.widget.Spinner) && v.isEnabled()
+                && ((android.widget.AdapterView<?>) v).getOnItemClickListener() != null) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0, n = 0; i < g.getChildCount() && n < 3; i++)
+                if (g.getChildAt(i).getVisibility() == View.VISIBLE && !g.getChildAt(i).hasOnClickListeners()) { out.add(g.getChildAt(i)); n++; }
+        }
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) clickables(g.getChildAt(i), out);
@@ -1396,7 +1423,7 @@ public class Harness {
         layoutRoot();
         List<View> vs = new ArrayList<>(); clickables(root(), vs);
         List<Target> out = new ArrayList<>();
-        for (View v : vs) out.add(new Target(v, describe(v)));
+        for (View v : vs) out.add(new Target(v, v.getParent() instanceof android.widget.AdapterView ? rowLabel(v) : describe(v)));
         composeWalk(root(), out, null);
         return out;
     }
@@ -1465,7 +1492,7 @@ public class Harness {
 
     private void click(Target t) throws Exception {
         if (!t.kind.equals("tap")) { gesture(t); return; }
-        if (!t.virtual()) { t.view.performClick(); return; }
+        if (!t.virtual()) { tap(t.view); return; }
         Object fn = t.action.getClass().getMethod("getAction").invoke(t.action);   // AccessibilityAction.action: () -> Boolean
         if (fn == null) throw new IllegalStateException("no OnClick action on " + t.label);
         java.lang.reflect.Method inv = null;
@@ -1510,13 +1537,19 @@ public class Harness {
     private void explore(JsonObject st) throws Throwable {
         int max = st.has("max") ? st.get("max").getAsInt() : 40;
         boolean shots = "true".equals(System.getProperty("apkrun.screens"));
-        launch(st, false);
+        // with no "activity": the screen the scenario is on, or the launcher activity (it used to fail with "step is missing
+        // 'activity'" after launch_main, notes app 2026-12-13)
+        JsonObject from = st.deepCopy();
+        if (!from.has("activity")) {
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) launch(from, true);
+            from.addProperty("activity", activity.getClass().getName());
+        } else launch(from, false);
         frames(20);
         java.util.Deque<ActivityController<? extends Activity>> stack = new java.util.ArrayDeque<>();
         java.util.Set<String> done = new java.util.HashSet<>(), tappedLabels = new java.util.HashSet<>(), screens = new java.util.LinkedHashSet<>();
         List<String> results = new ArrayList<>();
         Throwable firstFail = null; String failedOn = null;
-        int taps = 0, backs = 0, relaunches = 0, compose = 0, opened = 0, gestures = 0;
+        int taps = 0, backs = 0, relaunches = 0, compose = 0, opened = 0, gestures = 0, rows = 0;
         while (taps < max) {
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
                 if (!stack.isEmpty()) {   // back to the activity that opened it
@@ -1527,7 +1560,7 @@ public class Harness {
                 }
                 if (++relaunches > 3) break;
                 try { if (ctl != null) ctl.pause().stop().destroy(); } catch (Throwable ignore) { }
-                launch(st, false); frames(20); continue;
+                launch(from, false); frames(20); continue;
             }
             List<Target> ts;
             try { ts = allTargets(); } catch (Throwable t) { results.add("could not read the screen: " + rootCause(t)); break; }
@@ -1560,6 +1593,7 @@ public class Harness {
             Target tg = cand.get(0);
             done.add(sig + "\u0000" + tg.full()); tappedLabels.add(tg.full());
             if (tg.virtual()) compose++;
+            if (tg.view != null && !tg.virtual() && tg.view.getParent() instanceof android.widget.AdapterView) rows++;
             if (!tg.kind.equals("tap")) gestures++;
             int acts = startedIntents.size(), toastsBefore = toasts.size();
             List<String> before = screenTexts();
@@ -1633,11 +1667,193 @@ public class Harness {
         } else {
             notes.add("explore: " + taps + " action(s) (" + gestures + " gesture(s): long press, drag, swipe) on " + screens.size() + " screen(s)" + (opened > 0 ? ", opened " + opened + " activit" + (opened == 1 ? "y" : "ies") + " of the app" : "")
                     + (compose > 0 ? "; " + compose + " Jetpack Compose element(s) tapped by running their semantics OnClick action (not a touch gesture)" : "")
+                    + (rows > 0 ? "; " + rows + " list row(s) tapped through their OnItemClickListener" : "")
                     + (taps >= max ? "; stopped at the limit of " + max + " actions (\"max\")" : "; every element found was tried"));
         }
         extra.put("explore_" + short_(st), results);
         for (String r : results) events.add("explore " + r);
+        backStack.clear(); followed = startedIntents.size();   // explore followed its own screens
         if (firstFail != null) throw new AssertionError("explore: tapping " + failedOn + " crashed the app", firstFail);
+    }
+
+    /** What a finger on v reaches, as on a device: v when it handles clicks; else the row of a ListView/GridView it is in,
+     *  which goes to the list's OnItemClickListener; else the nearest view around it with a click handler (a touch that v
+     *  does not take goes to its parent). `click` by text used to call performClick() on the row's TextView, which has no
+     *  handler, so the list never heard of it (notes app 2026-12-13). Returns "" when v took it, what ran instead, or null
+     *  when nothing handles it (then v.performClick() ran all the same). */
+    private String tap(View v) {
+        if (v.hasOnClickListeners() || v instanceof android.widget.Checkable) { v.performClick(); return ""; }
+        for (View c = v; c != null; c = c.getParent() instanceof View ? (View) c.getParent() : null) {
+            if (c.getParent() instanceof android.widget.AdapterView && !(c.getParent() instanceof android.widget.Spinner)) {
+                android.widget.AdapterView<?> av = (android.widget.AdapterView<?>) c.getParent();
+                if (c.hasOnClickListeners()) { c.performClick(); return describe(c) + " (the row's own click handler)"; }
+                int pos = av.getPositionForView(c);
+                if (pos != android.widget.AdapterView.INVALID_POSITION && av.getOnItemClickListener() != null) {
+                    av.performItemClick(c, pos, av.getItemIdAtPosition(pos));
+                    return "row " + pos + " of " + describe(av) + " (its OnItemClickListener)";
+                }
+            }
+            if (c != v && c.isEnabled() && c.hasOnClickListeners()) { c.performClick(); return describe(c) + " (a view around it, as a touch goes to the parent)"; }
+        }
+        return v.performClick() ? "" : null;
+    }
+
+    private String rowLabel(View row) {
+        android.widget.AdapterView<?> av = (android.widget.AdapterView<?>) row.getParent();
+        String t = allText(row).trim().replace('\n', ' ');
+        if (t.length() > 60) t = t.substring(0, 60);
+        return "row " + av.getPositionForView(row) + " of " + describe(av) + (t.isEmpty() ? "" : " \"" + t + "\"");
+    }
+
+    /** The windows shown on top of the current activity (dialogs, popup menus, bottom sheets), bottom to top, each as
+     *  {root view, WindowManager.LayoutParams}. Read from WindowManagerGlobal, the framework's own list of windows. */
+    @SuppressWarnings("unchecked")
+    private List<Object[]> overlays() {
+        List<Object[]> out = new ArrayList<>();
+        if (activity == null || activity.isDestroyed()) return out;
+        try {
+            Object g = Class.forName("android.view.WindowManagerGlobal").getMethod("getInstance").invoke(null);
+            java.lang.reflect.Field fv = g.getClass().getDeclaredField("mViews"), fp = g.getClass().getDeclaredField("mParams");
+            fv.setAccessible(true); fp.setAccessible(true);
+            List<View> views = new ArrayList<>((List<View>) fv.get(g));
+            List<android.view.WindowManager.LayoutParams> ps = new ArrayList<>((List<android.view.WindowManager.LayoutParams>) fp.get(g));
+            View decor = activity.getWindow().peekDecorView();
+            int at = -1;
+            for (int i = 0; i < views.size(); i++) if (views.get(i) == decor) at = i;
+            if (at < 0) return out;
+            for (int i = at + 1; i < views.size() && i < ps.size(); i++) {
+                View v = views.get(i); android.view.WindowManager.LayoutParams p = ps.get(i);
+                if (v.getVisibility() != View.VISIBLE || p.type == android.view.WindowManager.LayoutParams.TYPE_TOAST
+                        || p.type == android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION) continue;
+                out.add(new Object[]{v, p});
+            }
+        } catch (Throwable ignore) { }
+        return out;
+    }
+
+    /** draw the windows on top of the screen (dialogs) into bmp, where the window manager puts them: the dim behind, the
+     *  size from their LayoutParams, the gravity (a dialog's 0 = centered). A screenshot used to show the screen under an
+     *  open AlertDialog as if there were none (notes app 2026-12-13). Returns how many were drawn. */
+    private int drawOverlays(android.graphics.Bitmap bmp) {
+        List<Object[]> ov = overlays();
+        int w = bmp.getWidth(), h = bmp.getHeight(), n = 0;
+        android.graphics.Canvas c = new android.graphics.Canvas(bmp);
+        for (Object[] o : ov) {
+            try {
+                View v = (View) o[0]; android.view.WindowManager.LayoutParams p = (android.view.WindowManager.LayoutParams) o[1];
+                if ((p.flags & android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0)
+                    c.drawColor(android.graphics.Color.argb(Math.round(255 * Math.max(0f, Math.min(1f, p.dimAmount))), 0, 0, 0));
+                int ws = p.width >= 0 ? View.MeasureSpec.makeMeasureSpec(Math.min(p.width, w), View.MeasureSpec.EXACTLY)
+                        : p.width == android.view.ViewGroup.LayoutParams.MATCH_PARENT ? View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
+                        : View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.AT_MOST);
+                int hs = p.height >= 0 ? View.MeasureSpec.makeMeasureSpec(Math.min(p.height, h), View.MeasureSpec.EXACTLY)
+                        : p.height == android.view.ViewGroup.LayoutParams.MATCH_PARENT ? View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+                        : View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.AT_MOST);
+                v.measure(ws, hs);
+                int mw = Math.max(1, v.getMeasuredWidth()), mh = Math.max(1, v.getMeasuredHeight());
+                v.layout(0, 0, mw, mh);
+                frames(5);
+                android.graphics.Rect r = new android.graphics.Rect();
+                android.view.Gravity.apply(p.gravity == 0 ? android.view.Gravity.CENTER : p.gravity, mw, mh,
+                        new android.graphics.Rect(0, 0, w, h), p.x, p.y, r, v.getLayoutDirection());
+                c.drawBitmap(render(v, mw, mh, false), r.left, r.top, null);
+                n++;
+            } catch (Throwable t) { events.add("NOTE: could not draw a window on top of the screen: " + rootCause(t)); }
+        }
+        return n;
+    }
+
+    /** A one-line EditText (singleLine, or an inputType without textMultiLine) lays its text out on a very wide line and
+     *  scrolls it into view in onPreDraw. A screenshot draws without that pre-draw pass, so gravity="right" / "end" text
+     *  was drawn at the line's left part, not at the right edge (notes app 2026-12-13: title and search field not
+     *  right-aligned on the screenshot, though the app was right). Run each TextView's pre-draw pass first, as the device does. */
+    private static void bringTextIntoView(View v) {
+        if (v.getVisibility() == View.GONE) return;
+        if (v instanceof TextView) { try { ((TextView) v).onPreDraw(); } catch (Throwable ignore) { } }
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) bringTextIntoView(((ViewGroup) v).getChildAt(i));
+    }
+
+    /**
+     * After a step a person does (click, back, typing, waiting): the screen the app opened is shown, and a screen that
+     * closed itself is closed, as on a device. Robolectric starts no activity by itself, so a scenario stayed on the old
+     * screen after a tap that opened another (a `launch` step was needed), and finish() ran no onPause/onStop/onDestroy
+     * (a step `pause` was needed to save a note; notes app 2026-12-13). A scenario with "follow": false keeps the old way.
+     *  - an Intent for one of the app's own activities: the current one gets onPause, the new one onCreate..onResume, then
+     *    the current one onStop (it stays under it); FLAG_ACTIVITY_CLEAR_TASK / a screen that finished drops it instead.
+     *  - the current activity finished (finish(), BACK): onPause, the one under it gets onActivityResult when it asked for
+     *    a result, onRestart/onStart/onResume, then onStop/onDestroy of the closed one. Nothing under it: the app closed.
+     */
+    private void followScreens() throws Throwable {
+        for (int round = 0; round < 6; round++) {
+            Intent next = null; Class<? extends Activity> cls = null; int also = 0;
+            for (int k = followed; k < startedIntents.size(); k++) {
+                Class<? extends Activity> c = appActivity(startedIntents.get(k));
+                if (c != null) { if (next != null) also++; next = startedIntents.get(k); cls = c; }
+            }
+            followed = startedIntents.size();
+            if (next != null) { openFollowed(cls, next, also); continue; }
+            if (activity != null && activity.isFinishing() && !activity.isDestroyed()) { closeFollowed(); continue; }
+            return;
+        }
+    }
+
+    private void openFollowed(Class<? extends Activity> cls, Intent in, int skipped) throws Throwable {
+        ActivityController<? extends Activity> prev = ctl;
+        Activity pa = activity;
+        boolean alive = pa != null && !pa.isDestroyed();
+        boolean drop = alive && pa.isFinishing();
+        if ((in.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TASK) != 0) {
+            while (!backStack.isEmpty()) { ActivityController<? extends Activity> b = backStack.pop(); try { b.destroy(); } catch (Throwable ignore) { } }
+            drop = true;
+        }
+        if (alive && !pa.isFinishing()) prev.pause();
+        events.add("the app opened " + cls.getName() + (skipped > 0 ? " (and " + skipped + " other screen(s) under it, not shown)" : "")
+                + ": showing it, as on a device" + (pa != null ? " (" + pa.getClass().getSimpleName() + " " + (drop ? "closes" : "stays under it") + ")" : ""));
+        ctl = Robolectric.buildActivity(cls, new Intent(in));
+        activity = ctl.get();
+        openedWith.put(activity, in);
+        try {
+            ctl.create();
+            if (activity.isFinishing()) {   // closed itself in onCreate: no onStart/onResume, back to the one that opened it
+                ctl.destroy(); idle();
+                events.add(cls.getName() + " called finish() in onCreate: onStart/onResume skipped, as on a device");
+                ctl = prev; activity = pa;
+                if (alive && !pa.isFinishing()) { prev.resume(); idle(); }
+                return;
+            }
+            ctl.start(); ctl.postCreate(null); ctl.resume(); ctl.visible(); idle();
+        } catch (Throwable t) {
+            events.add("opening " + cls.getName() + " crashed");
+            throw t;
+        }
+        events.add("resumed " + cls.getName());
+        if (alive) {
+            if (drop) { prev.stop().destroy(); idle(); }
+            else { prev.stop(); backStack.push(prev); }
+        }
+    }
+
+    private void closeFollowed() throws Throwable {
+        ActivityController<? extends Activity> c = ctl;
+        Activity a = activity;
+        c.pause(); idle();
+        String ev = a.getClass().getSimpleName() + " finished: onPause";
+        if (!backStack.isEmpty()) {
+            ctl = backStack.pop(); activity = ctl.get();
+            Intent asked = openedWith.get(a);
+            if (asked != null) {
+                try {   // only an Intent sent with startActivityForResult has a request code to answer
+                    Shadows.shadowOf(activity).receiveResult(asked, Shadows.shadowOf(a).getResultCode(), Shadows.shadowOf(a).getResultIntent());
+                    ev += ", onActivityResult(" + Shadows.shadowOf(a).getResultCode() + ") of " + activity.getClass().getSimpleName();
+                } catch (Throwable notForResult) { }
+            }
+            ctl.restart(); ctl.resume(); idle();
+            ev += ", back to " + activity.getClass().getSimpleName() + " (onRestart, onStart, onResume)";
+        } else ev += " (no screen of the app under it: the app is closed, as on a device)";
+        c.stop(); c.destroy(); idle();
+        events.add(ev + ", then onStop and onDestroy of " + a.getClass().getSimpleName());
+        openedWith.remove(a);
+        if (backStack.isEmpty() && ctl == c) { /* nothing under it: keep the closed activity as the current one */ }
     }
 
     /** checked state of every visible Checkable view (Switch, CheckBox, RadioButton, ToggleButton, CheckedTextView) */
@@ -1755,14 +1971,40 @@ public class Harness {
     private View find(JsonObject st) {
         View root = root();
         View found = null;
+        // a dialog or popup on top of the screen first (its buttons are what a finger reaches), then the screen
+        List<View> roots = new ArrayList<>();
+        List<Object[]> ov = overlays();
+        for (int i = ov.size() - 1; i >= 0; i--) roots.add((View) ov.get(i)[0]);
+        roots.add(root);
         if (st.has("id")) {
             int id = idOf(str(st, "id"));
-            found = root.findViewById(id);
+            for (View r : roots) if (found == null) found = r.findViewById(id);
         } else {
-            found = search(root, st);
+            // the best match, not the first: the exact text before a text that only contains it, and a view that handles
+            // a tap before one that does not ("Delete" found the dialog's message "Delete this item?" before its button)
+            List<View> all = new ArrayList<>();
+            for (View r : roots) searchAll(r, st, all);
+            int best = -1;
+            for (View v : all) {
+                String t = st.has("text") ? String.valueOf(((TextView) v).getText()) : String.valueOf(v.getContentDescription());
+                int score = (t.trim().equals(str(st, st.has("text") ? "text" : "desc").trim()) ? 2 : 0) + (v.hasOnClickListeners() ? 1 : 0) + (v.isShown() ? 4 : 0);
+                if (score > best) { best = score; found = v; }
+            }
         }
         if (found == null) throw new AssertionError("view not found: " + st + "\n" + dumpTree());
         return found;
+    }
+
+    private void searchAll(View v, JsonObject st, List<View> out) {
+        View m = searchSelf(v, st);
+        if (m != null) out.add(m);
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) searchAll(((ViewGroup) v).getChildAt(i), st, out);
+    }
+
+    private View searchSelf(View v, JsonObject st) {
+        if (st.has("text")) return v instanceof TextView && String.valueOf(((TextView) v).getText()).contains(str(st, "text")) ? v : null;
+        if (st.has("desc")) return v.getContentDescription() != null && v.getContentDescription().toString().contains(str(st, "desc")) ? v : null;
+        return null;
     }
 
     private View findOrNull(JsonObject st) {
@@ -1863,21 +2105,6 @@ public class Harness {
         throw new AssertionError("cannot build AnnotatedString for SetText");
     }
 
-    private View search(View v, JsonObject st) {
-        boolean ok = true;
-        if (st.has("text")) ok = v instanceof TextView && String.valueOf(((TextView) v).getText()).contains(str(st, "text"));
-        else if (st.has("desc")) ok = v.getContentDescription() != null && v.getContentDescription().toString().contains(str(st, "desc"));
-        if (ok && (st.has("text") || st.has("desc"))) return v;
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                View r = search(g.getChildAt(i), st);
-                if (r != null) return r;
-            }
-        }
-        return null;
-    }
-
     private int idOf(String s) {
         if (s.startsWith("0x")) return (int) Long.parseLong(s.substring(2), 16);
         String n = s.replace("@+id/", "").replace("@id/", "");
@@ -1897,6 +2124,7 @@ public class Harness {
         if (activity == null) return "(no activity)";
         StringBuilder sb = new StringBuilder();
         dump(root(), 0, sb);
+        for (Object[] o : overlays()) { sb.append("--- window on top (dialog / popup) ---\n"); dump((View) o[0], 0, sb); }
         return sb.toString();
     }
 

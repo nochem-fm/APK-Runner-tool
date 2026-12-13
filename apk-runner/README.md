@@ -32,7 +32,9 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 | op | fields |
 |---|---|
 | launch_main / launch | `activity` (".Name" or full), `extras`, `action`, `categories` (list) |
-| click / set_text / assert_exists | view by `id` (resource name or 0xHEX), `text` (contains) or `desc`; set_text also `value` |
+| click / set_text / assert_exists | view by `id` (resource name or 0xHEX), `text` (contains) or `desc`; set_text also `value`. An open dialog or popup is searched first, then the screen; by `text`/`desc` the best match wins (exact text before "contains", a view with a click handler before one without, a shown view before a hidden one) |
+| (screens) | as on a device: after `click`, `back`, `set_text`, `wait` and `idle`, a screen of the app that the app opened is shown (the one under it gets onPause, then onStop), and a screen that called `finish()` (or got BACK) is closed: onPause, onActivityResult of the screen under it when it asked for a result, its onRestart/onStart/onResume, then onStop/onDestroy. No `launch` or `pause` step is needed for that. `"follow": false` on a scenario keeps the old way (the scenario stays on the first screen; `assert_activity_started` still sees the Intent) |
+| (list rows) | a `click` on a row of a ListView/GridView (or on a text inside it) reaches the list's OnItemClickListener, as a finger does; a view with no click handler passes the tap to the nearest view around it that has one |
 | assert_text | optional view selector + `equals` / `contains` / `regex` (no selector = all text on screen) |
 | assert_activity_started | `activity`, and/or `action` + `data_contains` (an Intent to another app, e.g. a browser link: `{"op":"assert_activity_started","action":"android.intent.action.VIEW","data_contains":"example.org"}`) |
 | assert_toast / assert_log | `contains` / `contains` |
@@ -49,7 +51,7 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 | grant | `permission` |
 | dump | prints the view tree; any step may also have `"dump": true` |
 | fail | `message` (forces a failure) |
-| explore | `activity`, optional `max` (12): taps every clickable view once, each on a fresh launch; records started activity / toast / dialog / finish / crash per tap (`smoke --explore` adds one per activity) |
+| explore | optional `activity` (default: the screen the scenario is on, or the launcher activity), optional `max` (40): taps every clickable view once, the first 3 rows of a list with an OnItemClickListener, then gestures; records started activity / toast / dialog / finish / crash per tap (`smoke --explore` adds one per activity) |
 
 Jetpack Compose: `click`, `set_text`, `assert_text` and `assert_exists` also find Compose elements, through the semantics
 tree: `text` (contained in the node's text), `desc` (content description) or `id` (the `testTag`). A Compose click runs
@@ -84,7 +86,9 @@ extras - read the failure before assuming a bug.
 
 ## Screenshots (real rendering)
 `apkrun smoke app.apk --locale he --screens` renders every launched Activity to a PNG (`apkrun-report/<apk>/screens/`), and the
-`screenshot` op (`name`, `width`, `height`) does it inside your own scenarios. Uses Robolectric native graphics (real Skia and
+`screenshot` op (`name`, `width`, `height`) does it inside your own scenarios. A dialog or popup that is open is drawn on top
+of the screen, with the dim behind it, where the window manager puts it; one-line text fields get their pre-draw pass first,
+so `gravity="right"` / `"end"` text is drawn at the right edge as on a device. Uses Robolectric native graphics (real Skia and
 fonts), so Hebrew/RTL layout, colors, icons are visible; **Claude can open the PNG with the Read tool and look at it**.
 Notes: it is a one-frame render of the view tree, not a live screen: no animations in progress, no WebView, no SurfaceView/video,
 no system bars. Slower (about 2x). Verified on API 34 only. `harness/src/org/robolectric/nativeruntime/BitmapRegionDecoderNatives.java`
