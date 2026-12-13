@@ -4,6 +4,17 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.31 (2026-12-13)
+
+- `apkrun dev` build with Gradle: when it fails, the error now shows Gradle's whole cause chain (which library, from
+  which address, and the network error), not only "Could not resolve all artifacts".
+- CI dev kit job: a Gradle build runs again (up to 3 tries) only when Gradle could not download its libraries
+  (`.github/ci/gradle_retry.sh`); any other failure still stops at once. Gradle's downloads are cached between runs,
+  and the Gradle logs are kept as an artifact when a build fails.
+- CI dev kit job: the cause of the failures was Maven Central answering GitHub's runners with HTTP 429 (Too Many
+  Requests). A Gradle init script (`.github/ci/maven-mirror.init.gradle`, CI only) puts Google's official mirror of
+  Maven Central first; the projects' own repositories stay after it.
+
 ## 1.1.30 (2026-12-13)
 
 Warm /data template for the google_apis image too (the image apps with only ARM native code run on).

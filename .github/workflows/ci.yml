@@ -46,6 +46,20 @@ jobs:
           path: /home/runner/apkrun-home/deps
           key: apkrun-deps-api34-${{ hashFiles('.deps-key') }}
 
+      - name: Cache Gradle downloads (Android and Kotlin plugins, libraries)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-9
+          key: devkit-gradle-${{ hashFiles('apk-runner/py/devkit_templates.py') }}
+          restore-keys: devkit-gradle-
+
+      - name: Gradle downloads go to Google's mirror of Maven Central first (Maven Central answers runners with 429)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/ci/maven-mirror.init.gradle ~/.gradle/init.d/
+
       - name: apkrun dev setup (no licence to accept)
         working-directory: apk-runner
         run: python3 apkrun dev setup
@@ -78,21 +92,30 @@ jobs:
 
       - name: Gradle templates (Material 3 views in Kotlin and Java, Compose Material 3) with the runner's SDK -> loop
         working-directory: apk-runner
+        # gradle_retry.sh runs a build again only when Gradle could not download its libraries.
         run: |
           for t in views:kotlin views:java compose:kotlin; do
             ui=${t%%:*}; lang=${t##*:}; d=/tmp/g-$ui-$lang
             python3 apkrun dev new $d --ui $ui --lang $lang --package com.example.g${ui}${lang}
-            python3 apkrun dev loop $d --scenarios $d/scenarios.json | tee /tmp/g.txt
+            ../.github/ci/gradle_retry.sh $d /tmp/g.txt python3 apkrun dev loop $d --scenarios $d/scenarios.json
             grep -q "RESULT: 1 pass, 0 fail" /tmp/g.txt
           done
 
       - name: Release build with R8, and an App Bundle turned into a universal APK
         working-directory: apk-runner
         run: |
-          python3 apkrun dev loop /tmp/g-views-java --release --scenarios /tmp/g-views-java/scenarios.json | tee /tmp/r.txt
+          ../.github/ci/gradle_retry.sh /tmp/g-views-java /tmp/r.txt python3 apkrun dev loop /tmp/g-views-java --release --scenarios /tmp/g-views-java/scenarios.json
           grep -q "RESULT: 1 pass, 0 fail" /tmp/r.txt
-          python3 apkrun dev loop /tmp/g-views-kotlin --aab --scenarios /tmp/g-views-kotlin/scenarios.json | tee /tmp/a.txt
+          ../.github/ci/gradle_retry.sh /tmp/g-views-kotlin /tmp/a.txt python3 apkrun dev loop /tmp/g-views-kotlin --aab --scenarios /tmp/g-views-kotlin/scenarios.json
           grep -q "RESULT: 1 pass, 0 fail" /tmp/a.txt
+
+      - name: Keep the Gradle logs when a build failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: devkit-gradle-logs
+          path: /tmp/g-*/build-gradle.log
+          if-no-files-found: ignore
 
   robolectric:
     name: Robolectric selftest (API ${{ matrix.api }})
