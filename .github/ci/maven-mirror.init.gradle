@@ -1,0 +1,22 @@
+// CI only. Maven Central (repo.maven.apache.org) answers GitHub's shared runners with
+// HTTP 429 Too Many Requests, and the Gradle plugin portal forwards to it, so a dev kit
+// build could not download the Kotlin plugin and its libraries. Google's official mirror
+// of Maven Central is tried first; the project's own google(), mavenCentral() and
+// gradlePluginPortal() stay after it, so nothing is lost if the mirror lacks a file.
+// Android libraries live only on google(), so the mirror is not asked for them.
+def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+def addMirror = { repos ->
+    repos.maven {
+        name = 'MavenCentralGoogleMirror'
+        url = uri(mirror)
+        content {
+            excludeGroupByRegex 'com\\.android(\\..*)?'
+            excludeGroupByRegex 'androidx(\\..*)?'
+            excludeGroupByRegex 'com\\.google\\.android(\\..*)?'
+        }
+    }
+}
+gradle.beforeSettings { settings ->
+    addMirror(settings.pluginManagement.repositories)
+    addMirror(settings.dependencyResolutionManagement.repositories)
+}

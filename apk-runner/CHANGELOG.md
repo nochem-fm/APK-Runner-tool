@@ -11,6 +11,9 @@ changes meaning or is removed; new fields keep the number.
 - CI dev kit job: a Gradle build runs again (up to 3 tries) only when Gradle could not download its libraries
   (`.github/ci/gradle_retry.sh`); any other failure still stops at once. Gradle's downloads are cached between runs,
   and the Gradle logs are kept as an artifact when a build fails.
+- CI dev kit job: the cause of the failures was Maven Central answering GitHub's runners with HTTP 429 (Too Many
+  Requests). A Gradle init script (`.github/ci/maven-mirror.init.gradle`, CI only) puts Google's official mirror of
+  Maven Central first; the projects' own repositories stay after it.
 
 ## 1.1.30 (2026-12-13)
 
