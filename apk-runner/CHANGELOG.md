@@ -4,6 +4,13 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.25 (2026-12-13)
+
+- **Nightly corpus: each app on the image it needs.** The emulator stage of the F-Droid run sends an app whose native code
+  is ARM only to `google_apis` (ARM translation) and every other app to `default`, one boot per image. Before, after
+  `default` became the default, ARM-only apps would have been "not installable on this image" and left untested. The
+  summary table names the image of each app.
+
 ## 1.1.24 (2026-12-12)
 
 The Java side of a WebView page runs in Robolectric.
