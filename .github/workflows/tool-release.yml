@@ -63,4 +63,7 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then echo "dry run: nothing published"; exit 0; fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "APK Runner $VER" --notes-file "$NOTES" --latest
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,url,isLatest
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '{tag_name, name, html_url, target_commitish, draft}'
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [ "$latest" != "$TAG" ]; then echo "::error::published, but the latest release is $latest, not $TAG"; exit 1; fi
+          echo "$TAG is the latest release"
