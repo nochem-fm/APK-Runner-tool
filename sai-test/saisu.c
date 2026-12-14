@@ -49,6 +49,7 @@ static int daemon_main(void) {
     int dn = open("/dev/null", O_RDWR); dup2(dn, 0); dup2(dn, 1); dup2(dn, 2);
     for (;;) {
         int c = accept(s, 0, 0); if (c < 0) continue;
+        { int f = open("/data/local/tmp/su_count", O_WRONLY | O_CREAT | O_APPEND, 0644); if (f >= 0) { if (write(f, "x\n", 2) < 0) { } close(f); } }
         if (fork() == 0) {
             close(s);
             int fds[3]; static char cmd[65536]; memset(cmd, 0, sizeof cmd);
