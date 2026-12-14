@@ -259,10 +259,12 @@ apk-runner/
   shellsim/            פקודות root/shell מדומות (נרשמות, לא מורצות)
   samples/, scenarios/ אפליקציות ותרחישים לבדיקה עצמית (apkrun selftest)
   tests/               בדיקות יחידה של הכלי
-.github/workflows/     ci.yml (הבדיקות של הריפו), apk-test.yml (הדרך השלישית), corpus.yml (F-Droid בלילה), pinned.yml (אפליקציות קבועות)
+.github/workflows/     ci.yml (הבדיקות של הריפו), apk-test.yml (הדרך השלישית), corpus.yml (F-Droid בלילה), pinned.yml (אפליקציות קבועות),
+                       tool-release.yml (פרסום ריליס של הכלי, בהפעלה ידנית)
 templates/apk-test.yml להעתקה לריפו שלכם
 docs/GITHUB_ACTIONS.md הסבר מלא על הדרך השלישית
 docs/CLAUDE_DETAILS.md ההמשך של START_HERE: אמולטור, סרטון, apkrun dev, סביבה חלשה
+docs/releases/         הערות הגרסה של כל ריליס (V1.1.31.md וכו') ואיך מפרסמים
 START_HERE.md          הפניה ל-apk-runner/START_HERE.md
 ```
 

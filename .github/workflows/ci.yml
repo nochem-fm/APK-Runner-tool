@@ -22,6 +22,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: python3 -m unittest
         run: python3 -m unittest discover -s apk-runner/tests -v
+      - name: Release checks (tool-release.yml)
+        run: |
+          python3 -m unittest discover -s .github/ci -p 'test_release_check.py' -v
+          v=$(cat apk-runner/VERSION)
+          if [ -f "docs/releases/V$v.md" ]; then python3 .github/ci/release_check.py "V$v" "docs/releases/V$v.md"; fi
 
   devkit:
     name: Dev kit (build, decompile, rebuild, sign, loop)
