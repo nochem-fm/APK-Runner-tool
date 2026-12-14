@@ -14,6 +14,9 @@ changes meaning or is removed; new fields keep the number.
 - CI dev kit job: the cause of the failures was Maven Central answering GitHub's runners with HTTP 429 (Too Many
   Requests). A Gradle init script (`.github/ci/maven-mirror.init.gradle`, CI only) puts Google's official mirror of
   Maven Central first; the projects' own repositories stay after it.
+- Releases of the tool: workflow `tool-release.yml` (by hand, on main) publishes release `V<version>` with the notes in
+  `docs/releases/V<version>.md`, after `.github/ci/release_check.py` checks the tag against `VERSION` and the notes file.
+  It stops when the tag or release exists. CI runs the same check on the current version's notes.
 
 ## 1.1.30 (2026-12-13)
 

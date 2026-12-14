@@ -1,0 +1,66 @@
+# Publishes a release of the tool itself (APK Runner x.y.z), with notes written in the repository.
+# Started by hand only: Actions -> "Tool release" -> Run workflow, on branch main. A Claude session cannot create a
+# release itself; with the user's yes it can start this workflow.
+# It stops, and changes nothing, when: it does not run on main, the tag or release already exists, the tag does not match
+# apk-runner/VERSION, or the notes file is missing, empty or does not mention the version (.github/ci/release_check.py).
+# It never changes or deletes an existing release or tag. Notes live in docs/releases/<tag>.md.
+name: Tool release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to create on main, V<version> (must match apk-runner/VERSION), for example V1.1.31"
+        type: string
+        required: true
+      notes:
+        description: "Release notes file in the repository (empty: docs/releases/<tag>.md)"
+        type: string
+        default: ""
+      dry_run:
+        description: Only run the checks, publish nothing
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: tool-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag }}
+      NOTES_INPUT: ${{ inputs.notes }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Only from main
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::run this workflow on main (it ran on $GITHUB_REF): a release is tagged on main only"; exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check the tag, VERSION and the notes
+        run: |
+          NOTES=${NOTES_INPUT:-docs/releases/$TAG.md}
+          echo "NOTES=$NOTES" >> "$GITHUB_ENV"
+          python3 .github/ci/release_check.py "$TAG" "$NOTES"
+      - name: Stop if the tag or the release exists
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
+            echo "::error::tag $TAG already exists: this workflow never moves a tag"; exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::release $TAG already exists: this workflow never changes an existing release"; exit 1
+          fi
+      - name: Publish (tag on this commit of main, marked latest)
+        run: |
+          VER=$(cat apk-runner/VERSION)
+          echo "release $TAG, title 'APK Runner $VER', commit $GITHUB_SHA, notes $NOTES"
+          if [ "$DRY_RUN" = "true" ]; then echo "dry run: nothing published"; exit 0; fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "APK Runner $VER" --notes-file "$NOTES" --latest
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,name,url,isLatest
