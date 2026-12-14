@@ -71,6 +71,7 @@ static int daemon_main(void) {
 }
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--daemon")) return daemon_main();
+    if (argc > 1 && (!strcmp(argv[1], "-v") || !strcmp(argv[1], "-V"))) { printf("sai-test-su\n"); return 0; }
     int s = socket(AF_UNIX, SOCK_STREAM, 0); struct sockaddr_un a; socklen_t l = addr(&a);
     if (connect(s, (struct sockaddr *)&a, l)) { fprintf(stderr, "su: permission denied (no su daemon)\n"); return 1; }
     static char buf[65536]; int len;
