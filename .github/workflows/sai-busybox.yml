@@ -14,15 +14,14 @@ jobs:
       - name: Download and check
         working-directory: sai-test/busybox
         run: |
-          sudo dpkg --add-architecture armhf; sudo dpkg --add-architecture i386
-          sudo apt-get update -qq 2>&1 | tail -2 || true
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-user-static >/dev/null
-          for a in armhf i386; do
-            apt-get download busybox-static:$a || { echo "ports mirror for $a"; }
-          done
-          ls -la *.deb || true
-          # armhf lives on ports.ubuntu.com
-          [ -f busybox-static_*_armhf.deb ] || { V=$(apt-cache policy busybox-static | awk '/Candidate/{print $2}' | sed 's/^1://'); curl -fsSLO "http://ports.ubuntu.com/pool/main/b/busybox/busybox-static_${V}_armhf.deb"; }
+          apt-get download busybox-static:i386
+          V=$(dpkg-deb -f busybox-static_*_i386.deb Version | sed 's/^1://')
+          # armhf is not on the amd64 mirror: same version from ports.ubuntu.com
+          curl -fsSLO "http://ports.ubuntu.com/pool/main/b/busybox/busybox-static_${V}_armhf.deb"
+          ls -la *.deb
           for d in *.deb; do a=$(echo $d | sed -E 's/.*_([a-z0-9]+)\.deb/\1/'); mkdir -p x_$a && dpkg-deb -x $d x_$a; cp "$(find x_$a -name busybox -type f | head -n 1)" busybox-$a; done
           mv busybox-armhf busybox-arm; mv busybox-i386 busybox-x86; chmod 755 busybox-arm busybox-x86
           file busybox-arm busybox-x86
