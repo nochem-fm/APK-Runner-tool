@@ -1,0 +1,4 @@
+busybox-static 1:1.36.1-6ubuntu3.1 (Ubuntu noble), GPL-2.0
+source: https://launchpad.net/ubuntu/+source/busybox/1:1.36.1-6ubuntu3.1
+bbfba254e6875bbb25e0cfbba21e4be95f1c5980ace66925559179b8674ed4a0  busybox-arm
+16deb5af1901b810d937759d6bf5c0a8b9f36ee2336f31daefd8edf75576a74f  busybox-x86
