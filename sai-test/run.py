@@ -77,6 +77,45 @@ path = sh("pm path com.test.kitkat"); print("kitkat after reboot:", path)
 dp = sh("dumpsys package com.test.kitkat | grep -iE 'codePath|pkgFlags|flags='"); print(dp)
 check("/system/app/" in path or "SYSTEM" in dp, "after reboot the system knows KitKat Test as a system app")
 launch(); shot("C1_after_reboot")
+
+# ---------- the new ⋮ menu (Qin 1s: system PopupMenu text was white on white)
+x = dump()
+more = None
+for m in re.finditer(r'<node [^>]*?class="android.widget.ImageView"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
+    x1, y1, x2, y2 = map(int, m.groups())
+    if y2 < 200 and x1 < 200: more = ((x1 + x2) // 2, (y1 + y2) // 2); break
+if more:
+    sh(f"input tap {more[0]} {more[1]}"); time.sleep(1.5); shot("D1_menu")
+    x = dump(); check(all(t in x for t in ["היסטוריה", "רענן", "הגדרות", "אבחון"]), "⋮ menu shows its four items")
+    sh("input keyevent 4"); time.sleep(1)
+else:
+    check(False, "⋮ button found")
+
+# ---------- the user's bug: move to system, reboot, then "ביטול" from history -> the app vanished
+def where(): return sh("pm path com.test.kitkat") or "(not installed)"
+print("before undo:", where())
+sh("am start -n com.noahem.systemappinstaller/.HistoryActivity"); time.sleep(4); shot("E1_history")
+x = dump(); print("history texts:", " | ".join(texts(x))[:700])
+check(tap("ביטול", x), "history shows 'ביטול' for the move")
+w, x = wait_text(["בטל העברה"], 15); shot("E2_confirm")
+tap("בטל העברה")
+w, x = wait_text(["הפעולה הושלמה", "הפעולה נכשלה", "הוסרה מהמערכת"], 120); shot("E3_undo_result")
+print("undo dialog:", " | ".join(texts(x))[:900])
+print("after undo, before reboot:", where())
+check("הפעולה נכשלה" not in x, "undo finished without an error")
+print("dumpsys:", sh("dumpsys package com.test.kitkat | grep -iE 'codePath|pkgFlags|flags=|versionCode'"))
+print("logcat PM:", adb("logcat", "-d", "-s", "PackageManager:*")[-1500:])
+adb("logcat", "-c")
+if not tap("הפעל מחדש עכשיו"): sh("reboot")
+time.sleep(10); adb("wait-for-device")
+for i in range(120):
+    if sh("getprop sys.boot_completed") == "1": break
+    time.sleep(3)
+time.sleep(10)
+path = where(); print("after undo + reboot:", path)
+print("logcat PM after boot:", adb("logcat", "-d", "-s", "PackageManager:*")[-2500:])
+check(path.startswith("package:/data/app/"), "after undo + reboot the app is still installed, as a user app")
+check(not sh("ls /system/app/com.test.kitkat.apk 2>&1").endswith("com.test.kitkat.apk"), "and it is gone from /system/app")
 check(not app_crashed(), "no crash in the whole run")
 print("\n".join(["", "==== RESULT ===="] + RESULT))
 log_shots()
