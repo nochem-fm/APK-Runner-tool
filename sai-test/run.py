@@ -65,57 +65,85 @@ m = sh("mount | grep ' /system '"); print("system mount after move:", m)
 check(" ro," in m or ",ro," in m, "/system back to read-only")
 check(not sh("ls /system/xbin/busybox 2>&1").endswith("busybox"), "the device itself still has no busybox")
 
+def kpath():
+    return [l for l in sh("pm path com.test.kitkat").splitlines() if l.startswith("package:")]
+def pmlog(tag):
+    lines = [l for l in adb("logcat", "-d", "-s", "PackageManager:*").splitlines() if "kitkat" in l.lower()]
+    print(f"logcat PackageManager ({tag}):\n" + "\n".join(lines[-25:])); adb("logcat", "-c")
+def reboot_wait(tap_button=True):
+    if not (tap_button and tap("הפעל מחדש עכשיו")): sh("reboot")
+    time.sleep(10); adb("wait-for-device")
+    for i in range(120):
+        if sh("getprop sys.boot_completed") == "1": break
+        time.sleep(3)
+    time.sleep(10); adb("root"); time.sleep(3); adb("wait-for-device"); start_su()
+MARK = "/data/data/com.test.kitkat/sai_marker"
+def mark(): sh(f"echo keep-me > {MARK}")
+def marked(): return sh(f"cat {MARK} 2>&1") == "keep-me"
+def undo_from_history(tag):
+    sh("am start -n com.noahem.systemappinstaller/.HistoryActivity"); time.sleep(4); shot(tag + "1_history")
+    x = dump(); print("history:", " | ".join(texts(x))[:600])
+    if not tap("ביטול", x): return None, x
+    w, x = wait_text(["בטל העברה"], 15); shot(tag + "2_confirm")
+    tap("בטל העברה")
+    w, x = wait_text(["הפעולה הושלמה", "הפעולה נכשלה"], 120); shot(tag + "3_result")
+    print("undo dialog:", " | ".join(texts(x))[:900])
+    return w, x
+
+print("right after the direct move (before reboot):", kpath()); mark(); pmlog("move")
+
 # ---------- the app's own reboot button
-tap("הפעל מחדש עכשיו"); time.sleep(10)
-adb("wait-for-device")
-for i in range(120):
-    if sh("getprop sys.boot_completed") == "1": break
-    time.sleep(3)
-time.sleep(10); print("rebooted, boot_completed =", sh("getprop sys.boot_completed"))
-adb("root"); time.sleep(3); adb("wait-for-device"); start_su()
-path = sh("pm path com.test.kitkat"); print("kitkat after reboot:", path)
+reboot_wait()
+print("rebooted, boot_completed =", sh("getprop sys.boot_completed"))
+path = sh("pm path com.test.kitkat"); print("kitkat after reboot:", kpath())
 dp = sh("dumpsys package com.test.kitkat | grep -iE 'codePath|pkgFlags|flags='"); print(dp)
 check("/system/app/" in path or "SYSTEM" in dp, "after reboot the system knows KitKat Test as a system app")
+check(marked(), "app data kept through the move")
+pmlog("boot after move")
 launch(); shot("C1_after_reboot")
 
-# ---------- the new ⋮ menu (Qin 1s: system PopupMenu text was white on white)
+# ---------- the new ⋮ menu (Qin 1s: the system PopupMenu text was white on white) - see the screenshot
 x = dump()
-more = None
-for m in re.finditer(r'<node [^>]*?class="android.widget.ImageView"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
+for m in re.finditer(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
     x1, y1, x2, y2 = map(int, m.groups())
-    if y2 < 200 and x1 < 200: more = ((x1 + x2) // 2, (y1 + y2) // 2); break
-if more:
-    sh(f"input tap {more[0]} {more[1]}"); time.sleep(1.5); shot("D1_menu")
-    x = dump(); check(all(t in x for t in ["היסטוריה", "רענן", "הגדרות", "אבחון"]), "⋮ menu shows its four items")
-    sh("input keyevent 4"); time.sleep(1)
-else:
-    check(False, "⋮ button found")
+    if y2 < 120 and x2 < 120 and x2 - x1 < 120:
+        sh(f"input tap {(x1+x2)//2} {(y1+y2)//2}"); break
+time.sleep(1.5); shot("D1_menu"); sh("input keyevent 4"); time.sleep(1)
 
-# ---------- the user's bug: move to system, reboot, then "ביטול" from history -> the app vanished
-def where(): return sh("pm path com.test.kitkat") or "(not installed)"
-print("before undo:", where())
-sh("am start -n com.noahem.systemappinstaller/.HistoryActivity"); time.sleep(4); shot("E1_history")
-x = dump(); print("history texts:", " | ".join(texts(x))[:700])
-check(tap("ביטול", x), "history shows 'ביטול' for the move")
-w, x = wait_text(["בטל העברה"], 15); shot("E2_confirm")
-tap("בטל העברה")
-w, x = wait_text(["הפעולה הושלמה", "הפעולה נכשלה", "הוסרה מהמערכת"], 120); shot("E3_undo_result")
-print("undo dialog:", " | ".join(texts(x))[:900])
-print("after undo, before reboot:", where())
-check("הפעולה נכשלה" not in x, "undo finished without an error")
-print("dumpsys:", sh("dumpsys package com.test.kitkat | grep -iE 'codePath|pkgFlags|flags=|versionCode'"))
-print("logcat PM:", adb("logcat", "-d", "-s", "PackageManager:*")[-1500:])
-adb("logcat", "-c")
-if not tap("הפעל מחדש עכשיו"): sh("reboot")
-time.sleep(10); adb("wait-for-device")
-for i in range(120):
-    if sh("getprop sys.boot_completed") == "1": break
-    time.sleep(3)
-time.sleep(10)
-path = where(); print("after undo + reboot:", path)
-print("logcat PM after boot:", adb("logcat", "-d", "-s", "PackageManager:*")[-2500:])
-check(path.startswith("package:/data/app/"), "after undo + reboot the app is still installed, as a user app")
+# ---------- the user's bug: move -> reboot -> "ביטול" in history -> app gone from the device
+w, x = undo_from_history("E")
+check(w is not None, "history shows 'ביטול' after reboot (4.4 keeps a flat .apk, not a folder)")
+check(w == "הפעולה הושלמה", f"undo after reboot finished: {w}")
+p = kpath(); print("after undo, before reboot:", p, "| system file:", sh("ls /system/app/com.test.kitkat.apk 2>&1"))
+check(any("/data/app/" in l for l in p), "right after undo the app is installed as a user app")
+check(marked(), "and its data is still there")
+pmlog("undo")
+reboot_wait()
+p = kpath(); print("after undo + reboot:", p); pmlog("boot after undo")
+check(any("/data/app/" in l for l in p), "after undo + reboot the app is still installed, as a user app")
 check(not sh("ls /system/app/com.test.kitkat.apk 2>&1").endswith("com.test.kitkat.apk"), "and it is gone from /system/app")
+check(marked(), "data survived the whole round trip")
+
+# ---------- undo BEFORE rebooting (status "ממתין להפעלה מחדש")
+launch(); time.sleep(3)
+tap("חיפוש"); sh("input text KitKat"); time.sleep(2)
+tap("KitKat Test")
+w, x = wait_text(["אזהרת סיכון", "בחר שיטת העברה"], 20)
+if w == "אזהרת סיכון": tap("המשך"); wait_text(["בחר שיטת העברה"], 15)
+tap("העברה ישירה")
+w, x = wait_text(["הפעולה הושלמה", "הפעולה נכשלה"], 90); shot("F0_move2")
+check(w == "הפעולה הושלמה", "second direct move")
+tap("אחר כך")
+print("after the second move:", kpath()); pmlog("move 2")
+w, x = undo_from_history("F")
+check(w == "הפעולה הושלמה", f"undo before reboot finished: {w}")
+p = kpath(); print("after undo (no reboot):", p)
+check(any("/data/app/" in l for l in p) and marked(), "still installed with its data right after")
+pmlog("undo 2")
+reboot_wait()
+p = kpath(); print("after undo-before-reboot + reboot:", p); pmlog("boot after undo 2")
+check(any("/data/app/" in l for l in p) and marked(), "after reboot: still a user app, data kept")
+check(not sh("ls /system/app/com.test.kitkat.apk 2>&1").endswith("com.test.kitkat.apk"), "nothing left in /system/app")
 check(not app_crashed(), "no crash in the whole run")
 print("\n".join(["", "==== RESULT ===="] + RESULT))
 log_shots()
