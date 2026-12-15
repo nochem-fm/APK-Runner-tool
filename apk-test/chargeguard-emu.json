@@ -1,47 +1,55 @@
 {"locale":"he","scenarios":[
  {"name":"emu: home, both features off","steps":[
+   {"op":"sim_battery","level":55,"charging":false},
    {"op":"launch_main"},
    {"op":"assert_text","id":"status_title","equals":"ההגנה כבויה"},
    {"op":"assert_text","id":"limit_hint","contains":"כבוי"},
    {"op":"assert_text","id":"level_hint","contains":"כבוי"},
    {"op":"screenshot","name":"emu-home"}
  ]},
- {"name":"emu: current limit only, root refused by Android -> monitor only","steps":[
+ {"name":"emu: charger connected -> switch locked, dialog","steps":[
    {"op":"sim_battery","level":55,"charging":true},
    {"op":"launch_main"},
+   {"op":"click","id":"sw_level"},
+   {"op":"assert_exists","text":"נתק את הכבל ונסה שוב"},
+   {"op":"screenshot","name":"emu-locked"},
+   {"op":"click","text":"הבנתי"},
+   {"op":"assert_text","id":"level_hint","contains":"כבוי"}
+ ]},
+ {"name":"emu: unplugged -> on; plugged -> cannot turn off; unplugged -> off","steps":[
+   {"op":"sim_battery","level":55,"charging":false},
+   {"op":"launch_main"},
    {"op":"click","id":"sw_current"},
-   {"op":"wait","ms":6000},
+   {"op":"wait","ms":5000},
    {"op":"assert_text","id":"root_chip","equals":"אין root"},
    {"op":"assert_text","id":"status_title","equals":"מנטר"},
-   {"op":"assert_text","id":"limit_hint","contains":"האפליקציה מגבילה"},
-   {"op":"assert_text","id":"level_hint","contains":"כבוי"},
-   {"op":"screenshot","name":"emu-current-only"},
-   {"op":"click","id":"sw_current"},
-   {"op":"wait","ms":3000},
-   {"op":"assert_text","id":"status_title","equals":"ההגנה כבויה"}
- ]},
- {"name":"emu: % stop only (independent of the current limit)","steps":[
-   {"op":"launch_main"},
-   {"op":"click","id":"sw_level"},
-   {"op":"wait","ms":5000},
-   {"op":"assert_text","id":"status_title","equals":"מנטר"},
-   {"op":"assert_text","id":"status_body","contains":"ההטענה תיעצר"},
-   {"op":"assert_text","id":"limit_hint","contains":"כבוי"},
-   {"op":"screenshot","name":"emu-level-only"},
-   {"op":"click","id":"sw_level"},
-   {"op":"wait","ms":3000},
-   {"op":"assert_text","id":"status_title","equals":"ההגנה כבויה"}
- ]},
- {"name":"emu: unplug while running","steps":[
    {"op":"sim_battery","level":55,"charging":true},
-   {"op":"launch_main"},
+   {"op":"wait","ms":3000},
+   {"op":"screenshot","name":"emu-current-on-charging"},
    {"op":"click","id":"sw_current"},
+   {"op":"assert_exists","text":"נתק את הכבל ונסה שוב"},
+   {"op":"click","text":"הבנתי"},
+   {"op":"assert_text","id":"limit_hint","contains":"האפליקציה מגבילה"},
+   {"op":"sim_battery","level":55,"charging":false},
+   {"op":"wait","ms":2000},
+   {"op":"click","id":"sw_current"},
+   {"op":"wait","ms":3000},
+   {"op":"assert_text","id":"status_title","equals":"ההגנה כבויה"}
+ ]},
+ {"name":"emu: reset while charging (allowed)","steps":[
+   {"op":"sim_battery","level":55,"charging":false},
+   {"op":"launch_main"},
+   {"op":"click","id":"sw_level"},
    {"op":"wait","ms":4000},
-   {"op":"sim_battery","level":54,"charging":false},
+   {"op":"sim_battery","level":56,"charging":true},
+   {"op":"click","id":"btn_reset"},
+   {"op":"assert_exists","text":"לאפס הכל?"},
+   {"op":"screenshot","name":"emu-reset-confirm"},
+   {"op":"click","text":"אפס"},
    {"op":"wait","ms":4000},
-   {"op":"assert_text","id":"status_title","equals":"מנטר"},
-   {"op":"screenshot","name":"emu-unplugged"},
-   {"op":"click","id":"sw_current"}
+   {"op":"assert_text","id":"status_title","equals":"ההגנה כבויה"},
+   {"op":"assert_text","id":"level_hint","contains":"כבוי"},
+   {"op":"screenshot","name":"emu-after-reset"}
  ]},
  {"name":"emu: credit opens the forum profile","steps":[
    {"op":"launch_main"},
