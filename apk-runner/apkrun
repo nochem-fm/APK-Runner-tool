@@ -172,7 +172,10 @@ def harness_first(app_jar):
     put its copy first and the run died before any scenario (NY player 5.6, 2026-12-10: 0/52, NoSuchMethodError).
     The app then runs with the harness's newer guava, which keeps the old API; the report notes it.
     The same for gson: the harness reads its scenarios with gson 2.15 before the sandbox exists; Nova Launcher bundles an
-    older gson and the run died with NoSuchMethodError JsonReader.getStrictness (0/200)."""
+    older gson and the run died with NoSuchMethodError JsonReader.getStrictness (0/200).
+    The same for JUnit: the test runner IS JUnit. Did I Take My Meds bundles (R8-shrunk) junit 4.12 and JUnit's own
+    ParentRunner came from the app: "ClassCastException: Collections$UnmodifiableCollection cannot be cast to List" in
+    Robolectric's runner, 0 of 12 (F-Droid corpus 2026-12-15). Its hamcrest goes with it."""
     try:
         with zipfile.ZipFile(app_jar) as z: names = set(z.namelist())
     except Exception:
@@ -182,6 +185,8 @@ def harness_first(app_jar):
         out += [j for j in cp_libs() if re.match(r"guava-\d", os.path.basename(j))]
     if "com/google/gson/stream/JsonReader.class" in names:
         out += [j for j in cp_libs() if re.match(r"gson-\d", os.path.basename(j))]
+    if any(n.startswith("org/junit/") for n in names):
+        out += [j for j in cp_libs() if re.match(r"(junit-4\.13|hamcrest-core-)", os.path.basename(j))]
     return out
 
 def graft_first(first, wd):
@@ -189,7 +194,8 @@ def graft_first(first, wd):
     copy of the same classes (JarFix --graft). Built once per app and kept in the work dir; on any error the plain jar."""
     app_jar = os.path.join(wd, "app.jar"); out = []
     for j in first:
-        g = os.path.join(wd, "first-g3-" + os.path.basename(j))   # g3: only what the app uses, never final; opened as R8 opened it
+        if not re.match(r"(guava|gson)-", os.path.basename(j)): out.append(j); continue   # JUnit: the runner's own, as is
+        g = os.path.join(wd, "first-g4-" + os.path.basename(j))   # g4: only what the app uses, never final; opened as R8 opened it (also private static)
         if not (os.path.exists(g) and os.path.getmtime(g) >= os.path.getmtime(app_jar)):
             cp = ":".join([os.path.join(HOME, "harness-classes")] + asm_tools() + cp_libs())
             try: rc, o = sh(["java", "-Xmx1g", "-cp", cp, "apkrun.JarFix", "--graft", g + ".tmp", j, app_jar], timeout=300)
@@ -413,17 +419,25 @@ def prepare(apk, args):
                                  f"them to the superclass, the JVM does not); added back: {fix['constructor_examples'][:3]}")
                 if fix.get("max_stack_fixed"):
                     notes.append(f"{fix['max_stack_fixed']} class(es) declared a max stack/locals smaller than their code uses (dex->jar conversion); recomputed, otherwise the JVM aborts. Examples: {fix['max_stack_examples'][:3]}")
+                if fix.get("multidex_disabled"):
+                    notes.append("MultiDex.install made a no-op, as on Android 5+ where the runtime loads every classes*.dex itself "
+                                 "(on the JVM it tried to patch the class loader and the app could not start): " + ", ".join(fix["multidex_disabled"]))
                 if fix.get("relocated_from_kotlin"):
                     notes.append(f"{fix['relocated_from_kotlin']} app class(es) R8 had put in the kotlin.* package (they call android.*) were moved to apkrun_relocated.kotlin.*: Robolectric loads kotlin.* outside its sandbox, which broke them (LinkageError). Examples: {fix['relocated_examples'][:3]}")
                 if not fix.get("enjarify_used"):
                     notes.append("enjarify cross-check did not run (" + fix.get("enjarify_error", "?") + "); dex2jar output used as is")
+        n_srv = copy_java_services(apk, jar)
+        if n_srv: notes.append(f"{n_srv} Java service file(s) of the APK (META-INF/services, read by ServiceLoader: e.g. kotlinx "
+                               "coroutines' Main dispatcher) copied into the converted jar")
         # which classes of the APK did NOT make it into the jar (neither converter managed them)?
         try:
             with zipfile.ZipFile(apk) as z:
                 want = set()
                 for n in z.namelist():
                     if re.match(r"classes\d*\.dex$", n): want.update(dex_class_names(z.read(n)))
-            with zipfile.ZipFile(jar) as z: have = {n[:-6] for n in z.namelist() if n.endswith(".class")}
+            # a class JarFix moved out of kotlin/ (fix 6) is still there, under apkrun_relocated/: it was counted as lost
+            # (legacyphotoframe 2026-12-13: "1084 relocated" and "NOT CONVERTED: 1084", the same classes)
+            with zipfile.ZipFile(jar) as z: have = {n[:-6].removeprefix("apkrun_relocated/") for n in z.namelist() if n.endswith(".class")}
             rt = set()
             for rj in runtime_jars():
                 with zipfile.ZipFile(rj) as z: rt.update(n[:-6] for n in z.namelist() if n.endswith(".class"))
@@ -463,7 +477,37 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 29   # bump when prepare() output changes, so cached work dirs are rebuilt (29: JarFix reads API 34's framework jar, not the last by name; 28: both lines merged, packer detection from main, version 1.1.17; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 31   # bump when prepare() output changes, so cached work dirs are rebuilt (31: renamed HiddenApiBypass found by its contents, private static members widened, guava/gson only grafted; 30: META-INF/services copied, MultiDex no-op, relocated classes not counted as lost; 29: JarFix reads API 34's framework jar, not the last by name; 28: both lines merged, packer detection from main, version 1.1.17; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+
+def copy_java_services(apk, jar):
+    """Copy the APK's META-INF/services/* into the converted jar. dex2jar converts only classes, so ServiceLoader found
+    nothing: kotlinx coroutines threw "Module with the Main dispatcher is missing" on the first Dispatchers.Main when
+    R8 had not inlined its ServiceLoader call (circadiandisplay, drawanywhere, cloudsound: F-Droid corpus 2026-12-13..15).
+    Class names that JarFix moved to apkrun_relocated/ are written under their new name. Returns how many files."""
+    try:
+        with zipfile.ZipFile(jar) as z:
+            names = set(z.namelist())
+        def cls(n):
+            n = n.strip()
+            if not n or n.startswith("#"): return n
+            if n.replace(".", "/") + ".class" not in names and "apkrun_relocated/" + n.replace(".", "/") + ".class" in names:
+                return "apkrun_relocated." + n
+            return n
+        add = {}
+        with zipfile.ZipFile(apk) as z:
+            for n in z.namelist():
+                if not n.startswith("META-INF/services/") or n.endswith("/"): continue
+                body = z.read(n).decode("utf-8", "replace")
+                out = "META-INF/services/" + cls(n[len("META-INF/services/"):])
+                if out in names: continue
+                add[out] = "\n".join(cls(l.split("#")[0]) for l in body.splitlines()).strip() + "\n"
+        if add:
+            with zipfile.ZipFile(jar, "a") as z:
+                for n, b in add.items(): z.writestr(n, b)
+        return len(add)
+    except Exception as e:
+        log(f"WARNING: could not copy the APK's META-INF/services into the jar: {e}")
+        return 0
 
 def dex_index(name):   # classes.dex -> 1, classes2.dex -> 2 ... (the order ART loads them in)
     m = re.match(r"classes(\d*)\.dex$", os.path.basename(name))
@@ -835,9 +879,10 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
         for a in meta["activities"]:
             sc.append({"name": f"explore {short(a['name'], pkg)} (use every screen: taps and gestures)", "steps": [{"op": "explore", "activity": a["name"], **how(a)}], "_internal": not a["exported"]})
     for s in meta["services"]:
-        kind = {"android.permission.BIND_ACCESSIBILITY_SERVICE": "accessibility", "android.permission.BIND_INPUT_METHOD": "ime"}.get(s.get("permission"))
-        if kind:   # bound by the system (Settings > Accessibility / keyboard), never started by the app
-            label = "accessibility service" if kind == "accessibility" else "keyboard (input method)"
+        kind = {"android.permission.BIND_ACCESSIBILITY_SERVICE": "accessibility", "android.permission.BIND_INPUT_METHOD": "ime",
+                "android.permission.BIND_QUICK_SETTINGS_TILE": "tile"}.get(s.get("permission"))
+        if kind:   # bound by the system (Settings > Accessibility / keyboard / the Quick Settings panel), never started by the app
+            label = {"accessibility": "accessibility service", "ime": "keyboard (input method)", "tile": "Quick Settings tile"}[kind]
             sc.append({"name": f"{label} {short(s['name'], pkg)} (bound as the system does)",
                        "steps": [{"op": "bind_system_service", "service": s["name"], "kind": kind}, {"op": "stop_services"}],
                        "_ime_no_meta": kind == "ime" and "meta_data" in s and "android.view.im" not in s["meta_data"]})
@@ -916,9 +961,10 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     key = SDK_TO_KEY[api]
     first = harness_first(os.path.join(wd, "app.jar"))
     if first and not any("bundles its own" in n for n in BUNDLE_NOTES):
-        BUNDLE_NOTES.append("the app bundles its own " + " and ".join(os.path.basename(j).split("-")[0] for j in first) + "; the harness's newer copy ("
+        names = list(dict.fromkeys(os.path.basename(j).split("-")[0] for j in first if not os.path.basename(j).startswith("hamcrest")))
+        BUNDLE_NOTES.append("the app bundles its own " + " and ".join(names) + "; the harness's newer copy ("
                             + ", ".join(os.path.basename(j) for j in first) + ") is used instead, because the test runner needs it "
-                            "before the app is loaded (both libraries keep their old APIs, so the app's calls still resolve)")
+                            "before the app is loaded (these libraries keep their old APIs, so the app's calls still resolve)")
     first = graft_first(first, wd)
     cp = [os.path.join(HOME, "harness-classes"), cfg] + first + [os.path.join(wd, "app.jar")] + app_cp_libs(os.path.join(wd, "app.jar")) + [os.path.join(DEPS, "android-platforms", "android-34.jar")]
     ensure_shellsim()
@@ -1160,6 +1206,14 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                                      "new JVM (APKRUN_REENTRY_MAX, default 8); use the emulator for the rest."})
         else:
             c_out = clean(out)
+            own = junit_failure(c_out, s["name"])
+            if own and "installAndCreateApplication" in own and "callApplicationOnCreate" not in own:
+                # the Application failed in attachBaseContext (before onCreate): JUnit printed it under this scenario's
+                # name and the JVM went on. It used to be reported as "the JVM died" (legacyphotoframe, MultiDex 2026-12-13)
+                results.append({"name": s["name"], "status": "FAIL", "category": "app_start",
+                                "stack": "The Application failed to start (Application.attachBaseContext threw) before the scenario could run "
+                                         "(app code, or a tool limit: look at the first app frame).\n" + own[:2500]})
+                continue
             if "callApplicationOnCreate" in c_out and not timed_out and not first_crash:
                 # Robolectric builds the Application before each scenario: an exception there leaves no result file
                 i = c_out.find("Caused by:", c_out.find("callApplicationOnCreate") - 6000)
@@ -1185,6 +1239,17 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                             "stack": "No result written - the JVM died before this scenario finished.\n" + c_out[-2500:]})
     out_of_context(scenarios, results)
     return results, dur, clean(out)
+
+ART_INTERNAL = re.compile(r"HiddenApiBypass|setHiddenApiExemptions|NoSuchMethodException: sun\.misc\.Unsafe\.getUnsafe|"
+                          r"NoSuchFieldException: (?:artMethod|accessFlags|declaringClass)\b|dalvik\.system\.VMRuntime\.setHiddenApiExemptions")
+
+def junit_failure(out, name):
+    """JUnit's failure text for the scenario called `name` ("3) run[<name>](apkrun.Harness)" or, JUnit 4.12, "3) [<name>]"),
+    up to the next failure; '' when JUnit printed none for it."""
+    m = re.search(r"^\d+\) (?:run)?\[" + re.escape(name) + r"\](?:\(apkrun\.Harness\))?\n", out, re.M)
+    if not m: return ""
+    end = re.search(r"^(?:\d+\) |FAILURES!!!|Tests run:|=====)", out[m.end():], re.M)
+    return out[m.end():m.end() + (end.start() if end else 4000)].strip()
 
 def vendor_api(stack):
     """the framework class whose member the app calls and this Android lacks, or None. Only the OWNER of the missing method
@@ -1256,6 +1321,17 @@ def out_of_context(scenarios, results):
             r["stack"] = ("The crash is inside Google Play services / Firebase code (" + top + "), which works with the Play services "
                           "app. Here that app is simulated and answers nothing, so this is most likely a simulator limit: check it "
                           "on the emulator (its image has the real Play services).\n") + st
+    for r in results:
+        # the app reaches into ART itself (hidden-API bypass through Unsafe, ART's own fields): a phone runs it, the JVM
+        # has no ART. Blocker (F-Droid corpus 2026-12-15) failed every scenario like this and the table called it an app
+        # failure. JarFix 8b handles the HiddenApiBypass library, renamed or not; what still fails here is a simulator
+        # limit, and so a tool suspect, not an app verdict.
+        st = r.get("stack") or ""
+        if r.get("status") == "FAIL" and r.get("category") in ("exception", "app_start", None) and ART_INTERNAL.search(st):
+            r["status"] = "WARN"; r["category"] = "simulator-limit"
+            r["stack"] = ("The failure comes from code that works on Android's runtime (ART) itself (" + ART_INTERNAL.search(st).group(0)
+                          + "): bypassing hidden-API limits, Unsafe on ART's own objects. The JVM is not ART, so this is a simulator "
+                          "limit, not an app verdict: check it on the emulator.\n") + st
     for s, r in zip(scenarios, results):
         st = r.get("stack") or ""
         if s.get("_disabled") and r.get("status") in ("FAIL", "WARN") and "class not found in app code" in st:

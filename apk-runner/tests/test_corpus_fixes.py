@@ -1,0 +1,87 @@
+"""Tool fixes from the F-Droid corpus runs of 2026-12-13..15 that can be checked without a JVM or an emulator."""
+import os, tempfile, unittest, zipfile
+from unittest import mock
+from helpers import load_apkrun
+import android_emu as E
+
+A = load_apkrun()
+
+
+class JavaServicesTest(unittest.TestCase):
+    def test_copied_and_relocated(self):
+        d = tempfile.mkdtemp()
+        apk, jar = os.path.join(d, "a.apk"), os.path.join(d, "app.jar")
+        with zipfile.ZipFile(apk, "w") as z:
+            z.writestr("classes.dex", b"")
+            z.writestr("META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory",
+                       "# comment\nkotlinx.coroutines.android.AndroidDispatcherFactory\n")
+            z.writestr("META-INF/services/kotlin.Plugin", "kotlin.Impl\n")
+        with zipfile.ZipFile(jar, "w") as z:
+            z.writestr("kotlinx/coroutines/android/AndroidDispatcherFactory.class", b"")
+            z.writestr("apkrun_relocated/kotlin/Plugin.class", b"")
+            z.writestr("apkrun_relocated/kotlin/Impl.class", b"")
+        self.assertEqual(A.copy_java_services(apk, jar), 2)
+        with zipfile.ZipFile(jar) as z:
+            self.assertIn("kotlinx.coroutines.android.AndroidDispatcherFactory",
+                          z.read("META-INF/services/kotlinx.coroutines.internal.MainDispatcherFactory").decode())
+            # a class JarFix moved is named under its new place, in the file name and in the body
+            self.assertEqual(z.read("META-INF/services/apkrun_relocated.kotlin.Plugin").decode().strip(), "apkrun_relocated.kotlin.Impl")
+        self.assertEqual(A.copy_java_services(apk, jar), 0)   # already there: not added twice
+
+
+class JunitFailureTest(unittest.TestCase):
+    OUT = ("1) run[app_start](apkrun.Harness)\njava.lang.RuntimeException: boom\n\tat x.y(Z.java:1)\n"
+           "2) [activity .Main]\njava.lang.IllegalStateException: other\n\nFAILURES!!!\nTests run: 2")
+
+    def test_both_formats(self):
+        self.assertIn("boom", A.junit_failure(self.OUT, "app_start"))
+        self.assertNotIn("other", A.junit_failure(self.OUT, "app_start"))
+        self.assertIn("other", A.junit_failure(self.OUT, "activity .Main"))
+        self.assertEqual(A.junit_failure(self.OUT, "missing"), "")
+
+
+class ArtInternalTest(unittest.TestCase):
+    def test_hidden_api_bypass_is_a_simulator_limit(self):
+        st = ("java.lang.NoClassDefFoundError: Could not initialize class d62\n\tat com.merxury.blocker.BlockerApplication.onCreate(Unknown Source)\n"
+              "Caused by: java.lang.ExceptionInInitializerError\nCaused by: java.lang.NoSuchMethodException: sun.misc.Unsafe.getUnsafe()\n")
+        sc = [{"name": "app_start", "steps": []}]
+        rs = [{"status": "FAIL", "category": "app_start", "stack": st}]
+        A.out_of_context(sc, rs)
+        self.assertEqual((rs[0]["status"], rs[0]["category"]), ("WARN", "simulator-limit"))
+
+    def test_plain_app_crash_untouched(self):
+        sc = [{"name": "app_start", "steps": []}]
+        rs = [{"status": "FAIL", "category": "app_start", "stack": "java.lang.NullPointerException\n\tat com.x.App.onCreate(Unknown Source)\n"}]
+        A.out_of_context(sc, rs)
+        self.assertEqual(rs[0]["status"], "FAIL")
+
+
+class AppPidTest(unittest.TestCase):
+    EV = ("12-14 10:00:01 I am_proc_start: [0,4321,10123,com.rootmyandroid,top-activity,{com.rootmyandroid/com.rootmyandroid.Main}]\n"
+          "12-14 10:00:09 I am_proc_died: [0,1111,com.other,0,2]\n")
+
+    def test_parse_events(self):
+        self.assertEqual(E.proc_starts(self.EV, "com.rootmyandroid"), ["4321"])
+        self.assertEqual(E.proc_end(self.EV, "com.rootmyandroid"), "")
+        self.assertIn("com.other", E.proc_end(self.EV, "com.other"))
+
+    def test_pid_from_events_when_pidof_and_ps_miss(self):
+        def adb(*a, **k):
+            if a[:2] == ("shell", "pidof"): return 1, ""
+            if a[0] == "shell" and a[1].startswith("ps "): return 0, "PID NAME ARGS\n1 init /init\n"
+            if a[0] == "shell" and "/proc/4321" in a[1]: return 0, "yes\n"
+            return 0, self.EV
+        with mock.patch.object(E, "adb", adb):
+            self.assertEqual(E.app_pid("com.rootmyandroid", ("logcat", "-b", "events", "-d")), "4321")
+            self.assertEqual(E.app_pid("com.rootmyandroid"), "")   # without the events log: not found
+
+    def test_pid_from_ps(self):
+        def adb(*a, **k):
+            if a[:2] == ("shell", "pidof"): return 0, ""
+            return 0, "PID NAME ARGS\n77 com.rootmyandroid com.rootmyandroid\n"
+        with mock.patch.object(E, "adb", adb):
+            self.assertEqual(E.app_pid("com.rootmyandroid"), "77")
+
+
+if __name__ == "__main__":
+    unittest.main()

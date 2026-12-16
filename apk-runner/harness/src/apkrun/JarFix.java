@@ -194,6 +194,40 @@ public class JarFix {
      * was overridden by the harness's own subclass (IncompatibleClassChangeError, ImmutableList$Itr, Keep it up).
      * A static field added this way is set by the app's static initialiser, run after the harness's in try/catch.
      */
+    /** the twin whose descriptor this is, when only one twin has it (getDeclaredMethods and the field lists share theirs) */
+    static String twinByDesc(String desc) {
+        String found = null;
+        for (String t : JVM_TWINS) { int p = t.indexOf('(');
+            if (t.substring(p).equals(desc)) { if (found != null) return null; found = t.substring(0, p); } }
+        return found;
+    }
+
+    /** a HiddenApiBypass that R8 renamed: its static initialiser takes sun.misc.Unsafe, and it holds the library's strings */
+    static boolean obfuscatedBypass(byte[] b) {
+        if (b.length > 64 * 1024 || !contains(b, "sun/misc/Unsafe") || !(contains(b, "HiddenApiBypass") || contains(b, "setHiddenApiExemptions"))) return false;
+        try {
+            ClassNode cn = node(b);
+            for (MethodNode m : cn.methods) {
+                if (!m.name.equals("<clinit>")) continue;
+                boolean unsafe = false, tag = false;
+                for (AbstractInsnNode i = m.instructions.getFirst(); i != null; i = i.getNext()) {
+                    if (i instanceof LdcInsnNode) { Object c = ((LdcInsnNode) i).cst;
+                        if (c instanceof Type && ((Type) c).getInternalName().equals("sun/misc/Unsafe")) unsafe = true;
+                        if ("HiddenApiBypass".equals(c) || "setHiddenApiExemptions".equals(c)) tag = true; }
+                    if (i instanceof FieldInsnNode && ((FieldInsnNode) i).desc.equals("Lsun/misc/Unsafe;")) unsafe = true;
+                }
+                return unsafe && tag;
+            }
+        } catch (Throwable t) { /* not one */ }
+        return false;
+    }
+
+    static boolean contains(byte[] b, String s) {
+        byte[] n = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        outer: for (int i = 0; i + n.length <= b.length; i++) { for (int j = 0; j < n.length; j++) if (b[i + j] != n[j]) continue outer; return true; }
+        return false;
+    }
+
     /** name+descriptor of each method apkrun.HiddenApiJvm has: the HiddenApiBypass methods it stands in for */
     static final Set<String> JVM_TWINS = new HashSet<>(Arrays.asList(
         "invoke(Ljava/lang/Class;Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
@@ -270,7 +304,11 @@ public class JarFix {
         int mask = Opcodes.ACC_PRIVATE | Opcodes.ACC_PROTECTED;
         if (r[3].equals("f")) { for (FieldNode f : h.fields) if (f.name.equals(r[1]) && f.desc.equals(r[2]) && (f.access & Opcodes.ACC_PUBLIC) == 0) { f.access = (f.access & ~mask) | Opcodes.ACC_PUBLIC; return true; } }
         else for (MethodNode m : h.methods) if (m.name.equals(r[1]) && m.desc.equals(r[2]) && (m.access & Opcodes.ACC_PUBLIC) == 0) {
-            if (m.name.equals("<init>") || (m.access & Opcodes.ACC_PRIVATE) == 0) { m.access = (m.access & ~mask) | Opcodes.ACC_PUBLIC; return true; } }
+            // a private STATIC method too (SD Maid SE 2026-12-13: Dagger code calls guava's ImmutableSet.construct, which
+            // R8 opened in the app's copy: IllegalAccessError in Application.onCreate, 0 of 28). Static calls are
+            // invokestatic either way; a private instance method stays private (opening it would make it overridable).
+            if (m.name.equals("<init>") || (m.access & Opcodes.ACC_PRIVATE) == 0 || (m.access & Opcodes.ACC_STATIC) != 0) {
+                m.access = (m.access & ~mask) | Opcodes.ACC_PUBLIC; return true; } }
         return false;
     }
 
@@ -450,7 +488,7 @@ public class JarFix {
                 return (new ClassReader(cb).getAccess() & Opcodes.ACC_INTERFACE) != 0;
             } catch (Throwable t) { return null; }
         });
-        List<String> itfFixed = new ArrayList<>(), versionBumped = new ArrayList<>();
+        List<String> itfFixed = new ArrayList<>(), versionBumped = new ArrayList<>(), superItf = new ArrayList<>();
         for (Map.Entry<String, byte[]> e : res.entrySet()) {
             if (!e.getKey().endsWith(".class")) continue;
             try {
@@ -463,6 +501,16 @@ public class JarFix {
                         if (mi.owner.startsWith("[")) continue;
                         Boolean itf = isItf.apply(mi.owner);
                         if (itf != null && itf != mi.itf) { mi.itf = itf; n++; }
+                        // 5c. invokespecial of an interface's default method is legal on the JVM only when that interface
+                        //    is a DIRECT superinterface of the class. R8 retargets `super.m()` to the interface that
+                        //    declares the default when the superclass does not (Compose's UiApplier.onEndChanges calls
+                        //    Applier.onEndChanges, Applier being AbstractApplier's interface): ART accepts it, the JVM
+                        //    throws IncompatibleClassChangeError "is in an indirect superinterface" (cloudsound, every
+                        //    Compose screen). The class already implements it through its superclass, so it is declared
+                        //    again directly: nothing else changes.
+                        if (op == Opcodes.INVOKESPECIAL && Boolean.TRUE.equals(itf) && !mi.name.equals("<init>")
+                                && (cn.access & Opcodes.ACC_INTERFACE) == 0 && !mi.owner.equals(cn.name)
+                                && !cn.interfaces.contains(mi.owner)) { cn.interfaces.add(mi.owner); n++; superItf.add(cn.name + " +" + mi.owner); }
                     }
                 // 5. static/private methods in an interface, and invokestatic/invokespecial of an interface method,
                 //    are only legal from class version 52 (Java 8). dex2jar writes older versions: the JVM threw
@@ -580,6 +628,26 @@ public class JarFix {
                 if (changed) { ClassWriter w = new ClassWriter(0); cn.accept(w); res.put(cls + ".class", w.toByteArray()); gmsFixed.add(cls); }
             } catch (Throwable t) { /* keep as is */ }
         }
+        // 10. MultiDex: on Android 5+ (ART) the runtime loads every classes*.dex itself and MultiDex.install does nothing
+        //    ("VM has multidex support, MultiDex support library is disabled"). On the JVM it reads java.vm.version
+        //    ("21.0.x" is not Dalvik's "2.1.0" form), decides the VM cannot, and patches the class loader's dex path list:
+        //    "MultiDex installation failed (Field pathList not found in class ...SdkSandboxClassLoader)" in
+        //    attachBaseContext, so the app never started (legacyphotoframe, dsbdirect: F-Droid corpus 2026-12-13/14).
+        //    All the app's classes are in one jar here, as on ART: install returns at once. Only unobfuscated names.
+        List<String> multidexOff = new ArrayList<>();
+        for (String cls : new String[]{"androidx/multidex/MultiDex", "android/support/multidex/MultiDex"}) {
+            byte[] b = res.get(cls + ".class");
+            if (b == null) continue;
+            try {
+                ClassNode cn = node(b); boolean changed = false;
+                for (MethodNode m : cn.methods) {
+                    if (!m.name.equals("install") || !m.desc.equals("(Landroid/content/Context;)V") || (m.access & Opcodes.ACC_STATIC) == 0) continue;
+                    m.instructions.clear(); m.tryCatchBlocks.clear(); m.localVariables = null;
+                    m.instructions.add(new InsnNode(Opcodes.RETURN)); m.maxStack = 0; changed = true;
+                }
+                if (changed) { ClassWriter w = new ClassWriter(0); cn.accept(w); res.put(cls + ".class", w.toByteArray()); multidexOff.add(cls); }
+            } catch (Throwable t) { /* keep as is */ }
+        }
         // 8b. LSPosed HiddenApiBypass lifts Android's hidden-API limits by writing into ART's own objects through
         //    Unsafe. On the JVM its static initialiser fails, and the app's Application.onCreate with it (Neo Store
         //    2026-12-12: 0 of 16; the emulator runs it). The JVM has no such limits, so here its initialiser does
@@ -587,13 +655,35 @@ public class JarFix {
         //    newInstance, getDeclaredMethods and the rest call apkrun.HiddenApiJvm, which does the same by reflection
         //    (Neo Store's Application calls HiddenApiBypass.invoke).
         List<String> bypassFixed = new ArrayList<>(), bypassLeft = new ArrayList<>();
-        byte[] hb = res.get("org/lsposed/hiddenapibypass/HiddenApiBypass.class");
+        //    R8 renames the class and its methods when the app keeps no rule for it (Blocker: class d62, its static
+        //    initialiser fails on Unsafe.getUnsafe and BlockerApplication with it; 0 of 21 on 2026-12-15, the emulator
+        //    runs it). That class is found by what it holds: a static initialiser that takes sun.misc.Unsafe and the
+        //    library's own strings ("HiddenApiBypass" log tag, setHiddenApiExemptions). Its methods are then told by
+        //    descriptor: static (String...)Z / ()Z are the exemption calls, and a descriptor only one twin has is that twin.
+        List<String> bypassClasses = new ArrayList<>();
+        if (res.containsKey("org/lsposed/hiddenapibypass/HiddenApiBypass.class")) bypassClasses.add("org/lsposed/hiddenapibypass/HiddenApiBypass");
+        for (Map.Entry<String, byte[]> e : res.entrySet()) {
+            String k = e.getKey();
+            if (!k.endsWith(".class") || k.startsWith("org/lsposed/hiddenapibypass/") || k.startsWith("apkrun/")) continue;
+            if (obfuscatedBypass(e.getValue())) bypassClasses.add(k.substring(0, k.length() - 6));
+        }
+        for (String bypassCls : bypassClasses) {
+        boolean renamed = !bypassCls.equals("org/lsposed/hiddenapibypass/HiddenApiBypass");
+        byte[] hb = res.get(bypassCls + ".class");
+        int before = bypassFixed.size();
+        Map<String, String> origName = new HashMap<>();
         if (hb != null) try {
             ClassNode cn = node(hb);
             for (MethodNode m : cn.methods) {
+                if (renamed && (m.access & Opcodes.ACC_STATIC) != 0 && !m.name.startsWith("<")) {
+                    String twin = twinByDesc(m.desc), was = m.name;
+                    if (twin != null) m.name = twin;   // the twin's own name, so the code below treats it as one
+                    else if (m.desc.equals("([Ljava/lang/String;)Z") || m.desc.equals("()Z")) m.name = m.name + "$HiddenApiExemptions";
+                    if (!m.name.equals(was)) { origName.put(m.name + m.desc, was + " (" + twin + ")"); origName.put(m.name, was + " (" + (twin == null ? "setHiddenApiExemptions" : twin) + ")"); }
+                }
                 boolean init = m.name.equals("<clinit>");
                 boolean ex = m.name.endsWith("HiddenApiExemptions") && m.desc.endsWith(")Z") && (m.access & Opcodes.ACC_STATIC) != 0;
-                if (!init && !ex && (m.access & Opcodes.ACC_STATIC) != 0 && !JVM_TWINS.contains(m.name + m.desc)
+                if (!renamed && !init && !ex && (m.access & Opcodes.ACC_STATIC) != 0 && !JVM_TWINS.contains(m.name + m.desc)
                         && (m.name.equals("invoke") || m.name.equals("newInstance")) && adaptTwin(m)) {
                     bypassFixed.add(m.name + m.desc); continue;   // R8 changed the parameters (dropped an unused one, ...)
                 }
@@ -618,8 +708,16 @@ public class JarFix {
             for (MethodNode m : cn.methods)
                 if ((m.access & Opcodes.ACC_STATIC) != 0 && !m.name.startsWith("<") && !bypassFixed.contains(m.name) && !bypassFixed.contains(m.name + m.desc))
                     bypassLeft.add(m.name + m.desc);
-            if (!bypassFixed.isEmpty()) { ClassWriter w = new ClassWriter(0); cn.accept(w); res.put("org/lsposed/hiddenapibypass/HiddenApiBypass.class", w.toByteArray()); }
-        } catch (Throwable t) { bypassFixed.clear(); }
+            if (bypassFixed.size() > before) {
+                if (renamed) {   // back to the app's own method names: the app's callers use them
+                    ClassNode orig = node(hb);
+                    for (int i = 0; i < cn.methods.size(); i++) cn.methods.get(i).name = orig.methods.get(i).name;
+                    for (int i = before; i < bypassFixed.size(); i++) bypassFixed.set(i, bypassCls.replace('/', '.') + "." + origName.getOrDefault(bypassFixed.get(i), bypassFixed.get(i)));
+                }
+                ClassWriter w = new ClassWriter(0); cn.accept(w); res.put(bypassCls + ".class", w.toByteArray());
+            }
+        } catch (Throwable t) { while (bypassFixed.size() > before) bypassFixed.remove(bypassFixed.size() - 1); }
+        }
         // 7. max stack: dex2jar sometimes declares a max stack smaller than a block of the method needs (Compose's
         //    DerivedSnapshotState.currentRecord: NEW, DUP + 3 args with maxStack=3). With -Xverify:none the JVM does
         //    not reject the class but aborts the whole process later ("Internal Error (generateOopMap.cpp) Illegal
@@ -669,11 +767,12 @@ public class JarFix {
         System.out.println("{\"replaced_from_enjarify\":" + replaced.size() + ",\"replaced_examples\":" + js(replaced)
                 + ",\"added_from_enjarify\":" + added.size() + ",\"added_examples\":" + js(added)
                 + ",\"dropped_runtime_duplicates\":" + dropped.size() + ",\"dropped_examples\":" + js(dropped)
+                + ",\"super_interface_added\":" + superItf.size() + ",\"super_interface_examples\":" + js(superItf)
                 + ",\"interface_call_fixed\":" + itfFixed.size() + ",\"interface_call_examples\":" + js(itfFixed)
                 + ",\"version_bumped\":" + versionBumped.size() + ",\"version_examples\":" + js(versionBumped)
                 + ",\"max_stack_fixed\":" + maxFixed.size() + ",\"max_stack_examples\":" + js(maxFixed)
                 + ",\"relocated_from_kotlin\":" + moved.size() + ",\"relocated_examples\":" + js(new ArrayList<>(moved.keySet()))
-                + ",\"play_services_check\":" + gmsFixed.size()
+                + ",\"play_services_check\":" + gmsFixed.size() + ",\"multidex_disabled\":" + js(multidexOff)
                 + ",\"hidden_api_bypass\":" + !bypassFixed.isEmpty() + ",\"hidden_api_methods\":" + js(bypassFixed) + ",\"hidden_api_left\":" + js(bypassLeft)
                 + ",\"constructors_added\":" + ctorAdded.size() + ",\"constructor_examples\":" + js(ctorAdded)
                 + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
