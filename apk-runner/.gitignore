@@ -5,3 +5,4 @@ harness/classes/
 samples/src/compose/build/
 samples/src/compose/.gradle/
 samples/src/*/build/
+classes-error.zip
