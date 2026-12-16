@@ -4,6 +4,56 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.32 (2026-12-16)
+
+Tool bugs found by the nightly F-Droid corpus runs of 2026-12-13..15 (Robolectric and emulator).
+
+- Quick Settings tiles: a TileService crashed when the tool ended it (`ClassCastException: ShadowTileService cannot be
+  cast to ShadowService` in `TileService.onDestroy`). New shadow `TileShadow` (a ShadowService, with getQsTile,
+  unlockAndRun, startActivityAndCollapse, isLocked/isSecure). A `BIND_QUICK_SETTINGS_TILE` service now gets its own
+  scenario: tile added, listening, clicked, stopped, with the tile's state in the events.
+- Binding to the app's own service: Robolectric connected with `onServiceConnected(null, null)`. `OwnServiceBinding`
+  creates the service (BIND_AUTO_CREATE), calls onBind and connects with the real ComponentName and binder, later on
+  the main thread as on a phone (creating it inside bindService ran the service's onCreate inside the caller: Hilt
+  "Scoped provider was invoked recursively" in LittleRelay). unbindService calls onUnbind and ends a service that was
+  only bound; stopService/stopSelf leave a still-bound service running. `APKRUN_NO_OWN_BIND=1` turns it off.
+- "The JVM died at start" was four different conversion problems:
+  - MultiDex.install fails on the JVM (`Field pathList not found`) in attachBaseContext: JarFix 10 makes it do
+    nothing, as on Android 5+ (legacyphotoframe, dsbdirect). A failure in attachBaseContext is now reported as
+    `app_start` "the Application failed to start", not as a dead JVM.
+  - An app that ships JUnit (diditakemymeds bundles junit 4.12) replaced the harness's own JUnit runner: the
+    harness's JUnit now comes first on the class path.
+  - ACRA 4.x needs `com.android.internal.util.Predicate`, which API 34 no longer has (gps2): added to the harness.
+  - The "NOT CONVERTED" note counted the Kotlin classes JarFix moves to `apkrun_relocated/` as lost (the hint in the
+    report): they are now counted under their new name.
+- Simulator limits shown as app failures:
+  - SD Maid SE: `IllegalAccessError ImmutableSet.construct`: R8 made a private static method of the app's guava
+    public, the harness's grafted guava kept it private. JarFix opens private static members too, and only guava/gson
+    are grafted (`first-g4`). External storage is set up before Application.onCreate.
+  - Blocker: LSPosed HiddenApiBypass renamed by R8 (class `d62`) was not recognised; JarFix 8b now finds it by its
+    contents (Unsafe in the static initialiser plus the library's strings) and maps its methods by descriptor.
+    A failure that still comes from ART internals (Unsafe/HiddenApiBypass/VMRuntime exemptions) is WARN
+    `simulator-limit` (a tool suspect in the corpus summary), not an app FAIL.
+- Kotlin coroutines "Module with the Main dispatcher is missing": the APK's `META-INF/services/*` were not copied into
+  the converted jar. They are now (names of relocated classes mapped).
+- Compose `IncompatibleClassChangeError ... is in an indirect superinterface` (R8 retargets `super.m()` to the
+  interface that declares the default method; ART accepts it, the JVM does not): JarFix 5c declares that interface on
+  the class directly (cloudsound).
+- 180 s hangs: an endless animation made Robolectric's paused looper run Choreographer frames back to back and advance
+  its clock forever (`ActivityController.visible` never returned). A watchdog (`FrameLoopGuard`) sees the main thread
+  stuck in frames while the clock runs ahead and switches frames to real-time pacing (`ShadowChoreographer.setPaused`),
+  with a note in the report (subtracks, sinceus, comfychair). `APKRUN_NO_FRAME_GUARD=1` turns it off.
+- State between scenarios: a content provider already started with the app is reused instead of created again
+  (muzei: WorkManager "already initialized"), and services still running when a scenario ends are destroyed (squeezer:
+  "Session ID must be unique"). WorkManager's process singleton is cleared at each start, as a new process would have
+  it (muzei: "WorkManager is already initialized" from the scenario before).
+- The stub of `media_metrics` answered `getPlaybackSessionId` with null: ExoPlayer's playback thread died on it and every
+  later player call failed ("sending message to a Looper thread that has died"; podcasts, subtracks). It now answers a
+  new id each time, as a phone does.
+- Emulator: "the app process never appeared" while the app's screen was resumed (rootmyandroid on google_apis). The
+  process check now asks `pidof`, then `ps -A`, then the system's own am_proc_start/am_proc_died records.
+- `PREP_VERSION` 31: converted jars are rebuilt.
+
 ## 1.1.31 (2026-12-13)
 
 - `apkrun dev` build with Gradle: when it fails, the error now shows Gradle's whole cause chain (which library, from

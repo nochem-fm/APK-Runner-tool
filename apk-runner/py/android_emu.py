@@ -114,6 +114,34 @@ def adb(*args, timeout=30):
             if o is not None and o is not False: return 0, ""
     return sh([ADB] + list(args), timeout=timeout)
 
+def app_pid(pkg, events_args=None):
+    """The app's main process id, or ''. `pidof` alone said "the app process never appeared" for an app whose main screen
+    was shown and resumed (rootmyandroid on the google_apis image, ARM-only through translation, F-Droid corpus
+    2026-12-14; a later relaunch on the same device passed). So when pidof finds nothing (or does not answer in time
+    under load) `ps -A` is asked too, and, with events_args (the logcat command for the events buffer), the system's
+    own am_proc_start / am_proc_died records for the package."""
+    rc, o = adb("shell", "pidof", pkg, timeout=30)
+    if o.strip().split() and o.strip().split()[0].isdigit(): return o.strip().split()[0]
+    rc, o = adb("shell", "ps -A -o PID,NAME,ARGS 2>/dev/null || ps -A", timeout=30)
+    for l in o.splitlines()[1:]:
+        f = l.split()
+        if len(f) >= 2 and f[0].isdigit() and pkg in (f[1:3] + f[-1:]): return f[0]
+    if events_args:
+        ev = adb(*events_args, timeout=60)[1]
+        died = set(re.findall(r"am_proc_died: \[\d+,(\d+)," + re.escape(pkg) + r"[,\]]", ev))
+        live = [x for x in proc_starts(ev, pkg) if x not in died]
+        if live and adb("shell", f"[ -d /proc/{live[-1]} ] && echo yes", timeout=30)[1].strip() == "yes": return live[-1]
+    return ""
+
+def proc_starts(ev, pkg):
+    """pids of the app's main process that the system started (am_proc_start in the events log), oldest first"""
+    return re.findall(r"am_proc_start: \[\d+,(\d+),\d+," + re.escape(pkg) + r",", ev)
+
+def proc_end(ev, pkg):
+    """the system's record of how the app's process ended (am_proc_died / am_kill), or ''"""
+    ls = [l.strip() for l in ev.splitlines() if re.search(r"am_(proc_died|kill)\s*: \[[^\]]*," + re.escape(pkg) + r"[,\]]", l)]
+    return ls[-1][-200:] if ls else ""
+
 def load_state():
     try: return json.load(open(STATE))
     except Exception: return {}
@@ -673,16 +701,19 @@ def _run(a):
     # PROC_START_TIMEOUT). Under software emulation a big APK misses that (Windroid, 227 MB, arm64-only via ARM
     # translation): the process appeared and was killed, and the report said "never appeared". Relaunch up to 3 times;
     # a later start is faster (files are cached). Reported as emulation slowness, not as an app bug.
-    t_start = time.time(); pid = ""; timeouts = 0
+    t_start = time.time(); pid = ""; timeouts = 0; gone = ""
     for launch_try in range(3):
         rc, o = adb("shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1", timeout=120)
         if launch_try == 0: add("launch launcher activity", "PASS" if "Events injected: 1" in o else "FAIL", o.strip()[-300:])
         # under TCG starting a process can take a minute: wait for it to appear, then observe it for --observe seconds
         t_try = time.time()
         while time.time() - t_try < int(os.environ.get("APKRUN_START_WAIT", "150")):
-            pid = adb("shell", "pidof", pkg, timeout=30)[1].strip()
+            ev_args = logcat_args[:2] + ["-b", "events"] + logcat_args[4:]
+            pid = app_pid(pkg, ev_args)
             if pid: break
-            ev = adb(*(logcat_args[:2] + ["-b", "events"] + logcat_args[4:]), timeout=60)[1]
+            ev = adb(*ev_args, timeout=60)[1]
+            if proc_starts(ev, pkg):   # it started and was already gone when looked for: it did start
+                pid = proc_starts(ev, pkg)[-1]; gone = proc_end(ev, pkg) or "no longer running at the next check"; break
             if len(re.findall(r"am_kill\s*: \[[^\]]*," + re.escape(pkg) + r",[^\]]*start timeout", ev)) > timeouts: break
             time.sleep(3)
         if pid: break
@@ -694,12 +725,15 @@ def _run(a):
     if timeouts:
         add("process start timeout", "WARN", f"Android killed the app's starting process {timeouts}x because it did not attach within 10 s "
             "(am_kill ... start timeout). Software emulation is 10-50x slower than a phone; the tool launched it again." + (" The next start worked." if pid else ""))
-    add("process started", "PASS" if pid else "FAIL", f"pid {pid} after {time.time()-t_start:.0f}s" if pid else
+    add("process started", "PASS" if pid else "FAIL", f"pid {pid} after {time.time()-t_start:.0f}s" + (f" (the system's am_proc_start; {gone})" if gone else "") if pid else
         ("the app process never appeared" + (" (killed by start timeout each time)" if timeouts else "")))
     if a.observe is None: a.observe = 10 if kvm_fast() else 20   # a start crash under KVM shows within seconds
     time.sleep(a.observe)
-    rc, o = adb("shell", "pidof", pkg); alive = bool(o.strip())
-    add("process alive after %ds" % a.observe, "PASS" if alive else "FAIL", "pid " + o.strip() if alive else "process is not running (crashed or exited)")
+    ev_args = logcat_args[:2] + ["-b", "events"] + logcat_args[4:]
+    o = app_pid(pkg, ev_args); alive = bool(o)
+    end = "" if alive else proc_end(adb(*ev_args, timeout=60)[1], pkg)
+    add("process alive after %ds" % a.observe, "PASS" if alive else "FAIL", "pid " + o if alive else "process is not running (crashed or exited)"
+        + (f"; the system's record: {end}" if end else ""))
     rc, o = adb("shell", "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -2", timeout=60)
     top = o.strip()
     if top: add("app activity on top", "PASS" if pkg in top else "WARN", top[:300])
@@ -933,7 +967,7 @@ def app_on_top(pkg):
     Read from /proc/<pid>/oom_score_adj (0 = top app): dumpsys is not usable here, it answers "Service dumps disabled
     due to hung system process" once the watchdog guard has deferred a kill, and uiautomator cannot read a screen
     that never goes idle."""
-    pid = adb("shell", "pidof", pkg)[1].strip().split()
+    pid = app_pid(pkg).split()
     if not pid: return None
     rc, o = adb("shell", "cat", f"/proc/{pid[0]}/oom_score_adj")
     return o.strip() == "0" if rc == 0 and o.strip().lstrip("-").isdigit() else None
@@ -1030,7 +1064,7 @@ def no_browser_note(intents):
 
 def after_tap(pkg, i, label, shots, wait, add, before, before_nodes=None, since=None):
     settled = settle(wait)
-    alive = bool(adb("shell", "pidof", pkg)[1].strip())
+    alive = bool(app_pid(pkg))
     path = os.path.join(shots, f"tap-{i:02d}.png"); shot_ok = screencap(path)
     raw = settled if settled is not None else ui_nodes(); nodes = raw or []
     now = screen_texts(nodes); fg = {n["pkg"] for n in nodes}
@@ -1102,7 +1136,7 @@ def dismiss_anr(nodes, pkg, add, i, tag):
 
 def cpu_ticks(pkg):
     """utime+stime of the app's process in clock ticks (/proc/<pid>/stat), or None."""
-    pid = adb("shell", "pidof", pkg)[1].strip().split()
+    pid = app_pid(pkg).split()
     if not pid: return None
     rc, o = adb("shell", "cat", f"/proc/{pid[0]}/stat")
     try: f = o[o.rindex(")") + 2:].split(); return int(f[11]) + int(f[12])
@@ -1311,7 +1345,7 @@ def explore(pkg, max_taps, start_i, shots, wait, add, minutes=20):
             if backs > 3: break
             adb("shell", "input", "keyevent", "KEYCODE_BACK")
             nodes = settle(wait) or ui_nodes() or []
-            if not bool(adb("shell", "pidof", pkg)[1].strip()): break
+            if not app_pid(pkg): break
             continue
         backs = 0
         kind, n, lab = cand[0]; done.add((sig, kind, lab))

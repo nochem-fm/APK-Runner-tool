@@ -29,12 +29,59 @@ import java.util.List;
 public class StartupProviders extends ShadowInstrumentation {
     /** what happened during the last application start; read by Harness into the report */
     public static final List<String> REPORT = new ArrayList<>();
+    /** the providers this start created, by class name: a scenario that opens one uses this instance (one per process) */
+    public static final java.util.Map<String, ContentProvider> STARTED = new java.util.HashMap<>();
 
     @Implementation
     protected void callApplicationOnCreate(Application app) {
-        REPORT.clear();
+        REPORT.clear(); STARTED.clear();
+        try { org.robolectric.shadows.ShadowChoreographer.setPaused(false); } catch (Throwable ignored) { }   // Harness.FrameLoopGuard may have paused it
+        OwnServiceBinding.newProcess();   // a new process: none of the app's services runs yet
+        sharedStorage();
+        newProcessSingletons(app);
         installProviders(app);
         app.onCreate();   // what Instrumentation.callApplicationOnCreate does on a device
+    }
+
+    /** Library singletons that a phone builds once per process, kept in static fields. The sandbox's classes (and so
+     *  their statics) are shared by every scenario of one JVM, so the second scenario found WorkManager already set up
+     *  with the first scenario's Context and its WorkManagerInitializer threw "WorkManager is already initialized"
+     *  (muzei, F-Droid corpus 2026-12-14). Each start clears them, as a new process would. */
+    static final String[][] PROCESS_SINGLETONS = {
+        {"androidx.work.impl.WorkManagerImpl", "androidx.work.impl.WorkManagerImpl"},
+    };
+
+    static void newProcessSingletons(Application app) {
+        for (String[] s : PROCESS_SINGLETONS) {
+            try {
+                Class<?> c = Class.forName(s[0], false, app.getClassLoader()), t = Class.forName(s[1], false, app.getClassLoader());
+                for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                    int m = f.getModifiers();
+                    if (!java.lang.reflect.Modifier.isStatic(m) || java.lang.reflect.Modifier.isFinal(m) || !t.isAssignableFrom(f.getType())) continue;
+                    f.setAccessible(true);
+                    f.set(null, null);
+                }
+            } catch (Throwable notThere) { }
+        }
+    }
+
+    /** A phone always has primary shared storage (/sdcard); Robolectric has none, so Environment.isExternalStorageManager()
+     *  threw ArrayIndexOutOfBounds inside android.os.Environment (VLC 2026-12-11, SecondaryActivity: a tool limit read as a
+     *  crash). This used to be set only when the scenario began, after Application.onCreate: SD Maid SE checks its storage
+     *  permission from a coroutine its Application starts, and every scenario failed at start-up (F-Droid corpus 2026-12-13). */
+    static void sharedStorage() {
+        try {
+            if (!android.os.Environment.MEDIA_MOUNTED.equals(android.os.Environment.getExternalStorageState()))
+                org.robolectric.shadows.ShadowEnvironment.setExternalStorageState(android.os.Environment.MEDIA_MOUNTED);
+            // ShadowEnvironment.reset() empties its list of volumes after each scenario; add /sdcard once per start
+            boolean have = false;
+            try {
+                java.lang.reflect.Field f = org.robolectric.shadows.ShadowEnvironment.class.getDeclaredField("externalDirs");
+                f.setAccessible(true);
+                have = !((java.util.List<?>) f.get(null)).isEmpty();
+            } catch (Throwable unknown) { }
+            if (!have) org.robolectric.shadows.ShadowEnvironment.addExternalDir("sdcard");
+        } catch (Throwable ignored) { }
     }
 
     static void installProviders(Application app) {
@@ -64,6 +111,7 @@ public class StartupProviders extends ShadowInstrumentation {
                 p.attachInfo(app, info);   // calls onCreate, like ActivityThread.installProvider
                 if (info.authority != null)
                     for (String auth : info.authority.split(";")) ShadowContentResolver.registerProviderInternal(auth, p);
+                STARTED.put(info.name, p);
                 ok.add(info.name.substring(info.name.lastIndexOf('.') + 1));
             } catch (Throwable t) {
                 Throwable r = t;

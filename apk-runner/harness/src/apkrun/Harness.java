@@ -62,7 +62,7 @@ import java.util.Set;
 @Config(shadows = {StartupProviders.class, LauncherState.class,
         RecordingShadows.Telephony.class, RecordingShadows.Connectivity.class, RecordingShadows.Wifi.class,
         RecordingShadows.LocationMgr.class, RecordingShadows.Bluetooth.class, RecordingShadows.BluetoothMgr.class,
-        RecordingShadows.Sensors.class, RecordingShadows.Camera.class})
+        RecordingShadows.Sensors.class, RecordingShadows.Camera.class, TileShadow.class, OwnServiceBinding.class})
 public class Harness {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
@@ -214,7 +214,9 @@ public class Harness {
     private int followed = 0;
     /** steps after which the screen the app opened is shown, and a screen that finished is closed (as a device does) */
     private static final java.util.Set<String> FOLLOW_OPS = java.util.Set.of("click", "back", "set_text", "wait", "idle");
-    private final List<ServiceController<? extends Service>> services = new ArrayList<>();
+    /** the app's running services: one list with OwnServiceBinding, which adds the ones the app binds (it is cleared when
+     *  the next Application starts, see StartupProviders) */
+    private final List<ServiceController<? extends Service>> services = OwnServiceBinding.SERVICES;
     /** Intents of startService/startForegroundService the app sent and the harness has not run yet (see runStartedServices) */
     private final List<Intent> pendingServices = new ArrayList<>();
     private boolean inServices = false;
@@ -363,6 +365,8 @@ public class Harness {
         return out;
     }
 
+    static final java.util.concurrent.atomic.AtomicLong SESSION_IDS = new java.util.concurrent.atomic.AtomicLong();
+
     static IInterface recordingStub(String service, Class<?> iface) {
         java.lang.reflect.InvocationHandler h = (proxy, m, args) -> {
             switch (m.getName()) {
@@ -374,6 +378,10 @@ public class Harness {
             }
             FAKE_CALLS.merge(service + "." + m.getName(), 1, Integer::sum);
             Class<?> r = m.getReturnType();
+            // media_metrics.getPlaybackSessionId & co: a phone gives a new id; null made PlaybackSession's constructor throw
+            // on ExoPlayer's playback thread, which then died, and every later call of the player failed ("sending message
+            // to a Looper thread that has died": podcasts, subtracks, F-Droid corpus 2026-12-15)
+            if (r == String.class && m.getName().endsWith("SessionId")) return "apkrun-" + SESSION_IDS.incrementAndGet();
             if (!r.isPrimitive() || r == void.class) return null;
             if (r == boolean.class) return false;
             if (r == char.class) return (char) 0;
@@ -420,9 +428,50 @@ public class Harness {
         return out;
     }
 
+    /**
+     * An endless animation (a progress spinner, a looping Compose animation) asks for a new frame in every frame. With
+     * Robolectric's default (choreographer not paused) each request moves the simulated clock on and runs the next
+     * frame at once, so Looper idle() never ran out of work: the scenario "hung" until apkrun stopped the JVM after
+     * 180 s (subtracks, sinceus, comfychair: F-Droid corpus 2026-12-13..15; subtracks runs normally on the emulator).
+     * This guard watches the main thread: when it has been inside idle() running frame after frame for several
+     * seconds while the simulated clock went on by more than 10 s, the choreographer is paused. Frames then run only
+     * when the harness lets time pass (frames(), wait, explore), as on a phone where one frame comes every 16 ms.
+     * ShadowChoreographer.reset() un-pauses it for the next scenario. APKRUN_NO_FRAME_GUARD=1 turns it off.
+     */
+    static final class FrameLoopGuard extends Thread {
+        private final Thread main;
+        volatile boolean done, tripped;
+        FrameLoopGuard(Thread main) { super("apkrun-frame-guard"); setDaemon(true); this.main = main; }
+        @Override public void run() {
+            long firstClock = -1; int hits = 0;
+            while (!done) {
+                try { Thread.sleep(Long.getLong("apkrun.frameguard.ms", 2000)); } catch (InterruptedException e) { return; }
+                if (done) return;
+                boolean inIdle = false, inFrame = false;
+                for (StackTraceElement f : main.getStackTrace()) {
+                    String c = f.getClassName();
+                    if (c.equals("org.robolectric.shadows.ShadowPausedLooper") && f.getMethodName().equals("idle")) inIdle = true;
+                    if (c.equals("android.view.Choreographer") || c.equals("org.robolectric.shadows.ShadowChoreographer")
+                            || c.startsWith("org.robolectric.shadows.ShadowDisplayEventReceiver")) inFrame = true;
+                }
+                long clock;
+                try { clock = android.os.SystemClock.uptimeMillis(); } catch (Throwable t) { return; }
+                if (!(inIdle && inFrame)) { hits = 0; firstClock = -1; continue; }
+                if (firstClock < 0) firstClock = clock;
+                if (++hits >= 3 && clock - firstClock > 10_000) {
+                    org.robolectric.shadows.ShadowChoreographer.setPaused(true);
+                    tripped = true;
+                    return;
+                }
+            }
+        }
+    }
+
     @Test
     public void run() throws Throwable {
         long t0 = System.currentTimeMillis();
+        FrameLoopGuard guard = null;
+        if (System.getenv("APKRUN_NO_FRAME_GUARD") == null) { guard = new FrameLoopGuard(Thread.currentThread()); guard.start(); }
         String shellLogPath = System.getProperty("apkrun.shelllog");
         // the shell log is NOT truncated per scenario: apps often run `su` on a background thread that finishes after
         // the scenario's last step; truncating made those calls vanish from the report. Each scenario reads from its own offset.
@@ -446,12 +495,7 @@ public class Harness {
             List<String> stubs = stubServices();
             if (System.getenv("APKRUN_PROBE_SERVICES") != null) events.add("NOTE: services added as empty stubs: " + stubs);
             if (System.getenv("APKRUN_PROBE_SERVICES") != null) events.add("NOTE: services missing here: " + String.join(", ", missingServices(app)));
-            // a phone always has primary shared storage (/sdcard); Robolectric has none, so Environment.isExternalStorageManager()
-            // threw ArrayIndexOutOfBounds inside android.os.Environment (VLC 2026-12-11, SecondaryActivity: a tool limit read as a crash)
-            try {
-                org.robolectric.shadows.ShadowEnvironment.setExternalStorageState(android.os.Environment.MEDIA_MOUNTED);
-                org.robolectric.shadows.ShadowEnvironment.addExternalDir("sdcard");
-            } catch (Throwable ignored) { }
+            StartupProviders.sharedStorage();   // done before Application.onCreate too; again in case a scenario step reset it
             JsonArray steps = scenario.has("steps") ? scenario.getAsJsonArray("steps") : new JsonArray();
             for (JsonElement se : steps) {
                 JsonObject st = se.getAsJsonObject();
@@ -505,6 +549,12 @@ public class Harness {
             else if ("PASS".equals(status)) { status = "WARN"; category = "webview"; stack = w.toString(); }
             else stack = (stack != null ? stack + "\n" : "") + w;   // the app's own error stays first
         }
+        if (guard != null) {
+            guard.done = true; guard.interrupt();
+            if (guard.tripped) notes.add("the screen asked for a new frame in every frame without end (an endless animation, e.g. a progress "
+                    + "spinner): Robolectric ran those frames back to back and the scenario could not finish. The harness then let frames "
+                    + "run only as time passes (as on a phone, one every 16 ms); the steps after it ran normally");
+        }
         List<String> fake = counted(FAKE_CALLS);
         List<String> setByScenario = counted(SCENARIO_CALLS);
         FAKE_CALLS.clear(); SCENARIO_CALLS.clear(); SCENARIO_SET.clear();   // the next scenario starts from nothing
@@ -547,6 +597,21 @@ public class Harness {
         File dir = new File(System.getProperty("apkrun.outdir"));
         dir.mkdirs();
         Files.write(new File(dir, "result-" + index + ".json").toPath(), GSON.toJson(res).getBytes(StandardCharsets.UTF_8));
+        endProcess();
+    }
+
+    /** The scenario is over: on a phone the app's process would end here, with every service in it. Robolectric keeps the
+     *  app's classes (and their static state) for the next scenario in this JVM, so a service still running kept what it
+     *  registered in statics: Squeezer's media session id was "already in use" when the next scenario created the
+     *  service again ("Session ID must be unique", F-Droid corpus 2026-12-15: FAIL in the JVM, PASS alone). The running
+     *  services are destroyed (onDestroy releases such registrations); errors here are not part of the result. */
+    private void endProcess() {
+        for (ServiceController<? extends Service> sc : new ArrayList<>(services)) {
+            try { sc.destroy(); idle(); }
+            catch (Throwable t) { System.err.println("apkrun: at the end of the scenario, onDestroy of " + sc.get().getClass().getName() + " threw " + t); }
+        }
+        services.clear();
+        OwnServiceBinding.BIND_ONLY.clear();
     }
 
     // ---------------------------------------------------------------- steps
@@ -666,7 +731,7 @@ public class Harness {
             }
             case "start_service": startService(st); break;
             case "bind_system_service": bindSystemService(st); break;
-            case "stop_services": for (ServiceController<? extends Service> s : services) s.destroy(); services.clear(); break;
+            case "stop_services": for (ServiceController<? extends Service> s : new ArrayList<>(services)) s.destroy(); services.clear(); OwnServiceBinding.BIND_ONLY.clear(); break;
             case "broadcast": broadcast(st); break;
             case "deliver_receiver": deliverReceiver(st); break;
             case "grant": Shadows.shadowOf(app).grantPermissions(str(st, "permission")); break;
@@ -822,6 +887,7 @@ public class Harness {
                 try {
                     if (sc == null) { sc = Robolectric.buildService(cls, in); services.add(sc); sc.create(); }
                     else sc.withIntent(in);
+                    OwnServiceBinding.started(sc);
                     sc.startCommand(0, ++startId);
                     idle();
                 } catch (Throwable t) {
@@ -836,11 +902,14 @@ public class Harness {
             while ((stop = sa.getNextStoppedService()) != null) {
                 Class<? extends Service> cls = ownService(stop);
                 for (ServiceController<? extends Service> x : new ArrayList<>(services))
-                    if (cls != null && x.get().getClass() == cls) { x.destroy(); services.remove(x); idle(); events.add("service stopped by the app (stopService): " + cls.getName()); }
+                    if (cls != null && x.get().getClass() == cls) {
+                        if (OwnServiceBinding.keptByBinding(x)) { events.add("stopService " + cls.getName() + ": still bound, so it keeps running until unbound (as on a phone)"); continue; }
+                        x.destroy(); services.remove(x); idle(); events.add("service stopped by the app (stopService): " + cls.getName());
+                    }
             }
             for (ServiceController<? extends Service> x : new ArrayList<>(services)) {
                 try {
-                    if (Shadows.shadowOf(x.get()).isStoppedBySelf()) { x.destroy(); services.remove(x); idle(); events.add("service stopped itself (stopSelf): " + x.get().getClass().getName()); }
+                    if (Shadows.shadowOf(x.get()).isStoppedBySelf() && !OwnServiceBinding.keptByBinding(x)) { x.destroy(); services.remove(x); idle(); events.add("service stopped itself (stopSelf): " + x.get().getClass().getName()); }
                 } catch (Throwable ignore) { }
             }
         } finally { inServices = false; }
@@ -1083,7 +1152,26 @@ public class Harness {
                 events.add("keyboard screenshot saved " + f.getName() + " (" + w + "x" + h + ")");
             }
             ime.onFinishInputView(false);
+        } else if ("tile".equals(kind)) {
+            // a Quick Settings tile: the system binds it while the panel shows it (onStartListening .. onStopListening)
+            // and calls onClick when the user taps it; onTileAdded once when the user adds it to the panel
+            android.service.quicksettings.TileService ts = (android.service.quicksettings.TileService) svc;
+            ts.onTileAdded(); idle();
+            ts.onStartListening(); idle();
+            events.add("tile added and shown (onTileAdded, onStartListening): " + tileState(ts));
+            ts.onClick(); idle(); collect();
+            events.add("tile tapped (onClick): " + tileState(ts));
+            ts.onStopListening(); idle();
+            events.add("panel closed (onStopListening)");
         }
+    }
+
+    private static String tileState(android.service.quicksettings.TileService ts) {
+        android.service.quicksettings.Tile t = ts.getQsTile();
+        if (t == null) return "no tile";
+        String[] st = {"unavailable", "inactive", "active"};
+        int s = t.getState();
+        return "label \"" + t.getLabel() + "\", state " + (s >= 0 && s < st.length ? st[s] : String.valueOf(s));
     }
 
     private void broadcast(JsonObject st) {
@@ -1893,15 +1981,20 @@ public class Harness {
                 new android.content.ComponentName(RuntimeEnvironment.getApplication().getPackageName(), cls.getName()),
                 android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS);
         } catch (Throwable ignore) { }
-        ContentProvider p;
-        if (info != null) {
+        ContentProvider p = StartupProviders.STARTED.get(cls.getName());
+        if (p != null) {
+            // Android creates each provider once per process, before Application.onCreate (StartupProviders did). A second
+            // onCreate here ran the app's start-up again: androidx WorkManagerInitializer threw "WorkManager is already
+            // initialized" (muzei, F-Droid corpus 2026-12-14), a FAIL no phone shows.
+            events.add("provider " + cls.getName() + " already started with the app (before Application.onCreate), as on a device: that instance is used");
+        } else if (info != null) {
             if (info.authority == null) info.authority = str(st, "authority");
             p = Robolectric.buildContentProvider(cls).create(info).get();
         } else {
             p = Robolectric.buildContentProvider(cls).create(str(st, "authority")).get();
             events.add("provider info not found in the package manager; created with a default ProviderInfo");
         }
-        events.add("provider created " + cls.getName());
+        if (!StartupProviders.STARTED.containsKey(cls.getName())) events.add("provider created " + cls.getName());
         if (st.has("query")) {
             android.database.Cursor c = p.query(Uri.parse(str(st, "query")), null, null, null, null);
             events.add("query -> " + (c == null ? "null" : c.getCount() + " rows"));
@@ -2483,6 +2576,7 @@ public class Harness {
             String s = String.valueOf(b);
             if (!broadcasts.contains(s)) broadcasts.add(s);
         }
+        synchronized (OwnServiceBinding.EVENTS) { events.addAll(OwnServiceBinding.EVENTS); OwnServiceBinding.EVENTS.clear(); }
         int n = ShadowToast.shownToastCount();
         if (n > 0) {
             String t = ShadowToast.getTextOfLatestToast();
