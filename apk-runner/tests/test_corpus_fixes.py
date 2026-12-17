@@ -85,3 +85,19 @@ class AppPidTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HarnessFirstTest(unittest.TestCase):
+    """2026-12-17 fixes: any shipped gson class (One List ships TypeToken without JsonReader) puts the harness's gson first"""
+    def jar(self, *names):
+        d = tempfile.mkdtemp(); j = os.path.join(d, "app.jar")
+        with zipfile.ZipFile(j, "w") as z:
+            for n in names: z.writestr(n, b"")
+        return j
+
+    def test_shrunk_gson_and_guava(self):
+        libs = ["/x/gson-2.15.0.jar", "/x/guava-33.4.jar", "/x/junit-4.13.2.jar"]
+        with mock.patch.object(A, "cp_libs", return_value=libs):
+            self.assertEqual(A.harness_first(self.jar("com/google/gson/reflect/TypeToken.class")), ["/x/gson-2.15.0.jar"])
+            self.assertEqual(A.harness_first(self.jar("com/google/common/base/Preconditions.class")), ["/x/guava-33.4.jar"])
+            self.assertEqual(A.harness_first(self.jar("com/example/Main.class", "com/google/gson/README.txt")), [])

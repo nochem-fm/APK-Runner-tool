@@ -701,10 +701,18 @@ def _run(a):
     # PROC_START_TIMEOUT). Under software emulation a big APK misses that (Windroid, 227 MB, arm64-only via ARM
     # translation): the process appeared and was killed, and the report said "never appeared". Relaunch up to 3 times;
     # a later start is faster (files are cached). Reported as emulation slowness, not as an app bug.
-    t_start = time.time(); pid = ""; timeouts = 0; gone = ""
+    t_start = time.time(); pid = ""; timeouts = 0; gone = ""; no_launcher = False
     for launch_try in range(3):
         rc, o = adb("shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1", timeout=120)
-        if launch_try == 0: add("launch launcher activity", "PASS" if "Events injected: 1" in o else "FAIL", o.strip()[-300:])
+        # an app with no launcher screen (a plug-in module, a widget or service app: MAXS ContactsRead) has nothing for
+        # monkey to start. It used to be a FAIL, then 150 s of waiting for a process that nobody starts, and the
+        # corpus called the emulator broken with half of monkey's argument dump as the reason (2026-12-16).
+        no_launcher = "No activities found" in o
+        if launch_try == 0:
+            add("launch launcher activity", "WARN" if no_launcher else "PASS" if "Events injected: 1" in o else "FAIL",
+                "No activities found to run: the app has no launcher screen (a module, widget or service app); its exported "
+                "screens can be started with --scenarios" if no_launcher else o.strip()[-300:])
+        if no_launcher: break
         # under TCG starting a process can take a minute: wait for it to appear, then observe it for --observe seconds
         t_try = time.time()
         while time.time() - t_try < int(os.environ.get("APKRUN_START_WAIT", "150")):
@@ -725,15 +733,16 @@ def _run(a):
     if timeouts:
         add("process start timeout", "WARN", f"Android killed the app's starting process {timeouts}x because it did not attach within 10 s "
             "(am_kill ... start timeout). Software emulation is 10-50x slower than a phone; the tool launched it again." + (" The next start worked." if pid else ""))
-    add("process started", "PASS" if pid else "FAIL", f"pid {pid} after {time.time()-t_start:.0f}s" + (f" (the system's am_proc_start; {gone})" if gone else "") if pid else
+    if not no_launcher: add("process started", "PASS" if pid else "FAIL", f"pid {pid} after {time.time()-t_start:.0f}s" + (f" (the system's am_proc_start; {gone})" if gone else "") if pid else
         ("the app process never appeared" + (" (killed by start timeout each time)" if timeouts else "")))
     if a.observe is None: a.observe = 10 if kvm_fast() else 20   # a start crash under KVM shows within seconds
-    time.sleep(a.observe)
     ev_args = logcat_args[:2] + ["-b", "events"] + logcat_args[4:]
-    o = app_pid(pkg, ev_args); alive = bool(o)
-    end = "" if alive else proc_end(adb(*ev_args, timeout=60)[1], pkg)
-    add("process alive after %ds" % a.observe, "PASS" if alive else "FAIL", "pid " + o if alive else "process is not running (crashed or exited)"
-        + (f"; the system's record: {end}" if end else ""))
+    if not no_launcher:
+        time.sleep(a.observe)
+        o = app_pid(pkg, ev_args); alive = bool(o)
+        end = "" if alive else proc_end(adb(*ev_args, timeout=60)[1], pkg)
+        add("process alive after %ds" % a.observe, "PASS" if alive else "FAIL", "pid " + o if alive else "process is not running (crashed or exited)"
+            + (f"; the system's record: {end}" if end else ""))
     rc, o = adb("shell", "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -2", timeout=60)
     top = o.strip()
     if top: add("app activity on top", "PASS" if pkg in top else "WARN", top[:300])

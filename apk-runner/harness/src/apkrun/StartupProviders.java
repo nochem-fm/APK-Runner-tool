@@ -38,6 +38,7 @@ public class StartupProviders extends ShadowInstrumentation {
         try { org.robolectric.shadows.ShadowChoreographer.setPaused(false); } catch (Throwable ignored) { }   // Harness.FrameLoopGuard may have paused it
         OwnServiceBinding.newProcess();   // a new process: none of the app's services runs yet
         sharedStorage();
+        systemPackages(app);
         newProcessSingletons(app);
         installProviders(app);
         app.onCreate();   // what Instrumentation.callApplicationOnCreate does on a device
@@ -49,6 +50,11 @@ public class StartupProviders extends ShadowInstrumentation {
      *  (muzei, F-Droid corpus 2026-12-14). Each start clears them, as a new process would. */
     static final String[][] PROCESS_SINGLETONS = {
         {"androidx.work.impl.WorkManagerImpl", "androidx.work.impl.WorkManagerImpl"},
+        // androidx.startup remembers which initializers already ran (AppInitializer.sInstance.mInitialized). With
+        // WorkManager cleared above but AppInitializer kept, the next start's InitializationProvider skipped
+        // WorkManagerInitializer as "done" and WorkManager stayed uninitialised: "WorkManager is not initialized properly"
+        // in a later scenario, PASS when run alone (5 apps, F-Droid corpus 2026-12-16/17, e.g. cifsdocumentsprovider, jtx)
+        {"androidx.startup.AppInitializer", "androidx.startup.AppInitializer"},
     };
 
     static void newProcessSingletons(Application app) {
@@ -63,6 +69,36 @@ public class StartupProviders extends ShadowInstrumentation {
                 }
             } catch (Throwable notThere) { }
         }
+    }
+
+    /** Packages every phone has that Robolectric does not list. "android" (the framework itself): OkHttp-based code read
+     *  its version with getPackageInfo("android") and got NameNotFoundException (LearnTube's player service, F-Droid corpus
+     *  2026-12-16). The WebView provider: WebView.getCurrentWebViewPackage() returned null, so Capacitor's
+     *  isMinimumWebViewInstalled threw NullPointerException on versionName and no Capacitor app could open its screen
+     *  (hkTransport, 2026-12-17). Both are registered as installed system packages, as on a phone. */
+    static void systemPackages(Application app) {
+        try {
+            PackageManager pm = app.getPackageManager();
+            org.robolectric.shadows.ShadowPackageManager spm = org.robolectric.shadow.api.Shadow.extract(pm);
+            String[][] pk = {{"android", String.valueOf(android.os.Build.VERSION.SDK_INT), android.os.Build.VERSION.RELEASE},
+                             {"com.google.android.webview", "677813500", "131.0.6778.135"}};
+            for (String[] p : pk) {
+                PackageInfo pi;
+                try { pi = pm.getPackageInfo(p[0], 0); }
+                catch (Throwable notInstalled) {
+                    pi = new PackageInfo();
+                    pi.packageName = p[0]; pi.versionCode = Integer.parseInt(p[1]); pi.versionName = p[2];
+                    pi.applicationInfo = new android.content.pm.ApplicationInfo();
+                    pi.applicationInfo.packageName = p[0]; pi.applicationInfo.enabled = true;
+                    pi.applicationInfo.flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM | android.content.pm.ApplicationInfo.FLAG_INSTALLED;
+                    spm.installPackage(pi);
+                }
+                if (p[0].equals("com.google.android.webview") && android.os.Build.VERSION.SDK_INT >= 26) {
+                    try { if (android.webkit.WebView.getCurrentWebViewPackage() == null) org.robolectric.shadows.ShadowWebView.setCurrentWebViewPackage(pi); }
+                    catch (Throwable ignored) { }
+                }
+            }
+        } catch (Throwable ignored) { }
     }
 
     /** A phone always has primary shared storage (/sdcard); Robolectric has none, so Environment.isExternalStorageManager()

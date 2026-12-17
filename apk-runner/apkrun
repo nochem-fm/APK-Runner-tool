@@ -181,9 +181,12 @@ def harness_first(app_jar):
     except Exception:
         return []
     out = []
-    if "com/google/common/collect/ImmutableList.class" in names:
+    # any class of the library, not one marker class: R8 keeps only what the app uses, and an app that ships gson's
+    # TypeToken without JsonReader still shadowed the harness's copy (One List: NoSuchMethodError TypeToken.get while
+    # writing the result, every scenario, F-Droid corpus 2026-12-17)
+    if any(n.startswith("com/google/common/") and n.endswith(".class") for n in names):
         out += [j for j in cp_libs() if re.match(r"guava-\d", os.path.basename(j))]
-    if "com/google/gson/stream/JsonReader.class" in names:
+    if any(n.startswith("com/google/gson/") and n.endswith(".class") for n in names):
         out += [j for j in cp_libs() if re.match(r"gson-\d", os.path.basename(j))]
     if any(n.startswith("org/junit/") for n in names):
         out += [j for j in cp_libs() if re.match(r"(junit-4\.13|hamcrest-core-)", os.path.basename(j))]
@@ -419,6 +422,10 @@ def prepare(apk, args):
                                  f"them to the superclass, the JVM does not); added back: {fix['constructor_examples'][:3]}")
                 if fix.get("max_stack_fixed"):
                     notes.append(f"{fix['max_stack_fixed']} class(es) declared a max stack/locals smaller than their code uses (dex->jar conversion); recomputed, otherwise the JVM aborts. Examples: {fix['max_stack_examples'][:3]}")
+                if fix.get("newer_framework_stubs"):
+                    notes.append("the app names Android classes newer than the API 34 framework used here (it calls them only on newer "
+                                 "phones); empty stand-ins were added so the JVM can load the classes that mention them: "
+                                 + ", ".join(c.split("/")[-1] for c in fix["newer_framework_stubs"][:8]))
                 if fix.get("multidex_disabled"):
                     notes.append("MultiDex.install made a no-op, as on Android 5+ where the runtime loads every classes*.dex itself "
                                  "(on the JVM it tried to patch the class loader and the app could not start): " + ", ".join(fix["multidex_disabled"]))
@@ -477,7 +484,7 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 31   # bump when prepare() output changes, so cached work dirs are rebuilt (31: renamed HiddenApiBypass found by its contents, private static members widened, guava/gson only grafted; 30: META-INF/services copied, MultiDex no-op, relocated classes not counted as lost; 29: JarFix reads API 34's framework jar, not the last by name; 28: both lines merged, packer detection from main, version 1.1.17; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 32   # bump when prepare() output changes, so cached work dirs are rebuilt (32: JarFix 11 stand-ins for newer android.* classes; 31: renamed HiddenApiBypass found by its contents, private static members widened, guava/gson only grafted; 30: META-INF/services copied, MultiDex no-op, relocated classes not counted as lost; 29: JarFix reads API 34's framework jar, not the last by name; 28: both lines merged, packer detection from main, version 1.1.17; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
 
 def copy_java_services(apk, jar):
     """Copy the APK's META-INF/services/* into the converted jar. dex2jar converts only classes, so ServiceLoader found
@@ -997,7 +1004,11 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         shutil.copyfile(su_base, su_rules)
         env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log, APKRUN_SU_RULES=su_rules)
         cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.surules={su_rules}", f"-Dapkrun.surules.base={su_base}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-Djava.security.manager=allow"] + OPENS + [
-               "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true", "-Drobolectric.pixelCopyRenderMode=hardware",
+               "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true", 
+               # an app may declare a permission with a platform name in its own manifest (<permission android:name=
+               # "android.permission.BLUETOOTH">); a phone ignores the duplicate, Robolectric refused to install the package
+               # ("is a platform permission"): every scenario failed at start (EDL Dashboard, F-Droid corpus 2026-12-16)
+               "-Drobolectric.allowPlatformPermissions=true", "-Drobolectric.pixelCopyRenderMode=hardware",
                # tests run one after another in this JVM: no need for the JIT's top tier on short runs, and parallel GC threads
                # would only compete with the other JVMs of this run
                "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1" if os.environ.get("APKRUN_FULL_JIT") is None else "-XX:+TieredCompilation",
@@ -1083,6 +1094,10 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                 how = (f"killed by signal {-rc}" if rc < 0 else f"killed by signal {rc - 128}" if rc > 128 else f"exited with code {rc}")
                 info = f"The JVM {how} with no crash report" + (" (an exit code means some code called System.exit/Runtime.halt)" if 0 <= rc <= 128 else
                         " (SIGKILL usually = the kernel's out-of-memory killer)" if rc in (-9, 137) else "")
+                # and what the JVM printed last: Simple Time Tracker and Mastodon ended with code 1 and nothing else to
+                # go on, in all 12 retries (F-Droid corpus 2026-12-17)
+                tail = [l for l in out[-8000:].splitlines() if l.strip() and not l.startswith(("APKRUN_", "[apkrun]"))][-12:]
+                if tail: info += "\nLast JVM output:\n" + "\n".join(l[:300] for l in tail)
             i0 = missing[0]
             if stalled:
                 crashed[i0] = (f"HANG: this scenario did not return for {os.environ.get('APKRUN_SCENARIO_STALL', '180')} s, so the JVM "
@@ -1120,7 +1135,11 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         # IllegalThreadStateException the 2nd time) passed its first scenario and then "failed" every later one at start-up.
         p0 = os.path.join(res_dir, f"result-{idx[0]}.json")
         reent = []
-        if not timed_out and "callApplicationOnCreate" in out and os.path.exists(p0) and json.load(open(p0)).get("status") == "PASS":
+        # The same when the 2nd start fails in attachBaseContext, before onCreate (K-9 Mail: "KoinApplication has already
+        # been started" for 59 scenarios after the first passed, F-Droid corpus 2026-12-17): installAndCreateApplication
+        # is the frame both paths share.
+        if not timed_out and re.search(r"callApplicationOnCreate|installAndCreateApplication", out) and os.path.exists(p0) \
+                and json.load(open(p0)).get("status") == "PASS":
             reent = [i for i in idx[1:] if not os.path.exists(os.path.join(res_dir, f"result-{i}.json")) and i not in crashed]
         return out, crashed, first_crash, timed_out, reent
 
@@ -1240,7 +1259,7 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
     out_of_context(scenarios, results)
     return results, dur, clean(out)
 
-ART_INTERNAL = re.compile(r"HiddenApiBypass|setHiddenApiExemptions|NoSuchMethodException: sun\.misc\.Unsafe\.getUnsafe|"
+ART_INTERNAL = re.compile(r"HiddenApiBypass|org\.lsposed\.hiddenapibypass\.|setHiddenApiExemptions|NoSuchMethodException: sun\.misc\.Unsafe\.getUnsafe|"
                           r"NoSuchFieldException: (?:artMethod|accessFlags|declaringClass)\b|dalvik\.system\.VMRuntime\.setHiddenApiExemptions")
 
 def junit_failure(out, name):
