@@ -153,7 +153,6 @@ def focused(x):
     return (m.group(1), m.group(2)) if m else None
 sh("wm size 480x640"); sh("wm density 320"); time.sleep(3)
 launch(); wait_text(["KitKat Test"], 30); shot("K0_small")
-tap("KitKat"); sh("input keyevent 4")   # nothing; just make sure we are in touch mode
 x = dump()
 more = None
 for m in re.finditer(r'<node [^>]*?content-desc="תפריט"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
@@ -171,7 +170,7 @@ shot("K2_sort_touch"); key("KEYCODE_BACK")
 launch(); wait_text(["KitKat Test"], 30)
 key("KEYCODE_MENU"); shot("K3_menu_key"); x = dump()
 check(all(t in x for t in ["היסטוריה", "רענן", "הגדרות", "אבחון"]), "menu key opens the ⋮ menu")
-key("KEYCODE_DPAD_CENTER"); time.sleep(2); x = dump(); shot("K4_history_by_keys")
+key("KEYCODE_DPAD_CENTER"); time.sleep(3); x = dump(); shot("K4_history_by_keys")
 check("בטל העברה" in x or "ביטול" in x or "הסר רשומה" in x or "אין עדיין" in x or "היסטוריה" in x and "KitKat" in x, "menu key + center opened History")
 key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K5_history_focus")
 key("KEYCODE_BACK"); time.sleep(1)
@@ -189,13 +188,16 @@ key("KEYCODE_DPAD_CENTER")
 w, x = wait_text(["אזהרת סיכון", "בחר שיטת העברה"], 20); shot("K11_dialog_by_keys")
 check(w is not None, f"center on a list row opens the move flow ({w})")
 key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K12_dialog_focus")
-key("KEYCODE_BACK", "KEYCODE_BACK")
+key("KEYCODE_BACK"); time.sleep(1)
 # settings by keys
 key("KEYCODE_MENU", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_CENTER"); time.sleep(2)
 x = dump(); check("מצב העברה" in x or "שיטת העברה" in x or "הגדרות" in x, "menu key + down down + center opened Settings")
 key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K13_settings_focus")
 key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K14_settings_focus2")
 key("KEYCODE_BACK")
+# typing a letter anywhere starts a search
+launch(); wait_text(["KitKat Test"], 30); key("KEYCODE_DPAD_DOWN"); sh("input text kit"); time.sleep(2); x = dump(); shot("K15_type_to_search")
+check("KitKat Test" in x and "API Demos" not in x, "typing letters from the list filters it")
 sh("wm size reset"); sh("wm density reset")
 
 check(not app_crashed(), "no crash in the whole run")
