@@ -144,6 +144,60 @@ reboot_wait()
 p = kpath(); print("after undo-before-reboot + reboot:", p); pmlog("boot after undo 2")
 check(any("/data/app/" in l for l in p) and marked(), "after reboot: still a user app, data kept")
 check(not sh("ls /system/app/com.test.kitkat.apk 2>&1").endswith("com.test.kitkat.apk"), "nothing left in /system/app")
+
+# ---------- keypad devices + small screen like the Qin 1s (480x640, xhdpi)
+def key(*names):
+    for n in names: sh(f"input keyevent {n}"); time.sleep(0.8)
+def focused(x):
+    m = re.search(r'<node [^>]*?text="([^"]*)"[^>]*?focused="true"[^>]*?bounds="([^"]*)"', x)
+    return (m.group(1), m.group(2)) if m else None
+sh("wm size 480x640"); sh("wm density 320"); time.sleep(3)
+launch(); wait_text(["KitKat Test"], 30); shot("K0_small")
+tap("KitKat"); sh("input keyevent 4")   # nothing; just make sure we are in touch mode
+x = dump()
+more = None
+for m in re.finditer(r'<node [^>]*?content-desc="תפריט"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
+    x1, y1, x2, y2 = map(int, m.groups()); more = ((x1 + x2) // 2, (y1 + y2) // 2)
+check(more is not None, "⋮ has a content description (and is found)")
+if more: sh(f"input tap {more[0]} {more[1]}"); time.sleep(1.5)
+shot("K1_menu_touch"); x = dump()
+check(all(t in x for t in ["היסטוריה", "רענן", "הגדרות", "אבחון"]), "touch: ⋮ menu shows its four items")
+key("KEYCODE_BACK")
+for m in re.finditer(r'<node [^>]*?content-desc="מיון"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', dump()):
+    x1, y1, x2, y2 = map(int, m.groups()); sh(f"input tap {(x1+x2)//2} {(y1+y2)//2}"); time.sleep(1.5)
+shot("K2_sort_touch"); key("KEYCODE_BACK")
+
+# keys only from here
+launch(); wait_text(["KitKat Test"], 30)
+key("KEYCODE_MENU"); shot("K3_menu_key"); x = dump()
+check(all(t in x for t in ["היסטוריה", "רענן", "הגדרות", "אבחון"]), "menu key opens the ⋮ menu")
+key("KEYCODE_DPAD_CENTER"); time.sleep(2); x = dump(); shot("K4_history_by_keys")
+check("בטל העברה" in x or "ביטול" in x or "הסר רשומה" in x or "אין עדיין" in x or "היסטוריה" in x and "KitKat" in x, "menu key + center opened History")
+key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K5_history_focus")
+key("KEYCODE_BACK"); time.sleep(1)
+key("KEYCODE_DPAD_DOWN"); shot("K6_main_focus1")
+key("KEYCODE_DPAD_DOWN"); shot("K7_main_focus2")
+key("KEYCODE_DPAD_DOWN"); shot("K8_main_focus3")
+key("KEYCODE_DPAD_UP", "KEYCODE_DPAD_UP", "KEYCODE_DPAD_UP", "KEYCODE_DPAD_UP"); shot("K9_top")
+# into the list and open the first app with center
+for i in range(6):
+    x = dump()
+    if re.search(r'class="android.widget.ListView"[^>]*?focused="true"', x): break
+    key("KEYCODE_DPAD_DOWN")
+shot("K10_list_focus")
+key("KEYCODE_DPAD_CENTER")
+w, x = wait_text(["אזהרת סיכון", "בחר שיטת העברה"], 20); shot("K11_dialog_by_keys")
+check(w is not None, f"center on a list row opens the move flow ({w})")
+key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K12_dialog_focus")
+key("KEYCODE_BACK", "KEYCODE_BACK")
+# settings by keys
+key("KEYCODE_MENU", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_CENTER"); time.sleep(2)
+x = dump(); check("מצב העברה" in x or "שיטת העברה" in x or "הגדרות" in x, "menu key + down down + center opened Settings")
+key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K13_settings_focus")
+key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K14_settings_focus2")
+key("KEYCODE_BACK")
+sh("wm size reset"); sh("wm density reset")
+
 check(not app_crashed(), "no crash in the whole run")
 print("\n".join(["", "==== RESULT ===="] + RESULT))
 log_shots()
