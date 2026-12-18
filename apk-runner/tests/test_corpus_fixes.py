@@ -101,3 +101,11 @@ class HarnessFirstTest(unittest.TestCase):
             self.assertEqual(A.harness_first(self.jar("com/google/gson/reflect/TypeToken.class")), ["/x/gson-2.15.0.jar"])
             self.assertEqual(A.harness_first(self.jar("com/google/common/base/Preconditions.class")), ["/x/guava-33.4.jar"])
             self.assertEqual(A.harness_first(self.jar("com/example/Main.class", "com/google/gson/README.txt")), [])
+
+
+class WithCausesTest(unittest.TestCase):
+    def test_cause_past_the_cut_is_kept(self):
+        st = "java.lang.ExceptionInInitializerError\n" + "\tat java.x(X.java:1)\n" * 200 + "Caused by: java.lang.RuntimeException: boom\n\tat a.B.c(B.java:1)\n"
+        r = A.with_causes(st)
+        self.assertIn("Caused by: java.lang.RuntimeException: boom", r)
+        self.assertEqual(A.with_causes("short"), "short")

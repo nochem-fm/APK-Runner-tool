@@ -1133,13 +1133,13 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         # Robolectric builds the Application again before EVERY scenario, in the same JVM; a phone runs Application.onCreate once
         # per process. An app that keeps state in statics (EarFun 2026-12-11: com.commond.Log.init starts a static Thread ->
         # IllegalThreadStateException the 2nd time) passed its first scenario and then "failed" every later one at start-up.
-        p0 = os.path.join(res_dir, f"result-{idx[0]}.json")
         reent = []
         # The same when the 2nd start fails in attachBaseContext, before onCreate (K-9 Mail: "KoinApplication has already
         # been started" for 59 scenarios after the first passed, F-Droid corpus 2026-12-17): installAndCreateApplication
-        # is the frame both paths share.
-        if not timed_out and re.search(r"callApplicationOnCreate|installAndCreateApplication", out) and os.path.exists(p0) \
-                and json.load(open(p0)).get("status") == "PASS":
+        # is the frame both paths share. Any result written in this JVM proves one start went through; the first
+        # scenario need not have passed (K-9: a JVM whose first scenario failed for its own reason left 10 more as FAIL).
+        started = any(os.path.exists(os.path.join(res_dir, f"result-{i}.json")) for i in idx)
+        if not timed_out and re.search(r"callApplicationOnCreate|installAndCreateApplication", out) and started:
             reent = [i for i in idx[1:] if not os.path.exists(os.path.join(res_dir, f"result-{i}.json")) and i not in crashed]
         return out, crashed, first_crash, timed_out, reent
 
@@ -1231,7 +1231,7 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                 # name and the JVM went on. It used to be reported as "the JVM died" (legacyphotoframe, MultiDex 2026-12-13)
                 results.append({"name": s["name"], "status": "FAIL", "category": "app_start",
                                 "stack": "The Application failed to start (Application.attachBaseContext threw) before the scenario could run "
-                                         "(app code, or a tool limit: look at the first app frame).\n" + own[:2500]})
+                                         "(app code, or a tool limit: look at the first app frame).\n" + with_causes(own)})
                 continue
             if "callApplicationOnCreate" in c_out and not timed_out and not first_crash:
                 # Robolectric builds the Application before each scenario: an exception there leaves no result file
@@ -1261,6 +1261,15 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
 
 ART_INTERNAL = re.compile(r"HiddenApiBypass|org\.lsposed\.hiddenapibypass\.|setHiddenApiExemptions|NoSuchMethodException: sun\.misc\.Unsafe\.getUnsafe|"
                           r"NoSuchFieldException: (?:artMethod|accessFlags|declaringClass)\b|dalvik\.system\.VMRuntime\.setHiddenApiExemptions")
+
+def with_causes(st, n=2500):
+    """the first n characters of a stack and, when it is longer, every "Caused by" with its first frames: the cause of an
+    ExceptionInInitializerError sat past the cut and the report showed only JDK frames (MAXS ContactsRead 2026-12-17)"""
+    if len(st) <= n: return st
+    ls = st[n:].splitlines(); keep = []
+    for i, l in enumerate(ls):
+        if l.lstrip().startswith("Caused by"): keep += ["\t..."] + ls[i:i + 6]
+    return st[:n] + ("\n" + "\n".join(keep[:60]) if keep else "")
 
 def junit_failure(out, name):
     """JUnit's failure text for the scenario called `name` ("3) run[<name>](apkrun.Harness)" or, JUnit 4.12, "3) [<name>]"),

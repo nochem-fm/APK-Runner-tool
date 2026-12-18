@@ -14,7 +14,8 @@ Tool bugs found by the nightly F-Droid corpus runs of 2026-12-16 and 2026-12-17 
     `WorkManagerInitializer`. `AppInitializer` is now reset with the other process singletons.
   - An app whose 2nd start fails in `attachBaseContext` (K-9 Mail: Koin "already started", 59 scenarios) is now
     handled like one that fails in onCreate: those scenarios run alone in a new JVM or are reported as
-    `harness-reentry` (WARN), not FAIL.
+    `harness-reentry` (WARN), not FAIL. Any result written in that JVM counts as proof of a first start (it used to
+    need the JVM's first scenario to pass).
 - Gson clash: an app that ships only part of gson (One List: `TypeToken` without `JsonReader`) still came first and
   the harness died writing every result (`NoSuchMethodError TypeToken.get`). Any shipped gson or guava class now puts
   the harness's copy first.
@@ -31,7 +32,7 @@ Tool bugs found by the nightly F-Droid corpus runs of 2026-12-16 and 2026-12-17 
     and Sky Map failed every launch. While an Activity callback runs, the default display is returned.
 - Reporting:
   - "The JVM exited with code 1 with no crash report" (Simple Time Tracker, Mastodon) now includes the JVM's last
-    output lines.
+    output lines, and a start failure keeps every "Caused by" that was past the 2500-character cut.
   - `org.lsposed.hiddenapibypass` frames count as a simulator limit (Fold Switcher).
   - Corpus summary: a Robolectric FAIL/WARN screen that the emulator stage opened fine counts as tool-suspect,
     whatever its stack shows (One List, AndStatus).
