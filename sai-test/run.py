@@ -165,6 +165,14 @@ key("KEYCODE_BACK")
 for m in re.finditer(r'<node [^>]*?content-desc="מיון"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', dump()):
     x1, y1, x2, y2 = map(int, m.groups()); sh(f"input tap {(x1+x2)//2} {(y1+y2)//2}"); time.sleep(1.5)
 shot("K2_sort_touch"); key("KEYCODE_BACK")
+# the method dialog: two separate cards
+launch(); wait_text(["KitKat Test"], 30); tap("KitKat Test")
+w, x = wait_text(["אזהרת סיכון", "בחר שיטת העברה"], 20)
+if w == "אזהרת סיכון": tap("המשך"); w, x = wait_text(["בחר שיטת העברה"], 15)
+shot("M1_mode_cards")
+check("העברה ישירה" in x and "מודול Magisk" in x and "או" in texts(x), "method dialog: two cards with 'או' between them")
+key("KEYCODE_DPAD_DOWN"); shot("M2_mode_focus1"); key("KEYCODE_DPAD_DOWN"); shot("M3_mode_focus2")
+key("KEYCODE_BACK"); time.sleep(1)
 
 # keys only from here
 launch(); wait_text(["KitKat Test"], 30)
