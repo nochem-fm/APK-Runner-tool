@@ -148,59 +148,68 @@ check(not sh("ls /system/app/com.test.kitkat.apk 2>&1").endswith("com.test.kitka
 # ---------- keypad devices + small screen like the Qin 1s (480x640, xhdpi)
 def key(*names):
     for n in names: sh(f"input keyevent {n}"); time.sleep(0.8)
-def focused(x):
-    m = re.search(r'<node [^>]*?text="([^"]*)"[^>]*?focused="true"[^>]*?bounds="([^"]*)"', x)
-    return (m.group(1), m.group(2)) if m else None
+def by_desc(desc, x=None):
+    x = x or dump()
+    m = re.search(r'<node [^>]*?content-desc="' + desc + r'"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+    if not m: return None
+    x1, y1, x2, y2 = map(int, m.groups()); return (x1 + x2) // 2, (y1 + y2) // 2
+def focused_has(text):
+    """is the focused view (or a view inside it) showing exactly this text?"""
+    x = dump()
+    m = re.search(r'<node [^>]*?focused="true"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+    if not m: return False
+    fx1, fy1, fx2, fy2 = map(int, m.groups())
+    for t in re.finditer(r'<node [^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
+        if t.group(1) != text: continue
+        x1, y1, x2, y2 = map(int, t.groups()[1:])
+        if fx1 <= (x1 + x2) // 2 <= fx2 and fy1 <= (y1 + y2) // 2 <= fy2: return True
+    return False
+def focus_to(text, tries=25):
+    for i in range(tries):
+        key("KEYCODE_DPAD_DOWN")
+        if focused_has(text): return True
+    return False
 sh("wm size 480x640"); sh("wm density 320"); time.sleep(3)
 launch(); wait_text(["KitKat Test"], 30); shot("K0_small")
 x = dump()
-more = None
-for m in re.finditer(r'<node [^>]*?content-desc="תפריט"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
-    x1, y1, x2, y2 = map(int, m.groups()); more = ((x1 + x2) // 2, (y1 + y2) // 2)
-check(more is not None, "⋮ has a content description (and is found)")
-if more: sh(f"input tap {more[0]} {more[1]}"); time.sleep(1.5)
-shot("K1_menu_touch"); x = dump()
+check(by_desc("רענן", x) is not None and by_desc("תפריט", x) is not None, "refresh icon next to ⋮ (both found)")
+p = by_desc("תפריט", x)
+if p: sh(f"input tap {p[0]} {p[1]}"); time.sleep(2)
+x = dump(); shot("K1_menu_screen")
+check(all(t in texts(x) for t in ["הגדרות", "היסטוריה", "אבחון"]), "⋮ opens the menu screen with sections")
 key("KEYCODE_BACK")
-for m in re.finditer(r'<node [^>]*?content-desc="מיון"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', dump()):
-    x1, y1, x2, y2 = map(int, m.groups()); sh(f"input tap {(x1+x2)//2} {(y1+y2)//2}"); time.sleep(1.5)
-shot("K2_sort_touch"); key("KEYCODE_BACK")
+p = by_desc("מיון")
+if p: sh(f"input tap {p[0]} {p[1]}"); time.sleep(1.5)
+x = dump(); shot("K2_sort_dialog")
+check("שם (ת-א)" in x and "ישן לחדש" in x, "sort opens a list dialog")
+key("KEYCODE_BACK")
+
 # the method dialog: two separate cards
 launch(); time.sleep(2); key("KEYCODE_DPAD_DOWN"); sh("input text kit"); time.sleep(2); tap("KitKat Test")
 w, x = wait_text(["אזהרת סיכון", "בחר שיטת העברה"], 20)
 if w == "אזהרת סיכון": tap("המשך"); w, x = wait_text(["בחר שיטת העברה"], 15)
 shot("M1_mode_cards")
 check("העברה ישירה" in x and "מודול Magisk" in x and "או" in texts(x), "method dialog: two cards with 'או' between them")
-key("KEYCODE_DPAD_DOWN"); shot("M2_mode_focus1"); key("KEYCODE_DPAD_DOWN"); shot("M3_mode_focus2")
+key("KEYCODE_DPAD_DOWN"); shot("M2_mode_focus1")
 key("KEYCODE_BACK"); time.sleep(1)
 
-# keys only from here
+# keys only from here: menu key -> menu screen, open history and diagnosis with arrows + center
 launch(); wait_text(["KitKat Test"], 30)
-key("KEYCODE_MENU"); shot("K3_menu_key"); x = dump()
-key("KEYCODE_DPAD_CENTER"); time.sleep(3); x = dump(); shot("K4_history_by_keys")
-check("בטל העברה" in x or "ביטול" in x or "הסר רשומה" in x or "אין עדיין" in x or "היסטוריה" in x and "KitKat" in x, "menu key + center opened History")
-key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K5_history_focus")
-key("KEYCODE_BACK"); time.sleep(1)
-key("KEYCODE_DPAD_DOWN"); shot("K6_main_focus1")
-key("KEYCODE_DPAD_DOWN"); shot("K7_main_focus2")
-key("KEYCODE_DPAD_DOWN"); shot("K8_main_focus3")
-key("KEYCODE_DPAD_UP", "KEYCODE_DPAD_UP", "KEYCODE_DPAD_UP", "KEYCODE_DPAD_UP"); shot("K9_top")
-# into the list and open the first app with center
-for i in range(6):
-    x = dump()
-    if re.search(r'class="android.widget.ListView"[^>]*?focused="true"', x): break
-    key("KEYCODE_DPAD_DOWN")
-shot("K10_list_focus")
+key("KEYCODE_MENU"); time.sleep(1.5); x = dump(); shot("K3_menu_by_key")
+check("אבחון" in texts(x) and "היסטוריה" in texts(x), "menu key opens the menu screen")
+ok = focus_to("היסטוריה"); shot("K4_focus_history")
+check(ok, "arrows reach the 'היסטוריה' header")
+key("KEYCODE_DPAD_CENTER"); time.sleep(3); x = dump(); shot("K5_history_open")
+check("KitKat Test" in x, "center opens the history section")
+ok = focus_to("אבחון", 40); key("KEYCODE_DPAD_CENTER"); time.sleep(1)
+check(ok, "arrows reach the 'אבחון' header")
+ok = focus_to("הרץ אבחון", 6); shot("K6_focus_run_diag")
 key("KEYCODE_DPAD_CENTER")
-w, x = wait_text(["אזהרת סיכון", "בחר שיטת העברה"], 20); shot("K11_dialog_by_keys")
-check(w is not None, f"center on a list row opens the move flow ({w})")
-key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K12_dialog_focus")
+w, x = wait_text(["שלח למפתח"], 60); shot("K7_diag_results")
+check(w is not None and "נתמכת" in x, "diagnosis runs by keys and shows its results in the section")
 key("KEYCODE_BACK"); time.sleep(1)
-# settings by keys
-key("KEYCODE_MENU", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_CENTER"); time.sleep(2)
-x = dump(); check("מצב העברה" in x or "שיטת העברה" in x or "הגדרות" in x, "menu key + down down + center opened Settings")
-key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K13_settings_focus")
-key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K14_settings_focus2")
-key("KEYCODE_BACK")
+key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K8_main_focus")
+
 # typing a letter anywhere starts a search
 launch(); wait_text(["KitKat Test"], 30); key("KEYCODE_DPAD_DOWN"); sh("input text kit"); time.sleep(2); x = dump(); shot("K15_type_to_search")
 check("KitKat Test" in x and "API Demos" not in x, "typing letters from the list filters it")
