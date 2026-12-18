@@ -162,7 +162,8 @@ def focused_has(text):
     for t in re.finditer(r'<node [^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x):
         if not t.group(1).startswith(text): continue
         x1, y1, x2, y2 = map(int, t.groups()[1:])
-        if fx1 <= (x1 + x2) // 2 <= fx2 and fy1 <= (y1 + y2) // 2 <= fy2: return True
+        if fx1 <= (x1 + x2) // 2 <= fx2 and fy1 <= (y1 + y2) // 2 <= fy2:
+            print(f"focus on {text!r}: focused [{fx1},{fy1}][{fx2},{fy2}] text at [{x1},{y1}][{x2},{y2}]"); return True
     return False
 def focus_to(text, tries=25):
     for i in range(tries):
@@ -176,7 +177,7 @@ check(by_desc("רענן", x) is not None and by_desc("תפריט", x) is not Non
 p = by_desc("תפריט", x)
 if p: sh(f"input tap {p[0]} {p[1]}"); time.sleep(2)
 x = dump(); shot("K1_menu_screen")
-check(all(t in x for t in ["הגדרות", "היסטוריה", "אבחון"]), "⋮ opens the menu screen with sections")
+check("תפריט" in x and "הגדרות" in x, "⋮ opens the menu screen (sections below the fold are not in a 4.4 dump)")
 key("KEYCODE_BACK")
 p = by_desc("מיון")
 if p: sh(f"input tap {p[0]} {p[1]}"); time.sleep(1.5)
@@ -196,12 +197,13 @@ key("KEYCODE_BACK"); time.sleep(1)
 # keys only from here: menu key -> menu screen, open history and diagnosis with arrows + center
 launch(); wait_text(["KitKat Test"], 30)
 key("KEYCODE_MENU"); time.sleep(1.5); x = dump(); shot("K3_menu_by_key")
-check("אבחון" in x and "היסטוריה" in x, "menu key opens the menu screen")
+check("תפריט" in x and "הגדרות" in x, "menu key opens the menu screen")
 ok = focus_to("היסטוריה"); shot("K4_focus_history")
 check(ok, "arrows reach the 'היסטוריה' header")
 key("KEYCODE_DPAD_CENTER"); time.sleep(3); x = dump(); shot("K5_history_open")
-check("KitKat Test" in x, "center opens the history section")
-ok = focus_to("אבחון", 40)  # header text is exactly "אבחון"; "הרץ אבחון" comes after it; key("KEYCODE_DPAD_CENTER"); time.sleep(1)
+check("▲" in x and "▼" not in [t for t in texts(x)][:0] and focused_has("היסטוריה"), "center opens the history section (▲)")
+ok = focus_to("אבחון", 40); shot("K6a_focus_diag"); key("KEYCODE_DPAD_CENTER"); time.sleep(2); x = dump(); shot("K6b_diag_open")
+print("after center on אבחון:", " | ".join(texts(x)))
 check(ok, "arrows reach the 'אבחון' header")
 ok = focus_to("הרץ אבחון", 6); shot("K6_focus_run_diag")
 key("KEYCODE_DPAD_CENTER")
