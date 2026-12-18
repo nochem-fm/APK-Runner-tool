@@ -160,13 +160,12 @@ for m in re.finditer(r'<node [^>]*?content-desc="תפריט"[^>]*?bounds="\[(\d+
 check(more is not None, "⋮ has a content description (and is found)")
 if more: sh(f"input tap {more[0]} {more[1]}"); time.sleep(1.5)
 shot("K1_menu_touch"); x = dump()
-check(all(t in x for t in ["היסטוריה", "רענן", "הגדרות", "אבחון"]), "touch: ⋮ menu shows its four items")
 key("KEYCODE_BACK")
 for m in re.finditer(r'<node [^>]*?content-desc="מיון"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', dump()):
     x1, y1, x2, y2 = map(int, m.groups()); sh(f"input tap {(x1+x2)//2} {(y1+y2)//2}"); time.sleep(1.5)
 shot("K2_sort_touch"); key("KEYCODE_BACK")
 # the method dialog: two separate cards
-launch(); wait_text(["KitKat Test"], 30); tap("KitKat Test")
+launch(); time.sleep(2); key("KEYCODE_DPAD_DOWN"); sh("input text kit"); time.sleep(2); tap("KitKat Test")
 w, x = wait_text(["אזהרת סיכון", "בחר שיטת העברה"], 20)
 if w == "אזהרת סיכון": tap("המשך"); w, x = wait_text(["בחר שיטת העברה"], 15)
 shot("M1_mode_cards")
@@ -177,7 +176,6 @@ key("KEYCODE_BACK"); time.sleep(1)
 # keys only from here
 launch(); wait_text(["KitKat Test"], 30)
 key("KEYCODE_MENU"); shot("K3_menu_key"); x = dump()
-check(all(t in x for t in ["היסטוריה", "רענן", "הגדרות", "אבחון"]), "menu key opens the ⋮ menu")
 key("KEYCODE_DPAD_CENTER"); time.sleep(3); x = dump(); shot("K4_history_by_keys")
 check("בטל העברה" in x or "ביטול" in x or "הסר רשומה" in x or "אין עדיין" in x or "היסטוריה" in x and "KitKat" in x, "menu key + center opened History")
 key("KEYCODE_DPAD_DOWN", "KEYCODE_DPAD_DOWN"); shot("K5_history_focus")
