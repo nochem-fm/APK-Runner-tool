@@ -759,6 +759,64 @@ public class JarFix {
                 }
             } catch (Throwable t) { /* keep as is */ }
         }
+        // 11. Android 15/16 classes: an app built for API 35+ names classes the API 34 framework here does not have
+        //    (Activity.onNewIntent(Intent, ComponentCaller), CompanionDeviceService.onDevicePresenceEvent(DevicePresenceEvent)).
+        //    It calls them only on newer phones, but the JVM resolves every type in a method's signature as soon as anything
+        //    lists the class's methods: getDeclaredMethods threw NoClassDefFoundError android/app/ComponentCaller (Translate
+        //    You's rotate scenario, F-Droid corpus 2026-12-17) and a class extending a missing one could not load at all.
+        //    An empty stand-in of each such android.* class is added: an interface if the app implements it or calls it
+        //    through invokeinterface, else a class with the constructors the app calls (each throws, as code that only runs
+        //    on a newer phone should never get there).
+        List<String> stubbed = new ArrayList<>();
+        try {
+            Set<String> refs = new TreeSet<>(), itfUse = new HashSet<>();
+            Map<String, Set<String>> ctors = new HashMap<>();
+            for (Map.Entry<String, byte[]> e : res.entrySet()) {
+                if (!e.getKey().endsWith(".class")) continue;
+                try {
+                    ClassNode cn = node(e.getValue());
+                    if (cn.interfaces != null) itfUse.addAll(cn.interfaces);
+                    for (MethodNode m : cn.methods)
+                        for (AbstractInsnNode i = m.instructions.getFirst(); i != null; i = i.getNext()) {
+                            if (!(i instanceof MethodInsnNode)) continue;
+                            MethodInsnNode mi = (MethodInsnNode) i;
+                            if (mi.getOpcode() == Opcodes.INVOKEINTERFACE || (mi.itf && mi.getOpcode() == Opcodes.INVOKESTATIC)) itfUse.add(mi.owner);
+                            if (mi.getOpcode() == Opcodes.INVOKESPECIAL && mi.name.equals("<init>"))
+                                ctors.computeIfAbsent(mi.owner, k -> new TreeSet<>()).add(mi.desc);
+                        }
+                    new ClassReader(e.getValue()).accept(new org.objectweb.asm.commons.ClassRemapper(new ClassNode(),
+                            new org.objectweb.asm.commons.Remapper() {
+                                @Override public String map(String n) { if (n.startsWith("android/")) refs.add(n); return n; }
+                            }), 0);
+                } catch (Throwable t) { /* skip this class */ }
+            }
+            for (String n : refs) {
+                String f = n + ".class";
+                if (res.containsKey(f) || runtime.contains(f) || stubbed.size() >= 200) continue;
+                if (ClassLoader.getSystemResource(f) != null) continue;
+                boolean itf = itfUse.contains(n);
+                ClassWriter w = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+                w.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC | (itf ? Opcodes.ACC_INTERFACE | Opcodes.ACC_ABSTRACT : 0), n, null,
+                        "java/lang/Object", null);
+                if (!itf) {
+                    Set<String> ds = new TreeSet<>(ctors.getOrDefault(n, Collections.emptySet())); ds.add("()V");
+                    for (String d : ds) {
+                        org.objectweb.asm.MethodVisitor mv = w.visitMethod(d.equals("()V") ? Opcodes.ACC_PROTECTED : Opcodes.ACC_PUBLIC, "<init>", d, null, null);
+                        mv.visitCode();
+                        mv.visitVarInsn(Opcodes.ALOAD, 0);
+                        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+                        mv.visitTypeInsn(Opcodes.NEW, "java/lang/UnsupportedOperationException");
+                        mv.visitInsn(Opcodes.DUP);
+                        mv.visitLdcInsn(n.replace('/', '.') + " is newer than the Android framework this tool runs (API 34)");
+                        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/UnsupportedOperationException", "<init>", "(Ljava/lang/String;)V", false);
+                        mv.visitInsn(Opcodes.ATHROW);
+                        mv.visitMaxs(0, 0); mv.visitEnd();
+                    }
+                }
+                w.visitEnd();
+                res.put(f, w.toByteArray()); stubbed.add(n);
+            }
+        } catch (Throwable t) { /* no stand-ins */ }
         try (ZipOutputStream z = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(out)))) {
             for (Map.Entry<String, byte[]> e : res.entrySet()) {
                 z.putNextEntry(new ZipEntry(e.getKey())); z.write(e.getValue()); z.closeEntry();
@@ -775,6 +833,7 @@ public class JarFix {
                 + ",\"play_services_check\":" + gmsFixed.size() + ",\"multidex_disabled\":" + js(multidexOff)
                 + ",\"hidden_api_bypass\":" + !bypassFixed.isEmpty() + ",\"hidden_api_methods\":" + js(bypassFixed) + ",\"hidden_api_left\":" + js(bypassLeft)
                 + ",\"constructors_added\":" + ctorAdded.size() + ",\"constructor_examples\":" + js(ctorAdded)
+                + ",\"newer_framework_stubs\":" + js(stubbed)
                 + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
     }
 }

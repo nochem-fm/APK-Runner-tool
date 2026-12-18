@@ -4,6 +4,43 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.33 (2026-12-18)
+
+Tool bugs found by the nightly F-Droid corpus runs of 2026-12-16 and 2026-12-17 (Robolectric and emulator).
+
+- State between scenarios:
+  - WorkManager stayed uninitialised from the 2nd scenario on (5 apps; passed only when run again alone): the tool
+    reset WorkManager's singleton but not androidx.startup's `AppInitializer`, so `InitializationProvider` skipped
+    `WorkManagerInitializer`. `AppInitializer` is now reset with the other process singletons.
+  - An app whose 2nd start fails in `attachBaseContext` (K-9 Mail: Koin "already started", 59 scenarios) is now
+    handled like one that fails in onCreate: those scenarios run alone in a new JVM or are reported as
+    `harness-reentry` (WARN), not FAIL. Any result written in that JVM counts as proof of a first start (it used to
+    need the JVM's first scenario to pass).
+- Gson clash: an app that ships only part of gson (One List: `TypeToken` without `JsonReader`) still came first and
+  the harness died writing every result (`NoSuchMethodError TypeToken.get`). Any shipped gson or guava class now puts
+  the harness's copy first.
+- Android 15/16 classes: JarFix 11 adds an empty stand-in for each `android.*` class the app names that API 34 does
+  not have (`ComponentCaller` in `onNewIntent(Intent, ComponentCaller)`, `DevicePresenceEvent`), so listing an
+  activity's methods no longer throws `NoClassDefFoundError` (Translate You, rotate). Calling one throws
+  UnsupportedOperationException; the report notes which were added.
+- An app that declares `<permission android:name="android.permission.BLUETOOTH">` (EDL Dashboard) made Robolectric
+  refuse the package before any scenario: platform permission names are allowed now.
+- Simulations:
+  - The system package `android` and the WebView package (`com.google.android.webview`) are installed, so
+    `getPackageInfo("android")` and `WebView.getCurrentWebViewPackage()` answer as on a phone.
+  - `getDisplay()` from an Activity: Robolectric gives activities the Application's context, which has no display,
+    and Sky Map failed every launch. While an Activity callback runs, the default display is returned.
+- Reporting:
+  - "The JVM exited with code 1 with no crash report" (Simple Time Tracker, Mastodon) now includes the JVM's last
+    output lines, and a start failure keeps every "Caused by" that was past the 2500-character cut.
+  - `org.lsposed.hiddenapibypass` frames count as a simulator limit (Fold Switcher).
+  - "RuntimeException: Stub!" counts as a simulator limit: an app class that a JDK service loads itself (MAXS
+    ContactsRead's java.util.logging Handler, which calls android.util.Log) runs outside Robolectric's sandbox.
+  - Corpus summary: a Robolectric FAIL/WARN screen that the emulator stage opened fine counts as tool-suspect,
+    whatever its stack shows (One List, AndStatus).
+- Emulator: an app with no launcher screen (MAXS ContactsRead) was "launch failed" after 150 s of waiting for a
+  process nobody starts; it is now a WARN "no launcher screen" and the wait is skipped.
+
 ## 1.1.32 (2026-12-16)
 
 Tool bugs found by the nightly F-Droid corpus runs of 2026-12-13..15 (Robolectric and emulator).

@@ -17,10 +17,23 @@ def first_app_frame(stack, pkg):
         if m and m.group(1).startswith(root): return m.group(1)
     return None
 
-def suspect(r, pkg):
+def on_device(emu, pkg):
+    """the Robolectric FAIL/WARN screens (names, cut to 70 characters as recheck.md has them) that the emulator stage
+    opened fine: the tool's fault whatever the stack says (One List and AndStatus 2026-12-17: an app frame in the stack,
+    so not counted, yet both screens opened on the device)"""
+    p = os.path.join(emu or "", pkg, "recheck.md")
+    if not emu or not os.path.exists(p): return set()
+    out = set()
+    for l in open(p, encoding="utf-8").read().splitlines():
+        c = [x.strip() for x in l.strip().strip("|").split("|")]
+        if len(c) >= 4 and c[3].startswith("tool: opens on the real device"): out.add(c[0])
+    return out
+
+def suspect(r, pkg, opened=()):
     """why this result may be the tool's fault, or None"""
     c = r.get("category") or ""
     if r["status"] == "PASS" or c in ("native", "launched-out-of-context", "library-out-of-context"): return None
+    if r["status"] in ("FAIL", "WARN") and r["name"][:70] in opened: return "opens on the emulator"
     if c in TOOL_CATS: return c
     if r["status"] == "FAIL" and c in ("exception", "app_start") and not first_app_frame(r.get("stack"), pkg):
         return "no app frame in the stack"
@@ -73,11 +86,12 @@ def main():
         rep = json.load(open(rj, encoding="utf-8")); pkg = rep.get("package") or app; res = rep.get("results") or []
         c = [sum(r["status"] == s for r in res) for s in ("PASS", "FAIL", "WARN", "SKIP")]
         totals = [t + x for t, x in zip(totals, c)]; apps += 1
-        mine = [(r["name"], suspect(r, pkg), (r.get("stack") or "").strip().splitlines()[:1]) for r in res]
+        opened = on_device(emu, pkg)
+        mine = [(r["name"], suspect(r, pkg, opened), (r.get("stack") or "").strip().splitlines()[:1]) for r in res]
         mine = [m for m in mine if m[1]]
         for r in res:
             # the tool-suspect ones, and an app that does not start at all (its cause decides every other result)
-            if r.get("stack") and (suspect(r, pkg) or (r["status"] == "FAIL" and r["name"].startswith("app_start"))):
+            if r.get("stack") and (suspect(r, pkg, opened) or (r["status"] == "FAIL" and r["name"].startswith("app_start"))):
                 st_ = short_stack(r["stack"])
                 if r["name"].startswith("app_start"):   # what prepare changed in the app: often the lead
                     st_ += "".join("\nnote: " + n[:900 if "HiddenApiBypass" in n else 300] for n in ((rep.get("meta") or {}).get("notes") or [])[:8])
@@ -85,7 +99,7 @@ def main():
         L.append(f"| {app} | {c[0]} | {c[1]} | {c[2]} | {c[3]} | {len(mine)} |")
         for n, why, first in mine: sus.append(f"- **{app}** {n}: {why}" + (f" ({first[0][:140]})" if first else ""))
     head = [f"## apkrun corpus: {apps} apps, {totals[0]} pass, {totals[1]} fail, {totals[2]} warn, {totals[3]} skip", "",
-            f"{len(sus)} result(s) point at the tool rather than the app (categories {', '.join(sorted(TOOL_CATS))}, or a FAIL with no app frame).", ""]
+            f"{len(sus)} result(s) point at the tool rather than the app (categories {', '.join(sorted(TOOL_CATS))}, a FAIL with no app frame, or a screen the emulator opened).", ""]
     st = ["", "### Stacks (tool-suspect results, and apps that did not start)", ""]
     seen = set()
     for app, n, s in stacks:
