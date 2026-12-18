@@ -109,3 +109,13 @@ class WithCausesTest(unittest.TestCase):
         r = A.with_causes(st)
         self.assertIn("Caused by: java.lang.RuntimeException: boom", r)
         self.assertEqual(A.with_causes("short"), "short")
+
+
+class OutsideSandboxTest(unittest.TestCase):
+    def test_stub_from_jul_handler_is_a_simulator_limit(self):
+        st = ("java.lang.ExceptionInInitializerError\n\tat java.logging/java.util.logging.LogManager.createLoggerHandlers(LogManager.java:1005)\n"
+              "Caused by: java.lang.RuntimeException: Stub!\n\tat android.util.Log.println(Log.java:58)\n")
+        sc = [{"name": "app_start", "steps": []}]
+        rs = [{"status": "FAIL", "category": "app_start", "stack": st}]
+        A.out_of_context(sc, rs)
+        self.assertEqual((rs[0]["status"], rs[0]["category"]), ("WARN", "simulator-limit"))

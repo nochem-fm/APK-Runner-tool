@@ -1262,6 +1262,8 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
 ART_INTERNAL = re.compile(r"HiddenApiBypass|org\.lsposed\.hiddenapibypass\.|setHiddenApiExemptions|NoSuchMethodException: sun\.misc\.Unsafe\.getUnsafe|"
                           r"NoSuchFieldException: (?:artMethod|accessFlags|declaringClass)\b|dalvik\.system\.VMRuntime\.setHiddenApiExemptions")
 
+OUTSIDE_SANDBOX = re.compile(r"RuntimeException: Stub!")
+
 def with_causes(st, n=2500):
     """the first n characters of a stack and, when it is longer, every "Caused by" with its first frames: the cause of an
     ExceptionInInitializerError sat past the cut and the report showed only JDK frames (MAXS ContactsRead 2026-12-17)"""
@@ -1360,6 +1362,15 @@ def out_of_context(scenarios, results):
             r["stack"] = ("The failure comes from code that works on Android's runtime (ART) itself (" + ART_INTERNAL.search(st).group(0)
                           + "): bypassing hidden-API limits, Unsafe on ART's own objects. The JVM is not ART, so this is a simulator "
                           "limit, not an app verdict: check it on the emulator.\n") + st
+        # an app class that a JDK service loads itself runs outside Robolectric's sandbox, where android.* is only the
+        # API stub: MAXS ContactsRead hands java.util.logging a Handler that calls android.util.Log, LogManager loads it
+        # with the system class loader and every start failed with "RuntimeException: Stub!" (F-Droid corpus 2026-12-17)
+        if r.get("status") == "FAIL" and r.get("category") in ("exception", "app_start", None) and OUTSIDE_SANDBOX.search(st):
+            r["status"] = "WARN"; r["category"] = "simulator-limit"
+            r["stack"] = ("An app class ran outside Robolectric's Android sandbox, where android.* is only the API stub "
+                          "(\"RuntimeException: Stub!\"" + (", loaded by java.util.logging" if "java.util.logging" in st else "")
+                          + "). On a phone the same class sees the real framework: a simulator limit, not an app verdict. "
+                          "Check it on the emulator.\n") + st
     for s, r in zip(scenarios, results):
         st = r.get("stack") or ""
         if s.get("_disabled") and r.get("status") in ("FAIL", "WARN") and "class not found in app code" in st:

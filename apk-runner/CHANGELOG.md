@@ -34,6 +34,8 @@ Tool bugs found by the nightly F-Droid corpus runs of 2026-12-16 and 2026-12-17 
   - "The JVM exited with code 1 with no crash report" (Simple Time Tracker, Mastodon) now includes the JVM's last
     output lines, and a start failure keeps every "Caused by" that was past the 2500-character cut.
   - `org.lsposed.hiddenapibypass` frames count as a simulator limit (Fold Switcher).
+  - "RuntimeException: Stub!" counts as a simulator limit: an app class that a JDK service loads itself (MAXS
+    ContactsRead's java.util.logging Handler, which calls android.util.Log) runs outside Robolectric's sandbox.
   - Corpus summary: a Robolectric FAIL/WARN screen that the emulator stage opened fine counts as tool-suspect,
     whatever its stack shows (One List, AndStatus).
 - Emulator: an app with no launcher screen (MAXS ContactsRead) was "launch failed" after 150 s of waiting for a
