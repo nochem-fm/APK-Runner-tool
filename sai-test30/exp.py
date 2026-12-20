@@ -2,7 +2,8 @@
 1) user app + the same APK in /product/app, reboot -> "system app with a user copy (update)"
 2) remove the user copy: pm uninstall -k, then plain pm uninstall
 3) undo: install a user copy from a backup, delete the system copy, before and after reboot"""
-import os, sys, time
+import os, sys, time, functools
+print = functools.partial(print, flush=True)
 sys.path.insert(0, os.path.dirname(__file__)); from ui import *
 P = "com.test.kitkat"; SYS = "/product/app/" + P; MARK = f"/data/data/{P}/sai_marker"
 def kpath(): return [l for l in sh(f"pm path {P}").splitlines() if l.startswith("package:")]
@@ -13,11 +14,17 @@ def pmlog(tag):
     lines = [l for l in adb("logcat", "-d", "-s", "PackageManager:*", "PackageManager.Settings:*").splitlines() if "kitkat" in l.lower()]
     print(f"    logcat ({tag}):\n      " + "\n      ".join(lines[-15:])); adb("logcat", "-c")
 def reboot():
-    adb("reboot"); time.sleep(15); adb("wait-for-device")
-    for i in range(150):
+    print("   rebooting...", flush=True)
+    adb("reboot"); time.sleep(20)
+    for i in range(100):
         if sh("getprop sys.boot_completed") == "1": break
+        time.sleep(5)
+    print(f"   booted after ~{20 + i * 5}s", flush=True)
+    time.sleep(8); adb("root"); time.sleep(5)
+    for i in range(20):
+        if sh("id").startswith("uid=0"): break
         time.sleep(3)
-    time.sleep(8); adb("root"); time.sleep(4); adb("wait-for-device"); time.sleep(3)
+
 def run(cmd):
     o = sh(cmd + " 2>&1"); print(f"$ {cmd}\n    {o}"); return o
 

@@ -1,7 +1,10 @@
 """Drive SystemAppInstaller on the Android 4.4 emulator with uiautomator dumps and taps."""
 import re, subprocess, sys, time, base64, os
 def adb(*a, check=False):
-    r = subprocess.run(["adb", *a], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["adb", *a], capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        print(f"   (adb {' '.join(a)[:60]} timed out)", flush=True); return ""
     if check and r.returncode: raise SystemExit(f"adb {a} failed: {r.stderr}")
     return (r.stdout + r.stderr).strip()
 def sh(cmd): return adb("shell", cmd)

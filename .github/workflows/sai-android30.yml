@@ -23,4 +23,4 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -writable-system
-          script: cd sai-test30 && python3 exp.py
+          script: cd sai-test30 && timeout 2400 python3 -u exp.py
