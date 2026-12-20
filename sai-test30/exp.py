@@ -2,7 +2,7 @@
 1) user app + the same APK in /product/app, reboot -> "system app with a user copy (update)"
 2) remove the user copy: pm uninstall -k, then plain pm uninstall
 3) undo: install a user copy from a backup, delete the system copy, before and after reboot"""
-import os, sys, time, functools
+import os, sys, time, functools, subprocess
 print = functools.partial(print, flush=True)
 sys.path.insert(0, os.path.dirname(__file__)); from ui import *
 P = "com.test.kitkat"; SYS = "/product/app/" + P; MARK = f"/data/data/{P}/sai_marker"
@@ -13,13 +13,32 @@ def state(tag):
 def pmlog(tag):
     lines = [l for l in adb("logcat", "-d", "-s", "PackageManager:*", "PackageManager.Settings:*").splitlines() if "kitkat" in l.lower()]
     print(f"    logcat ({tag}):\n      " + "\n      ".join(lines[-15:])); adb("logcat", "-c")
-def reboot():
-    print("   rebooting...", flush=True)
-    adb("reboot"); time.sleep(20)
-    for i in range(100):
-        if sh("getprop sys.boot_completed") == "1": break
+EMU = os.path.join(os.environ.get("ANDROID_HOME", os.environ.get("ANDROID_SDK_ROOT", "/usr/local/lib/android/sdk")), "emulator", "emulator")
+def booted(): return sh("getprop sys.boot_completed") == "1"
+def wait_boot(secs):
+    t = time.time()
+    while time.time() - t < secs:
+        if booted(): return True
+        if int(time.time() - t) % 60 < 6: adb("reconnect", "offline")
         time.sleep(5)
-    print(f"   booted after ~{20 + i * 5}s", flush=True)
+    return False
+def reboot():
+    """adb reboot leaves this CI emulator offline; try it, reconnect, and if needed restart the emulator itself
+    (the writable system image and /data are kept between runs of the same AVD)"""
+    print("   rebooting...")
+    adb("reboot"); time.sleep(25)
+    ok = wait_boot(150)
+    if not ok:
+        print("   still offline: restarting adb server"); subprocess.run(["adb", "kill-server"]); time.sleep(2); subprocess.run(["adb", "start-server"])
+        ok = wait_boot(90)
+    if not ok:
+        print("   restarting the emulator")
+        subprocess.run(["adb", "emu", "kill"], timeout=60); time.sleep(15)
+        subprocess.run(["pkill", "-9", "-f", "qemu-system"]); time.sleep(5)
+        subprocess.Popen([EMU, "-port", "5554", "-avd", "test", "-no-window", "-gpu", "swiftshader_indirect", "-no-snapshot",
+                          "-noaudio", "-no-boot-anim", "-writable-system"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(30); adb("wait-for-device"); ok = wait_boot(400)
+    print(f"   booted: {ok}")
     time.sleep(8); adb("root"); time.sleep(5)
     for i in range(20):
         if sh("id").startswith("uid=0"): break
