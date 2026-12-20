@@ -3,7 +3,7 @@ name: SAI Android 4.4 test
 on:
   push:
     branches: [test/sai-android44]
-    paths-ignore: ['sai-test/busybox/**', '.github/workflows/sai-busybox.yml']
+    paths-ignore: ['sai-test/busybox/**', '.github/workflows/sai-busybox.yml', 'sai-test30/**', '.github/workflows/sai-android30.yml']
   workflow_dispatch:
 jobs:
   kitkat:
