@@ -4,6 +4,29 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.34 (2026-12-24)
+
+Tool bugs that came back in the nightly F-Droid corpus runs of 2026-12-18..23.
+
+- AndroidKeyStore: the JVM has no such provider, so `KeyStore.getInstance("AndroidKeyStore")` threw (openHAB: every
+  scenario, Readeck). New provider `JvmKeyStore` keeps keys in memory: KeyStore, KeyGenerator (AES, HMAC) and
+  KeyPairGenerator (RSA, EC) with Android's `KeyGenParameterSpec`; a key pair gets a self-signed X.509 certificate;
+  `getEntry(alias, null)` works without a password, as on a phone. No hardware protection or attestation.
+- The APK's Java resources (files outside res/, assets/, lib/, META-INF/ and kotlin/) are copied into the converted jar.
+  threetenbp reads its time-zone database `org/threeten/bp/TZDB.dat` that way: "No time-zone rules found for 'TZDB'"
+  (two Fahrplan apps). `PREP_VERSION` 33.
+- androidx.test: an app that ships a shrunk copy (Play Notepad, One List) replaced the monitor Robolectric runs on:
+  "NoSuchMethodError Checks.checkNotNull" at every activity launch. The harness's androidx.test now comes first.
+- An app's own AppComponentFactory that builds receivers from a DI graph (Metro in Burkan) threw while Robolectric
+  installed the app, before onCreate, so the app never started (14 of 14). Such a receiver is now created when a
+  broadcast arrives, as on a phone, and `deliver_receiver` goes through the app's factory too (a receiver with no
+  no-arg constructor failed there).
+- "Call while result is not pending" in ProfileInstallReceiver came back (Lotus): a receiver that sets a result with
+  no PendingResult attached now gets one, as a phone always provides; the log says so.
+- Corpus workflow: an APK download that fails with a server error, a rate limit or a dropped connection is tried again
+  (5, 15, 45 s), then from a mirror (ftp.fau.de). On 2026-12-18 f-droid.org answered 502 for 31 of 40 apps. The
+  SHA-256 from the index is still checked.
+
 ## 1.1.33 (2026-12-18)
 
 Tool bugs found by the nightly F-Droid corpus runs of 2026-12-16 and 2026-12-17 (Robolectric and emulator).

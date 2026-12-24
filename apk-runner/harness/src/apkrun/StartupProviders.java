@@ -38,6 +38,7 @@ public class StartupProviders extends ShadowInstrumentation {
         try { org.robolectric.shadows.ShadowChoreographer.setPaused(false); } catch (Throwable ignored) { }   // Harness.FrameLoopGuard may have paused it
         OwnServiceBinding.newProcess();   // a new process: none of the app's services runs yet
         sharedStorage();
+        JvmKeyStore.install();
         systemPackages(app);
         newProcessSingletons(app);
         installProviders(app);

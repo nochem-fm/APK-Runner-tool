@@ -119,3 +119,25 @@ class OutsideSandboxTest(unittest.TestCase):
         rs = [{"status": "FAIL", "category": "app_start", "stack": st}]
         A.out_of_context(sc, rs)
         self.assertEqual((rs[0]["status"], rs[0]["category"]), ("WARN", "simulator-limit"))
+
+
+class Nightly1223Test(unittest.TestCase):
+    """2026-12-23 fixes: androidx.test first, the APK's Java resources in the jar"""
+    def test_shrunk_androidx_test_puts_monitor_first(self):
+        d = tempfile.mkdtemp(); j = os.path.join(d, "app.jar")
+        with zipfile.ZipFile(j, "w") as z: z.writestr("androidx/test/internal/util/Checks.class", b"")
+        libs = ["/x/libs/junit-4.13.2.jar", "/x/aar/monitor-1.8.0.jar", "/x/aar/runner-1.7.0.jar", "/x/aar/espresso-core-3.7.0.jar"]
+        with mock.patch.object(A, "cp_libs", return_value=libs):
+            self.assertEqual(A.harness_first(j), ["/x/aar/monitor-1.8.0.jar", "/x/aar/runner-1.7.0.jar"])
+
+    def test_java_resources_copied(self):
+        d = tempfile.mkdtemp(); apk, jar = os.path.join(d, "a.apk"), os.path.join(d, "app.jar")
+        with zipfile.ZipFile(apk, "w") as z:
+            for n in ("classes.dex", "AndroidManifest.xml", "resources.arsc", "res/layout/a.xml", "assets/x", "lib/arm64-v8a/a.so",
+                      "META-INF/CERT.SF", "kotlin/kotlin.kotlin_builtins", "org/threeten/bp/TZDB.dat", "DebugProbesKt.bin"):
+                z.writestr(n, b"x")
+        with zipfile.ZipFile(jar, "w") as z: z.writestr("a/B.class", b"")
+        self.assertEqual(A.copy_java_resources(apk, jar), 2)
+        with zipfile.ZipFile(jar) as z:
+            self.assertEqual(sorted(z.namelist()), ["DebugProbesKt.bin", "a/B.class", "org/threeten/bp/TZDB.dat"])
+        self.assertEqual(A.copy_java_resources(apk, jar), 0)
