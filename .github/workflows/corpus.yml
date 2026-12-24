@@ -85,13 +85,14 @@ jobs:
           EXPLORE: ${{ inputs.explore && '--explore' || '' }}
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, subprocess, urllib.request
+          import hashlib, json, os, subprocess, sys
+          sys.path.insert(0, ".github/ci"); import corpus_fetch
           chunk = int(os.environ["CHUNK"]); out = "/tmp/reports"
           for a in [x for x in json.load(open("/tmp/corpus/apps.json")) if x["chunk"] == chunk]:
               d = os.path.join(out, a["package"]); os.makedirs(d, exist_ok=True)
               apk = f"/tmp/corpus/{a['package']}.apk"
               try:
-                  data = urllib.request.urlopen(a["url"], timeout=120).read()
+                  data = corpus_fetch.fetch(a["url"])
                   if hashlib.sha256(data).hexdigest() != a["sha256"]:
                       open(os.path.join(d, "download.txt"), "w").write("sha256 does not match the index"); continue
                   open(apk, "wb").write(data)
@@ -159,13 +160,13 @@ jobs:
           python3 - <<'PY'
           import hashlib, json, os, shutil, subprocess, sys, time, urllib.request
           sys.path.insert(0, "../.github/ci"); sys.path.insert(0, "py")
-          import corpus_emu, recheck, android_emu
+          import corpus_emu, recheck, android_emu, corpus_fetch
           apps = json.load(open("/tmp/emu-apps.json")); t0 = time.time(); budget = 50 * 60
           groups = {"default": [], "google_apis": []}
           for a in apps:   # download first: the image depends on the APK's native code
               pkg = a["package"]; apk = f"/tmp/emu/{pkg}.apk"; os.makedirs(f"/tmp/emu/{pkg}", exist_ok=True)
               try:
-                  data = urllib.request.urlopen(a["url"], timeout=120).read()
+                  data = corpus_fetch.fetch(a["url"])
                   assert hashlib.sha256(data).hexdigest() == a["sha256"], "sha256 does not match the index"
                   open(apk, "wb").write(data)
                   groups[android_emu.image_for(apk)].append(a)

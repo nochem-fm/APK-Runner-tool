@@ -62,9 +62,12 @@ import java.util.Set;
 @Config(shadows = {StartupProviders.class, LauncherState.class,
         RecordingShadows.Telephony.class, RecordingShadows.Connectivity.class, RecordingShadows.Wifi.class,
         RecordingShadows.LocationMgr.class, RecordingShadows.Bluetooth.class, RecordingShadows.BluetoothMgr.class,
-        RecordingShadows.Sensors.class, RecordingShadows.Camera.class, TileShadow.class, OwnServiceBinding.class,
+        RecordingShadows.Sensors.class, RecordingShadows.Camera.class, TileShadow.class, OwnServiceBinding.class, ReceiverResult.class, AppFactory.class,
         ActivityDisplay.class})
 public class Harness {
+    // Android's keystore, before any Application exists (an app may open it in attachBaseContext)
+    static { JvmKeyStore.install(); }
+
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     /** VLC 2026-12-11: LibVLC.loadLibraries calls System.exit(1) when its .so cannot load, from a background thread, at a
@@ -1189,7 +1192,9 @@ public class Harness {
         Class<? extends BroadcastReceiver> cls = load(component(str(st, "receiver")));
         Intent in = new Intent(st.has("action") ? str(st, "action") : null);
         applyExtras(in, st);
-        BroadcastReceiver r = cls.getDeclaredConstructor().newInstance();
+        // through the app's AppComponentFactory, as a phone does: a DI factory (Metro, Burkan) builds receivers whose
+        // constructor takes arguments, and a receiver with no no-arg constructor failed here (2026-12-21)
+        BroadcastReceiver r = AppFactory.newReceiver(RuntimeEnvironment.getApplication(), cls, in);
         // the system always hands a receiver a PendingResult before onReceive; without it goAsync() returned null and
         // setResultCode() threw (WorkManager RescheduleReceiver NPE, ProfileInstallReceiver "Call while result is not
         // pending": OgenPlay 2026-12-10). "ordered": true for an ordered broadcast (setResultCode then counts).

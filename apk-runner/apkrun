@@ -185,9 +185,18 @@ def harness_first(app_jar):
     # TypeToken without JsonReader still shadowed the harness's copy (One List: NoSuchMethodError TypeToken.get while
     # writing the result, every scenario, F-Droid corpus 2026-12-17)
     if any(n.startswith("com/google/common/") and n.endswith(".class") for n in names):
-        out += [j for j in cp_libs() if re.match(r"guava-\d", os.path.basename(j))]
+        # with guava's failureaccess (InternalFutureFailureAccess, a separate jar): Lotus ships an R8-shrunk copy without
+        # its constructor, so every guava future failed ("NoSuchMethodError InternalFutureFailureAccess.<init>"), and
+        # with it Robolectric's PendingResult: ProfileInstallReceiver "Call while result is not pending" (2026-12-22)
+        out += [j for j in cp_libs() if re.match(r"(guava|failureaccess)-\d", os.path.basename(j))]
     if any(n.startswith("com/google/gson/") and n.endswith(".class") for n in names):
         out += [j for j in cp_libs() if re.match(r"gson-\d", os.path.basename(j))]
+    # androidx.test: Robolectric itself runs on androidx.test's monitor (ActivityLifecycleMonitor). Play Notepad and One
+    # List ship an R8-shrunk copy, which came first: "NoSuchMethodError Checks.checkNotNull" at every activity launch
+    # (F-Droid corpus 2026-12-17/23)
+    if any(n.startswith("androidx/test/") and n.endswith(".class") for n in names):
+        out += [j for j in cp_libs() if os.path.basename(os.path.dirname(j)) == "aar"
+                and re.match(r"(monitor|runner|core|storage|tracing)-\d", os.path.basename(j))]
     if any(n.startswith("org/junit/") for n in names):
         out += [j for j in cp_libs() if re.match(r"(junit-4\.13|hamcrest-core-)", os.path.basename(j))]
     return out
@@ -433,6 +442,9 @@ def prepare(apk, args):
                     notes.append(f"{fix['relocated_from_kotlin']} app class(es) R8 had put in the kotlin.* package (they call android.*) were moved to apkrun_relocated.kotlin.*: Robolectric loads kotlin.* outside its sandbox, which broke them (LinkageError). Examples: {fix['relocated_examples'][:3]}")
                 if not fix.get("enjarify_used"):
                     notes.append("enjarify cross-check did not run (" + fix.get("enjarify_error", "?") + "); dex2jar output used as is")
+        n_res = copy_java_resources(apk, jar)
+        if n_res: notes.append(f"{n_res} Java resource file(s) of the APK (read with ClassLoader.getResource, e.g. threetenbp's "
+                               "time-zone database) copied into the converted jar")
         n_srv = copy_java_services(apk, jar)
         if n_srv: notes.append(f"{n_srv} Java service file(s) of the APK (META-INF/services, read by ServiceLoader: e.g. kotlinx "
                                "coroutines' Main dispatcher) copied into the converted jar")
@@ -484,7 +496,32 @@ def prepare(apk, args):
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 32   # bump when prepare() output changes, so cached work dirs are rebuilt (32: JarFix 11 stand-ins for newer android.* classes; 31: renamed HiddenApiBypass found by its contents, private static members widened, guava/gson only grafted; 30: META-INF/services copied, MultiDex no-op, relocated classes not counted as lost; 29: JarFix reads API 34's framework jar, not the last by name; 28: both lines merged, packer detection from main, version 1.1.17; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 33   # bump when prepare() output changes, so cached work dirs are rebuilt (33: Java resources of the APK copied; 32: JarFix 11 stand-ins for newer android.* classes; 31: renamed HiddenApiBypass found by its contents, private static members widened, guava/gson only grafted; 30: META-INF/services copied, MultiDex no-op, relocated classes not counted as lost; 29: JarFix reads API 34's framework jar, not the last by name; 28: both lines merged, packer detection from main, version 1.1.17; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+
+RES_SKIP = ("res/", "assets/", "lib/", "META-INF/", "kotlin/")
+
+def copy_java_resources(apk, jar, limit=64 << 20):
+    """Copy the APK's Java resources (files outside res/, assets/, lib/ and META-INF/, read with
+    ClassLoader.getResource) into the converted jar, which held only classes. threetenbp reads its time-zone database
+    from org/threeten/bp/TZDB.dat that way: "No time-zone rules found for 'TZDB'" in Fahrplan apps (F-Droid corpus
+    2026-12-21/22). kotlin/ is left out (the harness's Kotlin runs outside the sandbox). Returns how many files."""
+    try:
+        with zipfile.ZipFile(jar) as z:
+            names = set(z.namelist())
+        n = total = 0
+        with zipfile.ZipFile(apk) as a, zipfile.ZipFile(jar, "a") as z:
+            for i in a.infolist():
+                f = i.filename
+                if f.endswith("/") or f in names or f.startswith(RES_SKIP) or "/" not in f and (
+                        f in ("AndroidManifest.xml", "resources.arsc") or f.endswith((".dex", ".arsc"))):
+                    continue
+                if f.endswith((".class", ".dex", ".so")) or i.file_size > 16 << 20 or total + i.file_size > limit:
+                    continue
+                z.writestr(f, a.read(f)); n += 1; total += i.file_size
+        return n
+    except Exception as e:
+        log(f"WARNING: could not copy the APK's Java resources into the jar: {e}")
+        return 0
 
 def copy_java_services(apk, jar):
     """Copy the APK's META-INF/services/* into the converted jar. dex2jar converts only classes, so ServiceLoader found
@@ -1373,7 +1410,10 @@ def out_of_context(scenarios, results):
                           "Check it on the emulator.\n") + st
     for s, r in zip(scenarios, results):
         st = r.get("stack") or ""
-        if s.get("_disabled") and r.get("status") in ("FAIL", "WARN") and "class not found in app code" in st:
+        if s.get("_disabled") and r.get("status") in ("FAIL", "WARN") and ("class not found in app code" in st or
+                st.lstrip().startswith("java.lang.InstantiationException")):
+            # also an abstract class declared disabled: androidx.tracing's StartupTracingConfigStoreIsEnabledGate is a
+            # switch read through the package manager, never instantiated (Play Notepad 2026-12-23: InstantiationException)
             # Forkyz: com.google.android.gms.metadata.ModuleDependencies is declared disabled and has no class: a
             # declaration Play services reads, nothing that runs on a phone either
             r["status"] = "SKIP"; r["category"] = "declaration-only"
