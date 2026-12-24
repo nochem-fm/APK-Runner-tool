@@ -87,8 +87,12 @@ public class AppFactory extends ShadowLoadedApk {
                 if (f != null && f.getClass() != AppComponentFactory.class)
                     return f.instantiateReceiver(cls.getClassLoader(), cls.getName(), in);
             }
-        } catch (NoSuchMethodError | RuntimeException e) { /* plain constructor below */ }
-        return cls.getDeclaredConstructor().newInstance();
+        } catch (NoSuchMethodError | RuntimeException | IllegalAccessException | InstantiationException e) { /* plain constructor below */ }
+        // a class the conversion left package-private (androidx.tracing's StartupTracingConfigStoreIsEnabledGate in Play
+        // Notepad: IllegalAccessException, 2026-12-23): ART instantiates manifest components regardless
+        java.lang.reflect.Constructor<? extends BroadcastReceiver> k = cls.getDeclaredConstructor();
+        k.setAccessible(true);
+        return k.newInstance();
     }
 
     @ForType(className = "android.app.LoadedApk")
