@@ -57,12 +57,24 @@ public class ReceiverResult extends ShadowBroadcastReceiver {
             }
             if (rr.getPendingResult() == null)
                 throw new IllegalStateException("Call while result is not pending (the harness could not attach a PendingResult to "
-                        + real.getClass().getName() + ": " + why + ")", why);
+                        + real.getClass().getName() + ": " + causes(why) + ")", why);
             Log.w("apkrun", real.getClass().getName() + " set a broadcast result with no PendingResult attached; the harness "
                     + "attached one (a phone always provides it before onReceive)");
             return;   // the real check only logs for a non-ordered result
         }
         rr.checkSynchronousHint();
+    }
+
+    /** the chain of causes with each one's first frame: an InvocationTargetException alone said nothing (Lotus) */
+    static String causes(Throwable t) {
+        StringBuilder b = new StringBuilder();
+        for (int k = 0; t != null && k < 5; k++, t = t.getCause()) {
+            if (b.length() > 0) b.append(" <- ");
+            b.append(t);
+            StackTraceElement[] st = t.getStackTrace();
+            if (st.length > 0) b.append(" at ").append(st[0]);
+        }
+        return b.toString();
     }
 
     @ForType(BroadcastReceiver.class)

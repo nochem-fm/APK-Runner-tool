@@ -1407,7 +1407,10 @@ def out_of_context(scenarios, results):
                           "Check it on the emulator.\n") + st
     for s, r in zip(scenarios, results):
         st = r.get("stack") or ""
-        if s.get("_disabled") and r.get("status") in ("FAIL", "WARN") and "class not found in app code" in st:
+        if s.get("_disabled") and r.get("status") in ("FAIL", "WARN") and ("class not found in app code" in st or
+                st.lstrip().startswith("java.lang.InstantiationException")):
+            # also an abstract class declared disabled: androidx.tracing's StartupTracingConfigStoreIsEnabledGate is a
+            # switch read through the package manager, never instantiated (Play Notepad 2026-12-23: InstantiationException)
             # Forkyz: com.google.android.gms.metadata.ModuleDependencies is declared disabled and has no class: a
             # declaration Play services reads, nothing that runs on a phone either
             r["status"] = "SKIP"; r["category"] = "declaration-only"

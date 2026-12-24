@@ -141,3 +141,11 @@ class Nightly1223Test(unittest.TestCase):
         with zipfile.ZipFile(jar) as z:
             self.assertEqual(sorted(z.namelist()), ["DebugProbesKt.bin", "a/B.class", "org/threeten/bp/TZDB.dat"])
         self.assertEqual(A.copy_java_resources(apk, jar), 0)
+
+
+class DisabledAbstractTest(unittest.TestCase):
+    def test_abstract_disabled_receiver_is_declaration_only(self):
+        sc = [{"name": "receiver x.Gate (no-action)", "steps": [], "_disabled": True}]
+        rs = [{"status": "FAIL", "category": "exception", "stack": "java.lang.InstantiationException\n\tat a.b(C.java:1)\n"}]
+        A.out_of_context(sc, rs)
+        self.assertEqual((rs[0]["status"], rs[0]["category"]), ("SKIP", "declaration-only"))
