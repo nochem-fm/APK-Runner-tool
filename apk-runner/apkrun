@@ -185,7 +185,10 @@ def harness_first(app_jar):
     # TypeToken without JsonReader still shadowed the harness's copy (One List: NoSuchMethodError TypeToken.get while
     # writing the result, every scenario, F-Droid corpus 2026-12-17)
     if any(n.startswith("com/google/common/") and n.endswith(".class") for n in names):
-        out += [j for j in cp_libs() if re.match(r"guava-\d", os.path.basename(j))]
+        # with guava's failureaccess (InternalFutureFailureAccess, a separate jar): Lotus ships an R8-shrunk copy without
+        # its constructor, so every guava future failed ("NoSuchMethodError InternalFutureFailureAccess.<init>"), and
+        # with it Robolectric's PendingResult: ProfileInstallReceiver "Call while result is not pending" (2026-12-22)
+        out += [j for j in cp_libs() if re.match(r"(guava|failureaccess)-\d", os.path.basename(j))]
     if any(n.startswith("com/google/gson/") and n.endswith(".class") for n in names):
         out += [j for j in cp_libs() if re.match(r"gson-\d", os.path.basename(j))]
     # androidx.test: Robolectric itself runs on androidx.test's monitor (ActivityLifecycleMonitor). Play Notepad and One

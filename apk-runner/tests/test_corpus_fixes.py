@@ -96,10 +96,11 @@ class HarnessFirstTest(unittest.TestCase):
         return j
 
     def test_shrunk_gson_and_guava(self):
-        libs = ["/x/gson-2.15.0.jar", "/x/guava-33.4.jar", "/x/junit-4.13.2.jar"]
+        libs = ["/x/gson-2.15.0.jar", "/x/guava-33.4.jar", "/x/failureaccess-1.0.2.jar", "/x/junit-4.13.2.jar"]
         with mock.patch.object(A, "cp_libs", return_value=libs):
             self.assertEqual(A.harness_first(self.jar("com/google/gson/reflect/TypeToken.class")), ["/x/gson-2.15.0.jar"])
-            self.assertEqual(A.harness_first(self.jar("com/google/common/base/Preconditions.class")), ["/x/guava-33.4.jar"])
+            self.assertEqual(A.harness_first(self.jar("com/google/common/base/Preconditions.class")),
+                             ["/x/guava-33.4.jar", "/x/failureaccess-1.0.2.jar"])
             self.assertEqual(A.harness_first(self.jar("com/example/Main.class", "com/google/gson/README.txt")), [])
 
 
