@@ -217,6 +217,35 @@ launch(); wait_text(["KitKat Test"], 30); key("KEYCODE_DPAD_DOWN"); sh("input te
 check("KitKat Test" in x and "API Demos" not in x, "typing letters from the list filters it")
 sh("wm size reset"); sh("wm density reset")
 
+# ---------- Qin 1s: 240x320, and a ROM whose dialog theme is dark while the app is light (same code, only alertDialogTheme differs)
+from PIL import Image
+def light_share(name):
+    im = Image.open(f"shots/{name}.png").convert("L"); w, h = im.size
+    px = list(im.crop((w // 8, h // 5, w * 7 // 8, h * 4 // 5)).getdata()); return sum(p > 225 for p in px) / len(px)
+print(adb("install", "-r", "hostile-theme.apk"))
+sh("wm size 240x320"); sh("wm density 120"); time.sleep(3)
+launch(); time.sleep(5); shot("Q0_main")
+key("KEYCODE_DPAD_DOWN"); sh("input text kit"); time.sleep(2); tap("KitKat Test")
+w, x = wait_text(["אזהרת סיכון", "בחר שיטת העברה"], 25); shot("Q1_first_dialog")
+if w == "אזהרת סיכון": tap("המשך"); w, x = wait_text(["בחר שיטת העברה"], 15)
+shot("Q2_mode"); check(light_share("Q2_mode") > 0.6, f"dark ROM dialog theme: the method dialog is light ({light_share('Q2_mode'):.2f})")
+tap("העברה ישירה")
+w, x = wait_text(["הפעולה הושלמה", "הפעולה נכשלה"], 90); shot("Q3_done")
+check(w == "הפעולה הושלמה" and light_share("Q3_done") > 0.6, "result dialog is light")
+def box(part, x):
+    m = re.search(r'text="' + part + r'"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x); return list(map(int, m.groups())) if m else None
+b1, b2 = box("הפעל מחדש עכשיו", x), box("אחר כך", x); print("buttons:", b1, b2)
+check(b1 and b2 and b1[3] <= b2[1] + 2, "buttons that don't fit are stacked")
+tap("אחר כך")
+sh("input keyevent 4"); launch(); time.sleep(3)
+p = by_desc("מיון")
+if p: sh(f"input tap {p[0]} {p[1]}"); time.sleep(1.5)
+shot("Q4_sort"); key("KEYCODE_BACK")
+key("KEYCODE_MENU"); time.sleep(1.5); focus_to("אבחון", 40); key("KEYCODE_DPAD_CENTER"); focus_to("הרץ אבחון", 6); key("KEYCODE_DPAD_CENTER")
+time.sleep(1); shot("Q5_progress"); wait_text(["שלח למפתח"], 60); shot("Q6_diag")
+ok = focus_to("דוח מלא", 8); shot("Q7_full_report_focus"); check(ok, "arrows reach 'דוח מלא'")
+sh("wm size reset"); sh("wm density reset")
+
 check(not app_crashed(), "no crash in the whole run")
 print("\n".join(["", "==== RESULT ===="] + RESULT))
 log_shots()
