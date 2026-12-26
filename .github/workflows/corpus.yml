@@ -243,6 +243,8 @@ jobs:
     needs: [run, emulator]
     if: always() && needs.run.result != 'skipped'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # only for "Publish the nightly result" (branch nightly-results), on the scheduled run of main
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -252,3 +254,25 @@ jobs:
         with: { name: corpus-emulator, path: /tmp/emu }
       - name: Apps and tool-suspect results
         run: python3 .github/ci/corpus_summary.py /tmp/reports summary.md --emu /tmp/emu && cat summary.md >> "$GITHUB_STEP_SUMMARY"
+      # The run page shows the summary above only to signed-in visitors, so a check that reads it signed out (the
+      # project's daily check of the nightly results) saw no table. The scheduled run of main also writes it to the
+      # branch nightly-results, one commit that replaces the last, readable by anyone at
+      # https://raw.githubusercontent.com/<owner>/<repo>/nightly-results/summary.md (and latest.json).
+      - name: Publish the nightly result
+        if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_RESULT: ${{ needs.run.result }}
+          EMU_RESULT: ${{ needs.emulator.result }}
+        run: |
+          set -e
+          out=$(mktemp -d)
+          python3 .github/ci/nightly_publish.py summary.md "$out"
+          cd "$out"
+          git init -q -b nightly-results
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Nightly corpus result $(date -u +%F)"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" nightly-results
