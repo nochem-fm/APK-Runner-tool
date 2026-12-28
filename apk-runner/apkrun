@@ -1405,6 +1405,16 @@ def out_of_context(scenarios, results):
                 r["stack"] = ("Application.onCreate loads native code (" + (f"lib{lib.group(1)}.so" if lib else "a .so library") + "), "
                               "which cannot run on the host JVM, so nothing of the app can start here (native code is SKIP, not an app bug). "
                               "Use the emulator: apkrun android run ... --explore 25.\n") + (r.get("stack") or "")
+    # a class whose static initialiser loads a .so: the first use fails with UnsatisfiedLinkError, every later one with
+    # "Could not initialize class X" whose text carries it ("Exception java.lang.UnsatisfiedLinkError: no jni-dropbear in
+    # java.library.path"), so the cause chain has no UnsatisfiedLinkError object (sshd's SshdService, 2026-12-28)
+    for r in results:
+        st = r.get("stack") or ""
+        lib = re.search(r"UnsatisfiedLinkError: no (\S+) in java\.library\.path", st)
+        if r.get("status") in ("FAIL", "WARN") and r.get("category") not in ("native", "app_start") and lib:
+            r["status"] = "SKIP"; r["category"] = "native"
+            r["stack"] = (f"This code loads native code (lib{lib.group(1)}.so), which cannot run on the host JVM (native code is SKIP, "
+                          "not an app bug). Use the emulator.\n") + st
     rn = next((r for r in results if "com.facebook.soloader" in (r.get("stack") or "") and "BaseDexClassLoader" in (r.get("stack") or "")), None)
     if rn:
         # React Native: SoLoader needs Android's dex class loader and the app's native JS engine (Hermes/JSC);
