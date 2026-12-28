@@ -19,13 +19,15 @@ Tool bugs from the nightly F-Droid corpus run of 2026-12-27 (read from the branc
   ContactsRead). A small `android.util.Log` that writes to stderr now comes before the stub on the class path
   (`harness/outside`); the sandbox still uses Robolectric's.
 - JarFix 12: calls to methods Android's libcore adds to java.* (`InetAddress.parseNumericAddress`, `isNumeric`) go to
-  `apkrun.LibcoreJvm` (net.stargw.fok's VPN service: NoSuchMethodError).
+  `apkrun.LibcoreJvm`. Checked on a generated class; net.stargw.fok's VPN service still fails the same way in the
+  corpus and JarFix found no such call in its classes, so where its call comes from is still open.
 - Koin's global context is reset with the other process singletons ("A Koin Application has already been started",
   F-Droid client com.machiav3lli.fdroid, FLAKY).
 - A component the manifest declares whose class is in no dex of the APK (R8 removed Compose tooling's PreviewActivity
   in goodtime) is SKIP declaration-only, not a simulator limit. `PREP_VERSION` 34.
 - androidx.webkit's "not supported by the current version of the framework and the current WebView APK" is a
   simulator limit (Robolectric has no WebView APK), not an app FAIL (FOSS Browser, 3 screens).
+- Corpus summary: the prepare notes also come under an app's first tool-suspect stack when its start passed.
 
 ## 1.1.34 (2026-12-24)
 
