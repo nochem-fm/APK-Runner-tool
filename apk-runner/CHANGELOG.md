@@ -6,7 +6,15 @@ changes meaning or is removed; new fields keep the number.
 
 ## 1.1.35 (2026-12-28)
 
-Tool bugs from the nightly F-Droid corpus run of 2026-12-27 (read from the branch nightly-results).
+Tool bugs from the nightly F-Droid corpus runs of 2026-12-27 and 2026-12-28 (read from the branch nightly-results).
+
+- A default uncaught-exception handler exists before the app starts, as Android's process always has one. ACRA's
+  ErrorReporterImpl chains to it with `!!` and threw a bare NullPointerException in attachBaseContext, so the app never
+  started (HardWhere, AndStatus).
+- The `android` and WebView system packages carry a (made-up) signature: Retro Music's PackageValidator threw
+  "Platform signature not found" when it read the platform's.
+- A class whose static initialiser loads a .so fails later with "Could not initialize class" whose text carries the
+  UnsatisfiedLinkError; that is SKIP native now, not a tool suspect (sshd's SshdService, jni-dropbear).
 
 - Own-service binding was off since 1.1.33: Robolectric keeps one shadow per class, and `ActivityDisplay` (a second
   ContextImpl shadow listed after `OwnServiceBinding`) replaced it. `getDisplay()` now lives in `OwnServiceBinding`,
