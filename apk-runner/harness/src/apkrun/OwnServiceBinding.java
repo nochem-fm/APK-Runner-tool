@@ -16,6 +16,9 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.RealObject;
+import org.robolectric.util.reflector.Direct;
+import org.robolectric.util.reflector.ForType;
 import org.robolectric.shadows.ShadowContextImpl;
 
 import java.util.ArrayList;
@@ -39,6 +42,26 @@ import java.util.concurrent.Executor;
  */
 @Implements(className = ShadowContextImpl.CLASS_NAME, isInAndroidSdk = false)
 public class OwnServiceBinding extends ShadowContextImpl {
+    // One class shadows ContextImpl: Robolectric keeps only one shadow per class, and ActivityDisplay (1.1.33), a second
+    // ContextImpl shadow listed after this one, had silently replaced it, so own-service binding was off since then.
+    @RealObject private Context realContextImpl;
+
+    /** Activity.getDisplay(): see ActivityDisplay */
+    @Implementation(minSdk = 30)
+    protected android.view.Display getDisplay() {
+        try {
+            return org.robolectric.util.reflector.Reflector.reflector(ContextImplReflector.class, realContextImpl).getDisplay();
+        } catch (UnsupportedOperationException notVisual) {
+            android.view.Display d = ActivityDisplay.forActivity(realContextImpl);
+            if (d == null) throw notVisual;
+            return d;
+        }
+    }
+
+    @ForType(className = ShadowContextImpl.CLASS_NAME)
+    interface ContextImplReflector {
+        @Direct android.view.Display getDisplay();
+    }
     /** the services running in this app's simulated process (started or bound); Harness uses the same list */
     static final List<ServiceController<? extends Service>> SERVICES = Collections.synchronizedList(new ArrayList<>());
     /** services that run only because something is bound to them (not started with startService) */
@@ -49,7 +72,7 @@ public class OwnServiceBinding extends ShadowContextImpl {
 
     /** a new process: no service runs yet (called before the providers and Application.onCreate) */
     static void newProcess() {
-        SERVICES.clear(); BIND_ONLY.clear(); BOUND.clear(); EVENTS.clear();
+        SERVICES.clear(); BIND_ONLY.clear(); BOUND.clear(); EVENTS.clear(); UNANSWERED.clear();
     }
 
     /** something is still bound to it: a phone keeps it running after stopService / stopSelf, until the last unbind */
@@ -65,21 +88,21 @@ public class OwnServiceBinding extends ShadowContextImpl {
     @Override
     protected boolean bindService(Intent intent, ServiceConnection conn, int flags) {
         Boolean own = bindOwn(intent, conn, flags, null);
-        return own != null ? own : super.bindService(intent, conn, flags);
+        return own != null ? own : nobody(intent, conn) ? false : super.bindService(intent, conn, flags);
     }
 
     @Implementation
     @Override
     protected boolean bindService(Intent intent, int flags, Executor executor, ServiceConnection conn) {
         Boolean own = bindOwn(intent, conn, flags, executor);
-        return own != null ? own : super.bindService(intent, flags, executor, conn);
+        return own != null ? own : nobody(intent, conn) ? false : super.bindService(intent, flags, executor, conn);
     }
 
     @Implementation
     @Override
     protected boolean bindServiceAsUser(Intent intent, ServiceConnection conn, int flags, UserHandle user) {
         Boolean own = bindOwn(intent, conn, flags, null);
-        return own != null ? own : super.bindServiceAsUser(intent, conn, flags, user);
+        return own != null ? own : nobody(intent, conn) ? false : super.bindServiceAsUser(intent, conn, flags, user);
     }
 
     /** API 34's form with BindServiceFlags: Robolectric has no shadow for it, so it went to the real system call */
@@ -89,12 +112,13 @@ public class OwnServiceBinding extends ShadowContextImpl {
         try { f = (int) (long) Context.BindServiceFlags.class.getMethod("getValue").invoke(flags); }   // hidden in the SDK stubs
         catch (ReflectiveOperationException e) { f = Context.BIND_AUTO_CREATE; }
         Boolean own = bindOwn(intent, conn, f, null);
-        return own != null ? own : super.bindService(intent, conn, f);
+        return own != null ? own : nobody(intent, conn) ? false : super.bindService(intent, conn, f);
     }
 
     @Implementation
     @Override
     protected void unbindService(ServiceConnection conn) {
+        if (UNANSWERED.remove(conn)) return;   // bindService returned false: nothing to undo
         Object[] b = BOUND.remove(conn);
         if (b == null) { super.unbindService(conn); return; }
         @SuppressWarnings("unchecked") ServiceController<? extends Service> sc = (ServiceController<? extends Service>) b[0];
@@ -106,6 +130,36 @@ public class OwnServiceBinding extends ShadowContextImpl {
             sc.destroy();
             EVENTS.add("service unbound and destroyed (nothing else kept it running): " + sc.get().getClass().getName());
         }
+    }
+
+    /** connections whose bindService found no service (returned false) */
+    private static final Set<ServiceConnection> UNANSWERED = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    /**
+     * A binding to another app's service that no installed package provides. A phone's bindService returns false and
+     * never calls the connection; Robolectric returned true and called onServiceConnected(null, null), so code that
+     * reads the ComponentName crashed (fr.kanis.foldio's MainActivity: NPE on getPackageName, 2026-12-27; it opens on
+     * the emulator).
+     */
+    private static boolean nobody(Intent intent, ServiceConnection conn) {
+        if (intent == null || conn == null || System.getenv("APKRUN_NO_OWN_BIND") != null) return false;
+        try {
+            android.content.pm.PackageManager pm = RuntimeEnvironment.getApplication().getPackageManager();
+            boolean none;
+            if (intent.getComponent() != null) {
+                try { pm.getServiceInfo(intent.getComponent(), android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS); none = false; }
+                catch (android.content.pm.PackageManager.NameNotFoundException e) { none = true; }
+            } else {
+                List<ResolveInfo> r = pm.queryIntentServices(intent, 0);
+                none = r == null || r.isEmpty();
+            }
+            if (!none) return false;
+            UNANSWERED.add(conn);
+            EVENTS.add("bindService to " + (intent.getComponent() != null ? intent.getComponent().flattenToShortString()
+                    : (intent.getPackage() != null ? intent.getPackage() + " " : "") + intent.getAction())
+                    + ": no installed app provides it, so (as on a phone) bindService returned false and no connection comes");
+            return true;
+        } catch (Throwable t) { return false; }
     }
 
     /** null: not one of this app's services (Robolectric's own handling goes on) */

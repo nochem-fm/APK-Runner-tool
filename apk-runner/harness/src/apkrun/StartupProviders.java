@@ -56,6 +56,10 @@ public class StartupProviders extends ShadowInstrumentation {
         // WorkManagerInitializer as "done" and WorkManager stayed uninitialised: "WorkManager is not initialized properly"
         // in a later scenario, PASS when run alone (5 apps, F-Droid corpus 2026-12-16/17, e.g. cifsdocumentsprovider, jtx)
         {"androidx.startup.AppInitializer", "androidx.startup.AppInitializer"},
+        // Koin's global context lives as long as the process: the next start's KoinInitializer (or startKoin) threw
+        // "A Koin Application has already been started" (F-Droid client com.machiav3lli.fdroid, 2026-12-27: FLAKY)
+        {"org.koin.core.context.GlobalContext", "org.koin.core.Koin"},
+        {"org.koin.core.context.GlobalContext", "org.koin.core.KoinApplication"},
     };
 
     static void newProcessSingletons(Application app) {

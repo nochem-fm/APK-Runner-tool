@@ -4,6 +4,29 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.35 (2026-12-28)
+
+Tool bugs from the nightly F-Droid corpus run of 2026-12-27 (read from the branch nightly-results).
+
+- Own-service binding was off since 1.1.33: Robolectric keeps one shadow per class, and `ActivityDisplay` (a second
+  ContextImpl shadow listed after `OwnServiceBinding`) replaced it. `getDisplay()` now lives in `OwnServiceBinding`,
+  the one ContextImpl shadow.
+- A binding to another app's service that no installed package provides returns false and never connects, as on a
+  phone. Robolectric called `onServiceConnected(null, null)` and fr.kanis.foldio's MainActivity crashed on the null
+  ComponentName.
+- android.util.Log outside the sandbox: an app class that a JDK service loads with the system class loader (MAXS's
+  java.util.logging Handler) saw only the API stub and the app never started ("Stub!", MAXS Bluetooth and
+  ContactsRead). A small `android.util.Log` that writes to stderr now comes before the stub on the class path
+  (`harness/outside`); the sandbox still uses Robolectric's.
+- JarFix 12: calls to methods Android's libcore adds to java.* (`InetAddress.parseNumericAddress`, `isNumeric`) go to
+  `apkrun.LibcoreJvm` (net.stargw.fok's VPN service: NoSuchMethodError).
+- Koin's global context is reset with the other process singletons ("A Koin Application has already been started",
+  F-Droid client com.machiav3lli.fdroid, FLAKY).
+- A component the manifest declares whose class is in no dex of the APK (R8 removed Compose tooling's PreviewActivity
+  in goodtime) is SKIP declaration-only, not a simulator limit. `PREP_VERSION` 34.
+- androidx.webkit's "not supported by the current version of the framework and the current WebView APK" is a
+  simulator limit (Robolectric has no WebView APK), not an app FAIL (FOSS Browser, 3 screens).
+
 ## 1.1.34 (2026-12-24)
 
 Tool bugs that came back in the nightly F-Droid corpus runs of 2026-12-18..23.

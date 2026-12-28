@@ -817,6 +817,29 @@ public class JarFix {
                 res.put(f, w.toByteArray()); stubbed.add(n);
             }
         } catch (Throwable t) { /* no stand-ins */ }
+        // 12. Methods Android's libcore adds to java.* that the JVM lacks: the calls go to apkrun.LibcoreJvm
+        //    (InetAddress.parseNumericAddress: NoSuchMethodError in net.stargw.fok's VPN service, 2026-12-27).
+        String[][] libcore = {
+            {"java/net/InetAddress", "parseNumericAddress", "(Ljava/lang/String;)Ljava/net/InetAddress;"},
+            {"java/net/InetAddress", "isNumeric", "(Ljava/lang/String;)Z"},
+        };
+        List<String> libcoreFixed = new ArrayList<>();
+        for (Map.Entry<String, byte[]> e : res.entrySet()) {
+            if (!e.getKey().endsWith(".class") || !contains(e.getValue(), "java/net/InetAddress")) continue;
+            try {
+                ClassNode cn = node(e.getValue()); boolean changed = false;
+                for (MethodNode m : cn.methods)
+                    for (AbstractInsnNode i = m.instructions.getFirst(); i != null; i = i.getNext()) {
+                        if (!(i instanceof MethodInsnNode) || i.getOpcode() != Opcodes.INVOKESTATIC) continue;
+                        MethodInsnNode mi = (MethodInsnNode) i;
+                        for (String[] lc : libcore)
+                            if (mi.owner.equals(lc[0]) && mi.name.equals(lc[1]) && mi.desc.equals(lc[2])) {
+                                mi.owner = "apkrun/LibcoreJvm"; mi.itf = false; changed = true;
+                            }
+                    }
+                if (changed) { ClassWriter w = new ClassWriter(0); cn.accept(w); e.setValue(w.toByteArray()); libcoreFixed.add(e.getKey()); }
+            } catch (Throwable t) { /* keep as is */ }
+        }
         try (ZipOutputStream z = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(out)))) {
             for (Map.Entry<String, byte[]> e : res.entrySet()) {
                 z.putNextEntry(new ZipEntry(e.getKey())); z.write(e.getValue()); z.closeEntry();
@@ -834,6 +857,7 @@ public class JarFix {
                 + ",\"hidden_api_bypass\":" + !bypassFixed.isEmpty() + ",\"hidden_api_methods\":" + js(bypassFixed) + ",\"hidden_api_left\":" + js(bypassLeft)
                 + ",\"constructors_added\":" + ctorAdded.size() + ",\"constructor_examples\":" + js(ctorAdded)
                 + ",\"newer_framework_stubs\":" + js(stubbed)
+                + ",\"libcore_calls\":" + js(libcoreFixed)
                 + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
     }
 }
