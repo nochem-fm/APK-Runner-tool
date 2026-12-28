@@ -65,7 +65,18 @@ import java.util.Set;
         RecordingShadows.Sensors.class, RecordingShadows.Camera.class, TileShadow.class, OwnServiceBinding.class, ReceiverResult.class, AppFactory.class})
 public class Harness {
     // Android's keystore, before any Application exists (an app may open it in attachBaseContext)
-    static { JvmKeyStore.install(); }
+    static {
+        JvmKeyStore.install();
+        // Android's process always has a default uncaught-exception handler (RuntimeInit's KillApplicationHandler); the
+        // JVM under JUnit has none. Crash reporters chain to it: ACRA's ErrorReporterImpl took the null with `!!` and
+        // threw a bare NullPointerException in attachBaseContext, so the app never started (HardWhere, AndStatus,
+        // F-Droid corpus 2026-12-17/28). This one only prints, as the JVM's own default would.
+        if (Thread.getDefaultUncaughtExceptionHandler() == null)
+            Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+                System.err.println("Uncaught exception in thread " + t.getName() + ":");
+                e.printStackTrace();
+            });
+    }
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 

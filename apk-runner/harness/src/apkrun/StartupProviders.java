@@ -96,6 +96,11 @@ public class StartupProviders extends ShadowInstrumentation {
                     pi.applicationInfo = new android.content.pm.ApplicationInfo();
                     pi.applicationInfo.packageName = p[0]; pi.applicationInfo.enabled = true;
                     pi.applicationInfo.flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM | android.content.pm.ApplicationInfo.FLAG_INSTALLED;
+                    // a phone's packages are signed: media apps compare a caller's signature with the platform's
+                    // (UAMP's PackageValidator, Retro Music: "Platform signature not found", 2026-12-28). One made-up
+                    // certificate per package: it matches nothing real, as no app's certificate is the platform's.
+                    pi.signatures = new android.content.pm.Signature[]{new android.content.pm.Signature(
+                            ("apkrun-fake-certificate-" + p[0]).getBytes(java.nio.charset.StandardCharsets.UTF_8))};
                     spm.installPackage(pi);
                 }
                 if (p[0].equals("com.google.android.webview") && android.os.Build.VERSION.SDK_INT >= 26) {
