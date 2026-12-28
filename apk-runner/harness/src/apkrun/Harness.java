@@ -62,8 +62,7 @@ import java.util.Set;
 @Config(shadows = {StartupProviders.class, LauncherState.class,
         RecordingShadows.Telephony.class, RecordingShadows.Connectivity.class, RecordingShadows.Wifi.class,
         RecordingShadows.LocationMgr.class, RecordingShadows.Bluetooth.class, RecordingShadows.BluetoothMgr.class,
-        RecordingShadows.Sensors.class, RecordingShadows.Camera.class, TileShadow.class, OwnServiceBinding.class, ReceiverResult.class, AppFactory.class,
-        ActivityDisplay.class})
+        RecordingShadows.Sensors.class, RecordingShadows.Camera.class, TileShadow.class, OwnServiceBinding.class, ReceiverResult.class, AppFactory.class})
 public class Harness {
     // Android's keystore, before any Application exists (an app may open it in attachBaseContext)
     static { JvmKeyStore.install(); }

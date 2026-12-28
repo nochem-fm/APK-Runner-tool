@@ -277,6 +277,7 @@ def fetch_android_all(key):
             os.symlink(fn, ap)
 
 def build_harness():
+    build_outside()
     src = os.path.join(ROOT, "harness", "src")
     out = os.path.join(HOME, "harness-classes")
     java = [os.path.join(dp, f) for dp, _, fs in os.walk(src) for f in fs if f.endswith(".java")]
@@ -289,6 +290,22 @@ def build_harness():
     rc, o = sh(["javac", "-nowarn", "-source", "17", "-target", "17", "-cp", cp, "-d", out] + java)
     if rc != 0:
         sys.exit("harness compile failed:\n" + clean(o))
+    open(stamp, "w").close()
+
+def build_outside():
+    """android.* classes for code that runs outside Robolectric's sandbox (harness/outside, see its Log.java); on the
+    class path just before the API stub, never inside the sandbox, which takes android.* from android-all"""
+    src = os.path.join(ROOT, "harness", "outside")
+    out = os.path.join(HOME, "outside-classes")
+    java = [os.path.join(dp, f) for dp, _, fs in os.walk(src) for f in fs if f.endswith(".java")]
+    if not java: return
+    stamp = os.path.join(out, ".built")
+    if os.path.exists(stamp) and os.path.getmtime(stamp) >= max(os.path.getmtime(j) for j in java):
+        return
+    os.makedirs(out, exist_ok=True)
+    rc, o = sh(["javac", "-nowarn", "-source", "17", "-target", "17", "-d", out] + java)
+    if rc != 0:
+        sys.exit("outside-sandbox classes compile failed:\n" + clean(o))
     open(stamp, "w").close()
 
 def need_setup(api):
@@ -431,6 +448,9 @@ def prepare(apk, args):
                                  f"them to the superclass, the JVM does not); added back: {fix['constructor_examples'][:3]}")
                 if fix.get("max_stack_fixed"):
                     notes.append(f"{fix['max_stack_fixed']} class(es) declared a max stack/locals smaller than their code uses (dex->jar conversion); recomputed, otherwise the JVM aborts. Examples: {fix['max_stack_examples'][:3]}")
+                if fix.get("libcore_calls"):
+                    notes.append(f"{len(fix['libcore_calls'])} class(es) call methods Android's libcore adds to java.* (e.g. "
+                                 "InetAddress.parseNumericAddress) that the JVM lacks; they call the harness's equivalents")
                 if fix.get("newer_framework_stubs"):
                     notes.append("the app names Android classes newer than the API 34 framework used here (it calls them only on newer "
                                  "phones); empty stand-ins were added so the JVM can load the classes that mention them: "
@@ -461,6 +481,7 @@ def prepare(apk, args):
             for rj in runtime_jars():
                 with zipfile.ZipFile(rj) as z: rt.update(n[:-6] for n in z.namelist() if n.endswith(".class"))
             lost = sorted(c for c in want - have if c not in rt)
+            DEX_CLASSES.clear(); DEX_CLASSES.update(want)
             if lost:
                 notes.append(f"NOT CONVERTED: {len(lost)} class(es) of the app could not be translated to JVM bytecode by dex2jar or enjarify "
                              f"and are missing (code using them fails with NoClassDefFoundError, which is a tool limit, not an app bug): {lost[:6]}")
@@ -490,13 +511,20 @@ def prepare(apk, args):
         man["converter"] = conv
         man["prepare_seconds"] = round(time.time() - t0, 1)
         man["notes"] = notes
+        # components the manifest declares whose class is in no dex of the APK (R8 removed it, e.g. a debug-only
+        # PreviewActivity of Compose tooling): nothing a phone can start either (goodtime 2026-12-27)
+        if DEX_CLASSES:
+            man["absent_components"] = sorted({c["name"] for k in ("activities", "services", "receivers", "providers") for c in man.get(k, [])
+                                               if c.get("name") and c["name"].replace(".", "/") not in DEX_CLASSES})
         man["prep_version"] = PREP_VERSION
         man["apk"] = apk
         meta = man
         json.dump(meta, open(meta_p, "w"), indent=1)
     return wd, meta
 
-PREP_VERSION = 33   # bump when prepare() output changes, so cached work dirs are rebuilt (33: Java resources of the APK copied; 32: JarFix 11 stand-ins for newer android.* classes; 31: renamed HiddenApiBypass found by its contents, private static members widened, guava/gson only grafted; 30: META-INF/services copied, MultiDex no-op, relocated classes not counted as lost; 29: JarFix reads API 34's framework jar, not the last by name; 28: both lines merged, packer detection from main, version 1.1.17; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+PREP_VERSION = 34   # bump when prepare() output changes, so cached work dirs are rebuilt (34: absent_components in the manifest meta, JarFix 12 libcore calls; 33: Java resources of the APK copied; 32: JarFix 11 stand-ins for newer android.* classes; 31: renamed HiddenApiBypass found by its contents, private static members widened, guava/gson only grafted; 30: META-INF/services copied, MultiDex no-op, relocated classes not counted as lost; 29: JarFix reads API 34's framework jar, not the last by name; 28: both lines merged, packer detection from main, version 1.1.17; 27: invoke with the receiver's class; 26: invoke with the class as a constant; 25: invoke/newInstance R8 reshaped; 24: HiddenApiBypass.invoke etc. by reflection; 23: JarFix 8b HiddenApiBypass / packer detection; 22: JarFix 9 missing constructors; 21: JarFix 8 Play services check; 20: device_first; 18: JarFix 7 counts long/double as 2 stack slots; 19: JarFix 6b obfuscated kotlin stdlib)
+
+DEX_CLASSES = set()   # the APK's own class names (internal form), filled by prepare()
 
 RES_SKIP = ("res/", "assets/", "lib/", "META-INF/", "kotlin/")
 
@@ -952,8 +980,16 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
     if only:
         sc = [s for s in sc if re.search(only, s["name"])]
     packed = (meta.get("device_first") or {}).get("packer") or ""
-    for s in sc: s["_pkg"] = pkg; s["_packer"] = packed
+    absent = set(meta.get("absent_components") or [])
+    for s in sc:
+        s["_pkg"] = pkg; s["_packer"] = packed
+        if absent and any(v in absent for st in s["steps"] for k, v in st.items()
+                          if k in ("activity", "service", "receiver", "class") and isinstance(v, str)):
+            s["_absent"] = True
     return sc
+
+def absent_component(s):
+    return bool(s.get("_absent"))
 
 # ------------------------------------------------------------------ execution
 def jvm_jobs(n, xmx):
@@ -1010,7 +1046,7 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                             + ", ".join(os.path.basename(j) for j in first) + ") is used instead, because the test runner needs it "
                             "before the app is loaded (these libraries keep their old APIs, so the app's calls still resolve)")
     first = graft_first(first, wd)
-    cp = [os.path.join(HOME, "harness-classes"), cfg] + first + [os.path.join(wd, "app.jar")] + app_cp_libs(os.path.join(wd, "app.jar")) + [os.path.join(DEPS, "android-platforms", "android-34.jar")]
+    cp = [os.path.join(HOME, "harness-classes"), cfg] + first + [os.path.join(wd, "app.jar")] + app_cp_libs(os.path.join(wd, "app.jar")) + [os.path.join(HOME, "outside-classes"), os.path.join(DEPS, "android-platforms", "android-34.jar")]
     ensure_shellsim()
     for f in glob.glob(os.path.join(run_dir, "shell*.log")) + glob.glob(os.path.join(run_dir, "jvm-*.log")): os.remove(f)
     for d in glob.glob(os.path.join(run_dir, "hs-*")): shutil.rmtree(d, ignore_errors=True)
@@ -1300,6 +1336,8 @@ ART_INTERNAL = re.compile(r"HiddenApiBypass|org\.lsposed\.hiddenapibypass\.|setH
                           r"NoSuchFieldException: (?:artMethod|accessFlags|declaringClass)\b|dalvik\.system\.VMRuntime\.setHiddenApiExemptions")
 
 OUTSIDE_SANDBOX = re.compile(r"RuntimeException: Stub!")
+WEBVIEW_APK = re.compile(r"UnsupportedOperationException: This method is not supported by the current version of the framework "
+                         r"and the current WebView APK")
 
 def with_causes(st, n=2500):
     """the first n characters of a stack and, when it is longer, every "Caused by" with its first frames: the cause of an
@@ -1399,6 +1437,15 @@ def out_of_context(scenarios, results):
             r["stack"] = ("The failure comes from code that works on Android's runtime (ART) itself (" + ART_INTERNAL.search(st).group(0)
                           + "): bypassing hidden-API limits, Unsafe on ART's own objects. The JVM is not ART, so this is a simulator "
                           "limit, not an app verdict: check it on the emulator.\n") + st
+        # androidx.webkit asks the WebView APK which features it has; Robolectric has no WebView APK, so a feature the
+        # framework alone lacks (e.g. WebSettingsCompat.setForceDark on Android 13+) threw (FOSS Browser, 3 screens,
+        # 2026-12-27; they open on the emulator)
+        if r.get("status") == "FAIL" and r.get("category") in ("exception", "app_start", None) and WEBVIEW_APK.search(st):
+            r["status"] = "WARN"; r["category"] = "simulator-limit"
+            r["stack"] = ("The app used an androidx.webkit feature that a phone's WebView app provides. Robolectric has no WebView app, "
+                          "so androidx.webkit answered \"not supported\": a simulator limit, not an app verdict. Check the screen "
+                          "on the emulator.\n") + st
+            continue
         # an app class that a JDK service loads itself runs outside Robolectric's sandbox, where android.* is only the
         # API stub: MAXS ContactsRead hands java.util.logging a Handler that calls android.util.Log, LogManager loads it
         # with the system class loader and every start failed with "RuntimeException: Stub!" (F-Droid corpus 2026-12-17)
@@ -1410,6 +1457,11 @@ def out_of_context(scenarios, results):
                           "Check it on the emulator.\n") + st
     for s, r in zip(scenarios, results):
         st = r.get("stack") or ""
+        if absent_component(s) and r.get("status") in ("FAIL", "WARN") and "class not found in app code" in st:
+            r["status"] = "SKIP"; r["category"] = "declaration-only"
+            r["stack"] = ("Declared in the manifest, but its class is in no dex of the APK (R8 removed it, e.g. a debug-only tool "
+                          "screen): nothing a phone can start either. Not a tool or app problem.\n") + st
+            continue
         if s.get("_disabled") and r.get("status") in ("FAIL", "WARN") and ("class not found in app code" in st or
                 st.lstrip().startswith("java.lang.InstantiationException")):
             # also an abstract class declared disabled: androidx.tracing's StartupTracingConfigStoreIsEnabledGate is a

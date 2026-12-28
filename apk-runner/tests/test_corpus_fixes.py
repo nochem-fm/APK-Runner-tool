@@ -150,3 +150,22 @@ class DisabledAbstractTest(unittest.TestCase):
         rs = [{"status": "FAIL", "category": "exception", "stack": "java.lang.InstantiationException\n\tat a.b(C.java:1)\n"}]
         A.out_of_context(sc, rs)
         self.assertEqual((rs[0]["status"], rs[0]["category"]), ("SKIP", "declaration-only"))
+
+
+class Nightly1227Test(unittest.TestCase):
+    """2026-12-27 fixes: components whose class is in no dex, androidx.webkit features"""
+    def test_absent_component_is_declaration_only(self):
+        meta = {"package": "a.b", "launcher": None, "activities": [{"name": "x.Preview", "exported": True, "filters": []}],
+                "services": [], "receivers": [], "providers": [], "absent_components": ["x.Preview"]}
+        sc = [s for s in A.smoke_scenarios(meta) if s["name"].startswith("activity")]
+        self.assertTrue(sc[0].get("_absent"))
+        rs = [{"status": "WARN", "category": "simulator-limit", "stack": "java.lang.IllegalStateException: class not found in app code: x.Preview"}]
+        A.out_of_context(sc, rs)
+        self.assertEqual((rs[0]["status"], rs[0]["category"]), ("SKIP", "declaration-only"))
+
+    def test_webview_apk_feature_is_a_simulator_limit(self):
+        sc = [{"name": "activity .Browser (exported)", "steps": []}]
+        rs = [{"status": "FAIL", "category": "exception", "stack": "java.lang.UnsupportedOperationException: This method is not "
+               "supported by the current version of the framework and the current WebView APK\n\tat q8.l(Unknown Source)\n"}]
+        A.out_of_context(sc, rs)
+        self.assertEqual((rs[0]["status"], rs[0]["category"]), ("WARN", "simulator-limit"))
