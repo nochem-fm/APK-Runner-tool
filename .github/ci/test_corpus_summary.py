@@ -28,3 +28,13 @@ class OnDevice(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AppFrame(unittest.TestCase):
+    def test_component_package_counts_as_app_code(self):
+        # Mupen64Plus (2026-12-29): package org.mupen64plusae.v3.alpha, code paulscode.android.mupen64plusae
+        st = "java.lang.IllegalArgumentException: x\n\tat paulscode.android.mupen64plusae.task.CacheRomInfoService.onStartCommand(Unknown Source)"
+        self.assertIsNone(corpus_summary.first_app_frame(st, "org.mupen64plusae.v3.alpha"))
+        self.assertEqual(corpus_summary.first_app_frame(st, "org.mupen64plusae.v3.alpha",
+                                                        "service paulscode.android.mupen64plusae.task.CacheRomInfoService"),
+                         "paulscode.android.mupen64plusae.task.CacheRomInfoService.onStartCommand")

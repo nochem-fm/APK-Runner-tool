@@ -4,6 +4,23 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.37 (2026-12-29)
+
+Tool bugs from the nightly F-Droid corpus run of 2026-12-29 (read from the branch nightly-results).
+
+- OpenGL ES's EGL (javax.microedition.khronos.egl) ran the API stub, since Robolectric never takes javax.* into its
+  sandbox: "RuntimeException: Stub!" in EGLContext.getEGL on 17 screens of Mupen64Plus, which reads the GL version as
+  each screen starts. apkrun now has an EGL outside the sandbox that answers like a phone with a GPU (one display, one
+  RGBA8888 config, contexts and surfaces) but draws nothing; glGetString names an "apkrun, no GPU" renderer. JarFix
+  routes the app's EGLContext.getGL() calls so they link (Robolectric takes the GL interface itself into the sandbox).
+- Bitmap.createBitmap(DisplayMetrics, w, h, Config, hasAlpha, ColorSpace), the overload Compose's ImageBitmap uses, is
+  not shadowed by Robolectric's legacy graphics and returned null ("bm is null" in app.brix). JarFix points the app's
+  calls at a harness method that makes the bitmap with the shadowed overload; with --screens the real method runs.
+- An internal (not exported) service started with an empty Intent that throws is WARN launched-out-of-context, as for
+  internal activities (Mupen64Plus's CacheRomInfoService: "Invalid parameters").
+- corpus_summary: an app's code under another package than its id (Mupen64Plus: paulscode.android.mupen64plusae) counts
+  as app code, so its exceptions are not "no app frame in the stack".
+
 ## 1.1.36 (2026-12-28)
 
 Tool bugs from the nightly F-Droid corpus run of 2026-12-28 (read from the branch nightly-results).
