@@ -819,13 +819,22 @@ public class JarFix {
         } catch (Throwable t) { /* no stand-ins */ }
         // 12. Methods Android's libcore adds to java.* that the JVM lacks: the calls go to apkrun.LibcoreJvm
         //    (InetAddress.parseNumericAddress: NoSuchMethodError in net.stargw.fok's VPN service, 2026-12-27).
+        //    Also framework calls that Robolectric's legacy graphics leaves to a native method that returns null: the calls
+        //    go to apkrun.FrameworkJvm (Bitmap.createBitmap(DisplayMetrics, w, h, Config, hasAlpha, ColorSpace), which
+        //    Compose's ImageBitmap uses: NullPointerException "bm is null" in app.brix, 2026-12-29).
         String[][] libcore = {
-            {"java/net/InetAddress", "parseNumericAddress", "(Ljava/lang/String;)Ljava/net/InetAddress;"},
-            {"java/net/InetAddress", "isNumeric", "(Ljava/lang/String;)Z"},
+            {"java/net/InetAddress", "parseNumericAddress", "(Ljava/lang/String;)Ljava/net/InetAddress;", "apkrun/LibcoreJvm"},
+            {"java/net/InetAddress", "isNumeric", "(Ljava/lang/String;)Z", "apkrun/LibcoreJvm"},
+            {"android/graphics/Bitmap", "createBitmap",
+             "(Landroid/util/DisplayMetrics;IILandroid/graphics/Bitmap$Config;ZLandroid/graphics/ColorSpace;)Landroid/graphics/Bitmap;",
+             "apkrun/FrameworkJvm"},
         };
         List<String> libcoreFixed = new ArrayList<>();
         for (Map.Entry<String, byte[]> e : res.entrySet()) {
-            if (!e.getKey().endsWith(".class") || !contains(e.getValue(), "java/net/InetAddress")) continue;
+            if (!e.getKey().endsWith(".class")) continue;
+            boolean any = false;
+            for (String[] lc : libcore) any |= contains(e.getValue(), lc[0]) && contains(e.getValue(), lc[1]);
+            if (!any) continue;
             try {
                 ClassNode cn = node(e.getValue()); boolean changed = false;
                 for (MethodNode m : cn.methods)
@@ -834,10 +843,34 @@ public class JarFix {
                         MethodInsnNode mi = (MethodInsnNode) i;
                         for (String[] lc : libcore)
                             if (mi.owner.equals(lc[0]) && mi.name.equals(lc[1]) && mi.desc.equals(lc[2])) {
-                                mi.owner = "apkrun/LibcoreJvm"; mi.itf = false; changed = true;
+                                mi.owner = lc[3]; mi.itf = false; changed = true;
                             }
                     }
                 if (changed) { ClassWriter w = new ClassWriter(0); cn.accept(w); e.setValue(w.toByteArray()); libcoreFixed.add(e.getKey()); }
+            } catch (Throwable t) { /* keep as is */ }
+        }
+        // 13. EGLContext.getGL(): EGL runs outside the sandbox (harness/outside, javax.* never enters it), but Robolectric
+        //    takes the one interface javax.microedition.khronos.opengles.GL in, so the app's call names a GL its class
+        //    loader sees differently from EGLContext's and fails to link. The call goes to EGLContext.apkrunGL, which
+        //    returns Object, when the app casts the result at once (to GL10/GL11, as every app does).
+        List<String> eglFixed = new ArrayList<>();
+        for (Map.Entry<String, byte[]> e : res.entrySet()) {
+            if (!e.getKey().endsWith(".class") || !contains(e.getValue(), "javax/microedition/khronos/egl/EGLContext")) continue;
+            try {
+                ClassNode cn = node(e.getValue()); boolean changed = false;
+                for (MethodNode m : cn.methods)
+                    for (AbstractInsnNode i = m.instructions.getFirst(); i != null; i = i.getNext()) {
+                        if (!(i instanceof MethodInsnNode) || i.getOpcode() != Opcodes.INVOKEVIRTUAL) continue;
+                        MethodInsnNode mi = (MethodInsnNode) i;
+                        if (!mi.name.equals("getGL") || !mi.desc.equals("()Ljavax/microedition/khronos/opengles/GL;")) continue;
+                        AbstractInsnNode nx = i.getNext();
+                        while (nx != null && nx.getOpcode() < 0) nx = nx.getNext();   // labels, line numbers
+                        if (nx == null || nx.getOpcode() != Opcodes.CHECKCAST) continue;
+                        mi.setOpcode(Opcodes.INVOKESTATIC); mi.owner = "javax/microedition/khronos/egl/EGLContext";
+                        mi.name = "apkrunGL"; mi.desc = "(Ljavax/microedition/khronos/egl/EGLContext;)Ljava/lang/Object;"; mi.itf = false;
+                        changed = true;
+                    }
+                if (changed) { ClassWriter w = new ClassWriter(0); cn.accept(w); e.setValue(w.toByteArray()); eglFixed.add(e.getKey()); }
             } catch (Throwable t) { /* keep as is */ }
         }
         try (ZipOutputStream z = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(out)))) {
@@ -857,7 +890,7 @@ public class JarFix {
                 + ",\"hidden_api_bypass\":" + !bypassFixed.isEmpty() + ",\"hidden_api_methods\":" + js(bypassFixed) + ",\"hidden_api_left\":" + js(bypassLeft)
                 + ",\"constructors_added\":" + ctorAdded.size() + ",\"constructor_examples\":" + js(ctorAdded)
                 + ",\"newer_framework_stubs\":" + js(stubbed)
-                + ",\"libcore_calls\":" + js(libcoreFixed)
+                + ",\"libcore_calls\":" + js(libcoreFixed) + ",\"egl_getgl\":" + js(eglFixed)
                 + ",\"enjarify_used\":" + !enj.isEmpty() + "}");
     }
 }

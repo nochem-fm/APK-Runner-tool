@@ -293,8 +293,9 @@ def build_harness():
     open(stamp, "w").close()
 
 def build_outside():
-    """android.* classes for code that runs outside Robolectric's sandbox (harness/outside, see its Log.java); on the
-    class path just before the API stub, never inside the sandbox, which takes android.* from android-all"""
+    """classes for code that runs outside Robolectric's sandbox (harness/outside: android.util.Log, see its Log.java, and
+    OpenGL ES's EGL, see EGLContext.java); on the class path just before the API stub, never inside the sandbox, which
+    takes android.* from android-all"""
     src = os.path.join(ROOT, "harness", "outside")
     out = os.path.join(HOME, "outside-classes")
     java = [os.path.join(dp, f) for dp, _, fs in os.walk(src) for f in fs if f.endswith(".java")]
@@ -303,7 +304,8 @@ def build_outside():
     if os.path.exists(stamp) and os.path.getmtime(stamp) >= max(os.path.getmtime(j) for j in java):
         return
     os.makedirs(out, exist_ok=True)
-    rc, o = sh(["javac", "-nowarn", "-source", "17", "-target", "17", "-d", out] + java)
+    # javax.microedition.khronos.egl extends the API stub's GL interfaces, so the stub is on the compile class path
+    rc, o = sh(["javac", "-nowarn", "-source", "17", "-target", "17", "-cp", os.path.join(DEPS, "android-platforms", "android-34.jar"), "-d", out] + java)
     if rc != 0:
         sys.exit("outside-sandbox classes compile failed:\n" + clean(o))
     open(stamp, "w").close()
@@ -450,7 +452,12 @@ def prepare(apk, args):
                     notes.append(f"{fix['max_stack_fixed']} class(es) declared a max stack/locals smaller than their code uses (dex->jar conversion); recomputed, otherwise the JVM aborts. Examples: {fix['max_stack_examples'][:3]}")
                 if fix.get("libcore_calls"):
                     notes.append(f"{len(fix['libcore_calls'])} class(es) call methods Android's libcore adds to java.* (e.g. "
-                                 "InetAddress.parseNumericAddress) that the JVM lacks; they call the harness's equivalents")
+                                 "InetAddress.parseNumericAddress) that the JVM lacks, or Bitmap methods Robolectric's legacy "
+                                 "graphics leaves to a native stub; they call the harness's equivalents")
+                if fix.get("egl_getgl"):
+                    notes.append(f"{len(fix['egl_getgl'])} class(es) use OpenGL ES (EGL): here EGL answers like a phone with a GPU "
+                                 "but draws nothing (glGetString names an 'apkrun, no GPU' renderer); the app's getGL() calls go "
+                                 "through the harness so they link")
                 if fix.get("newer_framework_stubs"):
                     notes.append("the app names Android classes newer than the API 34 framework used here (it calls them only on newer "
                                  "phones); empty stand-ins were added so the JVM can load the classes that mention them: "
@@ -960,7 +967,7 @@ def smoke_scenarios(meta, only=None, screens=False, explore=False):
                        "_ime_no_meta": kind == "ime" and "meta_data" in s and "android.view.im" not in s["meta_data"]})
             continue
         sc.append({"name": f"service {short(s['name'], pkg)}", "steps": [{"op": "start_service", "service": s["name"]}, {"op": "stop_services"}],
-                   "_disabled": not s.get("enabled", True)})
+                   "_disabled": not s.get("enabled", True), "_internal": not s.get("exported", False)})
     for r in meta["receivers"]:
         acts = []
         for f in r["filters"]:
@@ -1504,6 +1511,16 @@ def out_of_context(scenarios, results):
                           "on other phones it fails the same way. Not a tool problem.\n") + (r.get("stack") or "")
         if r.get("status") != "FAIL" or r.get("category") not in ("exception", None): continue
         act = next((st.get("activity") for st in s.get("steps", []) if st.get("op") in ("launch", "explore")), None)
+        svc = next((st.get("service") for st in s.get("steps", []) if st.get("op") == "start_service"), None)
+        if svc and not act:
+            # an internal service is started by the app with the data it needs: Mupen64Plus's CacheRomInfoService throws
+            # "Invalid parameters passed to CacheRomInfoService" on an empty Intent (F-Droid corpus 2026-12-29)
+            if not s.get("_internal"): continue
+            r["status"] = "WARN"; r["category"] = "launched-out-of-context"
+            r["stack"] = ("Internal service started directly with an empty Intent; in the app it is started with the data it needs. "
+                          "The exception below is real app code, but a user can only hit it if some path starts this service without "
+                          "that data. Check the real flow (emulator --explore).\n") + (r.get("stack") or "")
+            continue
         if not act: continue
         stack = r.get("stack") or ""
         pkg = s.get("_pkg") or ""

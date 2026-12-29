@@ -10,11 +10,15 @@ import glob, json, os, re, sys
 
 TOOL_CATS = {"harness", "jvm_crash", "hang", "simulator-limit", "harness-reentry", "not_run", "play-services", "flaky"}
 
-def first_app_frame(stack, pkg):
-    root = ".".join(pkg.split(".")[:2])
+def first_app_frame(stack, pkg, name=""):
+    """the first frame of the app's own code: under its package, or under the package of the component the result is
+    about (Mupen64Plus is org.mupen64plusae.v3.alpha, its code paulscode.android.mupen64plusae, 2026-12-29)"""
+    roots = [".".join(pkg.split(".")[:2])]
+    m = re.search(r"\b((?:[a-z]\w*\.){2,}[A-Z][\w$]*)", name or "")
+    if m and not m.group(1).startswith(pkg): roots.append(".".join(m.group(1).split(".")[:2]))
     for l in (stack or "").splitlines():
         m = re.match(r"\s*at ([\w$.]+)\(", l)
-        if m and m.group(1).startswith(root): return m.group(1)
+        if m and m.group(1).startswith(tuple(roots)): return m.group(1)
     return None
 
 def on_device(emu, pkg):
@@ -35,7 +39,7 @@ def suspect(r, pkg, opened=()):
     if r["status"] == "PASS" or c in ("native", "launched-out-of-context", "library-out-of-context"): return None
     if r["status"] in ("FAIL", "WARN") and r["name"][:70] in opened: return "opens on the emulator"
     if c in TOOL_CATS: return c
-    if r["status"] == "FAIL" and c in ("exception", "app_start") and not first_app_frame(r.get("stack"), pkg):
+    if r["status"] == "FAIL" and c in ("exception", "app_start") and not first_app_frame(r.get("stack"), pkg, r.get("name")):
         return "no app frame in the stack"
     return None
 

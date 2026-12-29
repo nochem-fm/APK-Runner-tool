@@ -169,3 +169,17 @@ class Nightly1227Test(unittest.TestCase):
                "supported by the current version of the framework and the current WebView APK\n\tat q8.l(Unknown Source)\n"}]
         A.out_of_context(sc, rs)
         self.assertEqual((rs[0]["status"], rs[0]["category"]), ("WARN", "simulator-limit"))
+
+
+class Nightly1229Test(unittest.TestCase):
+    """2026-12-29 fixes: an internal service started with an empty Intent"""
+    def test_internal_service_is_out_of_context(self):
+        meta = {"package": "a.b", "launcher": None, "activities": [], "receivers": [], "providers": [],
+                "services": [{"name": "x.task.Cache", "exported": False, "filters": []},
+                             {"name": "x.Open", "exported": True, "filters": []}]}
+        sc = [s for s in A.smoke_scenarios(meta) if s["name"].startswith("service")]
+        self.assertEqual([s.get("_internal") for s in sc], [True, False])
+        st = "java.lang.IllegalArgumentException: Invalid parameters\n\tat x.task.Cache.onStartCommand(Unknown Source)\n"
+        rs = [{"status": "FAIL", "category": "exception", "stack": st}, {"status": "FAIL", "category": "exception", "stack": st}]
+        A.out_of_context(sc, rs)
+        self.assertEqual([(r["status"], r["category"]) for r in rs], [("WARN", "launched-out-of-context"), ("FAIL", "exception")])
