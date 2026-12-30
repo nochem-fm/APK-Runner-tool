@@ -14,7 +14,8 @@ Tool bugs from the nightly F-Droid corpus run of 2026-12-30 (read from the branc
 - Every start has a back camera with a flash and a front camera, in camera2 and the old Camera API: camera and
   flashlight apps read element 0 of an empty list (vectorcamera, flashlighttiramisu). Frames are not simulated.
 - ApplicationInfo.nativeLibraryDir is an empty directory, not null: SoLoader did new File(null) in
-  Application.onCreate and the app never started (com.rootmyandroid). Loading an ARM .so from it is still SKIP native.
+  Application.onCreate and the app never started (com.rootmyandroid). Loading an ARM .so from it is still SKIP native,
+  including SoLoader's own "couldn't find DSO to load: libreactnative.so".
 - A service whose class has no constructor without arguments is started through the app's AppComponentFactory, as on
   a phone; when nothing can make it, it is WARN no-default-constructor (Android cannot start it either), not a tool
   suspect (treehouses' GPSService).

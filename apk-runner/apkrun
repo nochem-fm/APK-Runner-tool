@@ -1401,15 +1401,19 @@ def out_of_context(scenarios, results):
                               "(SKIP). apkrun does not unpack or bypass the protection. Use the emulator: apkrun android run ... "
                               "--explore 25.\n") + (r.get("stack") or "")
     nat = next((r for r in results if r.get("category") == "app_start" and r.get("status") == "FAIL"
-                and re.search(r"UnsatisfiedLinkError|no \S+ in java\.library\.path", r.get("stack") or "")), None)
+                and re.search(r"UnsatisfiedLinkError|no \S+ in java\.library\.path|couldn't find DSO to load", r.get("stack") or "")), None)
     if nat:
         # iRobot 2026-12-11: CoreSetup.<clinit> loads libcore_jni.so in Application.onCreate -> UnsatisfiedLinkError, then
         # "Could not initialize class" for every later scenario: 279 FAILs that were one missing .so, which cannot run on the JVM.
+        # SoLoader (React Native): "couldn't find DSO to load: libreactnative.so", its own UnsatisfiedLinkError
+        # subclass, wrapped in ExceptionInInitializerError (com.rootmyandroid 2026-12-30)
         lib = re.search(r"no (\S+) in java\.library\.path", nat.get("stack") or "")
+        dso = re.search(r"couldn't find DSO to load: (\S+?\.so)", nat.get("stack") or "")
+        name = f"lib{lib.group(1)}.so" if lib else dso.group(1) if dso else "a .so library"
         for r in results:
             if r.get("status") == "FAIL" and r.get("category") == "app_start":
                 r["status"] = "SKIP"; r["category"] = "native"
-                r["stack"] = ("Application.onCreate loads native code (" + (f"lib{lib.group(1)}.so" if lib else "a .so library") + "), "
+                r["stack"] = ("Application.onCreate loads native code (" + name + "), "
                               "which cannot run on the host JVM, so nothing of the app can start here (native code is SKIP, not an app bug). "
                               "Use the emulator: apkrun android run ... --explore 25.\n") + (r.get("stack") or "")
     # a class whose static initialiser loads a .so: the first use fails with UnsatisfiedLinkError, every later one with
