@@ -1489,6 +1489,13 @@ def out_of_context(scenarios, results):
             r["stack"] = ("Declared in the manifest with android:enabled=\"false\" and its class is not in the app: only a declaration "
                           "(Play services reads such entries), nothing that runs on a phone. Not a tool or app problem.\n") + st
             continue
+        if r.get("status") in ("FAIL", "WARN") and "apkrun: no-default-constructor" in st:
+            # treehouses (2026-12-30): GPSService(context) is declared as a service but built by the app as a plain object
+            r["status"] = "WARN"; r["category"] = "no-default-constructor"
+            r["stack"] = ("Declared as a service, but its class has no constructor without arguments and the app's "
+                          "AppComponentFactory (if any) does not make it: Android cannot start it either (startService would fail on a phone too). The app "
+                          "probably creates it itself, as a plain object. Not a tool problem; nothing of it was run.\n") + st
+            continue
         nf = newer_framework_class(st) if r.get("status") in ("FAIL", "WARN") and not s["name"].startswith(("app_start", "activity")) else None
         if nf:
             r["status"] = "SKIP"; r["category"] = "newer-android"
