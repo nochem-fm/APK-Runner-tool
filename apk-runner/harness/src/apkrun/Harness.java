@@ -62,7 +62,8 @@ import java.util.Set;
 @Config(shadows = {StartupProviders.class, LauncherState.class,
         RecordingShadows.Telephony.class, RecordingShadows.Connectivity.class, RecordingShadows.Wifi.class,
         RecordingShadows.LocationMgr.class, RecordingShadows.Bluetooth.class, RecordingShadows.BluetoothMgr.class,
-        RecordingShadows.Sensors.class, RecordingShadows.Camera.class, TileShadow.class, OwnServiceBinding.class, ReceiverResult.class, AppFactory.class})
+        RecordingShadows.Sensors.class, RecordingShadows.Camera.class, TileShadow.class, OwnServiceBinding.class, ReceiverResult.class, AppFactory.class,
+        WebViewParts.class})
 public class Harness {
     // Android's keystore, before any Application exists (an app may open it in attachBaseContext)
     static {
@@ -1088,7 +1089,34 @@ public class Harness {
         Intent in = new Intent(RuntimeEnvironment.getApplication(), cls);
         if (st.has("action")) in.setAction(str(st, "action"));
         applyExtras(in, st);
-        ServiceController<? extends Service> sc = Robolectric.buildService(cls, in);
+        ServiceController<? extends Service> sc;
+        try {
+            cls.getDeclaredConstructor();
+            sc = Robolectric.buildService(cls, in);
+        } catch (NoSuchMethodException noDefault) {
+            // Android makes a service with AppComponentFactory.instantiateService, whose default is the no-argument
+            // constructor. A class with none is started only through the app's own factory (Robolectric's buildService
+            // never asks it); with no factory, Android cannot start it either (treehouses' GPSService(context), used as
+            // a plain object, 2026-12-30): say so, as apkrun reports it (WARN no-default-constructor), not a tool error.
+            String fn = RuntimeEnvironment.getApplication().getApplicationInfo().appComponentFactory;
+            Service made = null;
+            if (fn != null && fn.startsWith(".")) fn = RuntimeEnvironment.getApplication().getPackageName() + fn;
+            if (fn != null && !fn.isEmpty()) {
+                try {
+                    android.app.AppComponentFactory f = (android.app.AppComponentFactory) cls.getClassLoader().loadClass(fn).getDeclaredConstructor().newInstance();
+                    made = f.instantiateService(cls.getClassLoader(), cls.getName(), in);
+                } catch (Throwable t) {
+                    Throwable c = t;
+                    while (c != null && !(c instanceof InstantiationException) && !(c instanceof NoSuchMethodException)) c = c.getCause();
+                    if (c == null) throw new IllegalStateException("the app's AppComponentFactory " + fn + " could not make " + cls.getName(), t);
+                    // the factory fell back to the no-argument constructor, as a phone's would
+                }
+            }
+            if (made == null)
+                throw new IllegalStateException("apkrun: no-default-constructor: " + cls.getName() + " has no constructor without arguments"
+                        + (fn == null || fn.isEmpty() ? " and the app has no AppComponentFactory" : " and the app's AppComponentFactory does not make it"));
+            sc = ServiceController.of(made, in);
+        }
         sc.create();
         sc.startCommand(0, 1);
         idle();

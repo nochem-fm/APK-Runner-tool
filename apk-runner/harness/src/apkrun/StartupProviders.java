@@ -40,6 +40,7 @@ public class StartupProviders extends ShadowInstrumentation {
         sharedStorage();
         JvmKeyStore.install();
         systemPackages(app);
+        phoneHardware(app);
         newProcessSingletons(app);
         installProviders(app);
         app.onCreate();   // what Instrumentation.callApplicationOnCreate does on a device
@@ -106,6 +107,58 @@ public class StartupProviders extends ShadowInstrumentation {
                 if (p[0].equals("com.google.android.webview") && android.os.Build.VERSION.SDK_INT >= 26) {
                     try { if (android.webkit.WebView.getCurrentWebViewPackage() == null) org.robolectric.shadows.ShadowWebView.setCurrentWebViewPackage(pi); }
                     catch (Throwable ignored) { }
+                }
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /** What every phone has and Robolectric leaves empty (F-Droid corpus 2026-12-30):
+     *  - a native library directory: ApplicationInfo.nativeLibraryDir was null, and SoLoader (React Native, Fresco) does
+     *    new File(nativeLibraryDir) in Application.onCreate: NullPointerException, so the app never started
+     *    (com.rootmyandroid). An empty directory: the app's own .so files are ARM code the JVM cannot load anyway, which
+     *    apkrun reports as SKIP native when the app loads one.
+     *  - cameras: getCameraIdList() and Camera.getNumberOfCameras() were empty, and a camera or flashlight app reads
+     *    element 0 (vectorcamera, flashlighttiramisu: ArrayIndexOutOfBounds). A back camera with a flash and a front one,
+     *    as on most phones; frames are not simulated. */
+    static void phoneHardware(Application app) {
+        try {
+            android.content.pm.ApplicationInfo ai = app.getApplicationInfo();
+            if (ai.nativeLibraryDir == null) {
+                java.io.File lib = new java.io.File(app.getFilesDir().getParentFile(), "apkrun-lib");
+                lib.mkdirs();
+                ai.nativeLibraryDir = lib.getAbsolutePath();
+                try {
+                    PackageInfo pi = org.robolectric.shadow.api.Shadow.<org.robolectric.shadows.ShadowPackageManager>extract(app.getPackageManager())
+                            .getInternalMutablePackageInfo(app.getPackageName());
+                    if (pi != null && pi.applicationInfo != null && pi.applicationInfo.nativeLibraryDir == null) pi.applicationInfo.nativeLibraryDir = ai.nativeLibraryDir;
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable ignored) { }
+        try {
+            android.hardware.camera2.CameraManager cm = app.getSystemService(android.hardware.camera2.CameraManager.class);
+            org.robolectric.shadows.ShadowCameraManager scm = org.robolectric.shadow.api.Shadow.extract(cm);
+            if (cm.getCameraIdList().length == 0) {
+                int[][] cams = {{android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK, 90, 1},
+                                {android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT, 270, 0}};
+                for (int i = 0; i < cams.length; i++) {
+                    android.hardware.camera2.CameraCharacteristics cc = org.robolectric.shadows.ShadowCameraCharacteristics.newCameraCharacteristics();
+                    org.robolectric.shadows.ShadowCameraCharacteristics sc = org.robolectric.shadow.api.Shadow.extract(cc);
+                    sc.set(android.hardware.camera2.CameraCharacteristics.LENS_FACING, cams[i][0]);
+                    sc.set(android.hardware.camera2.CameraCharacteristics.SENSOR_ORIENTATION, cams[i][1]);
+                    sc.set(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE, cams[i][2] == 1);
+                    sc.set(android.hardware.camera2.CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL,
+                            android.hardware.camera2.CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_FULL);
+                    scm.addCamera(String.valueOf(i), cc);
+                }
+            }
+        } catch (Throwable ignored) { }
+        try {
+            if (android.hardware.Camera.getNumberOfCameras() == 0) {
+                for (int i = 0; i < 2; i++) {
+                    android.hardware.Camera.CameraInfo ci = new android.hardware.Camera.CameraInfo();
+                    ci.facing = i == 0 ? android.hardware.Camera.CameraInfo.CAMERA_FACING_BACK : android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT;
+                    ci.orientation = i == 0 ? 90 : 270;
+                    org.robolectric.shadows.ShadowCamera.addCameraInfo(i, ci);
                 }
             }
         } catch (Throwable ignored) { }

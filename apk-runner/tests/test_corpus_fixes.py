@@ -183,3 +183,22 @@ class Nightly1229Test(unittest.TestCase):
         rs = [{"status": "FAIL", "category": "exception", "stack": st}, {"status": "FAIL", "category": "exception", "stack": st}]
         A.out_of_context(sc, rs)
         self.assertEqual([(r["status"], r["category"]) for r in rs], [("WARN", "launched-out-of-context"), ("FAIL", "exception")])
+
+
+class Nightly1230Test(unittest.TestCase):
+    """2026-12-30 fixes: a service class with no constructor without arguments"""
+    def test_no_default_constructor_is_not_a_tool_suspect(self):
+        sc = [{"name": "service .utils.GPSService", "steps": [{"op": "start_service", "service": "a.b.utils.GPSService"}], "_internal": False}]
+        rs = [{"status": "WARN", "category": "simulator-limit", "stack": "java.lang.IllegalStateException: apkrun: no-default-constructor: "
+               "a.b.utils.GPSService has no constructor without arguments and the app has no AppComponentFactory\n\tat apkrun.Harness.startService(Harness.java:1)\n"}]
+        A.out_of_context(sc, rs)
+        self.assertEqual((rs[0]["status"], rs[0]["category"]), ("WARN", "no-default-constructor"))
+
+    def test_soloader_dso_not_found_is_native(self):
+        sc = [{"name": "app_start (Application.onCreate)", "steps": []}, {"name": "activity .MainActivity (exported, LAUNCHER)", "steps": []}]
+        st = ("Application.onCreate threw before the scenario could run\nCaused by: java.lang.ExceptionInInitializerError: Exception ee1: "
+              "couldn't find DSO to load: libreactnative.so\n\texisting SO sources:\n")
+        rs = [{"status": "FAIL", "category": "app_start", "stack": st}, {"status": "FAIL", "category": "app_start", "stack": st}]
+        A.out_of_context(sc, rs)
+        self.assertEqual([(r["status"], r["category"]) for r in rs], [("SKIP", "native")] * 2)
+        self.assertIn("libreactnative.so", rs[0]["stack"].splitlines()[0])
