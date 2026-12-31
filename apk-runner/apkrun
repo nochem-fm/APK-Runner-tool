@@ -13,7 +13,7 @@ Commands:
 
 Everything the tool executes is reported; nothing is claimed "tested" that did not run.
 """
-import argparse, collections, concurrent.futures, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, threading, time, urllib.request, zipfile
+import argparse, collections, concurrent.futures, glob, hashlib, json, os, platform, re, shutil, signal, subprocess, sys, tarfile, threading, time, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 
 def _utf8_locale():
@@ -130,16 +130,94 @@ def download(name, dest):
                  "The download was cut off or the file in the release changed. Run setup again; if it repeats, report it.")
     os.replace(tmp, dest)
 
+def _use_portable_jdk():
+    """A JDK downloaded into HOME/jdk by an earlier run: put it first on PATH for this process (every child
+    inherits it) instead of downloading or apt-installing again."""
+    jdk = os.path.abspath(os.path.join(HOME, "jdk"))   # absolute: children run in other folders
+    bindir = os.path.join(jdk, "bin")
+    if os.path.exists(os.path.join(bindir, "javac")) and os.path.exists(os.path.join(bindir, "java")):
+        os.environ["JAVA_HOME"] = jdk
+        os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")
+        return True
+    return False
+
+def _install_portable_jdk():
+    """Temurin 21 tarball from Adoptium into HOME/jdk. The fallback for sandboxes where apt is blocked, has no
+    root, or its archive hangs (2026-12-31: apt-get update timed out after 300s, archive.ubuntu.com unreachable,
+    while Adoptium downloaded fine). APKRUN_JDK_URL overrides the source (mirror / file:// for offline tests);
+    APKRUN_JDK_SHA256, when set, is verified before extraction."""
+    arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}.get(platform.machine().lower())
+    url = os.environ.get("APKRUN_JDK_URL") or (
+        f"https://api.adoptium.net/v3/binary/latest/21/ga/linux/{arch}/jdk/hotspot/normal/eclipse" if arch else None)
+    if not url:
+        return False, f"no Temurin build known for machine {platform.machine()!r}"
+    os.makedirs(HOME, exist_ok=True)
+    tarball = os.path.join(HOME, "jdk21.tar.gz.part")
+    log(f"downloading portable Temurin JDK 21 ({arch or 'custom url'}) ...")
+    h = hashlib.sha256()
+    try:
+        # Adoptium's Cloudflare answers 403 (error 1010) to Python's default User-Agent (2026-12-31)
+        req = urllib.request.Request(url, headers={"User-Agent": "apkrun"})
+        with urllib.request.urlopen(req, timeout=120) as r, open(tarball, "wb") as f:
+            while True:
+                b = r.read(1 << 20)
+                if not b: break
+                h.update(b); f.write(b)
+    except Exception as e:
+        if os.path.exists(tarball): os.remove(tarball)
+        return False, f"JDK download from {url} failed: {e}"
+    want = os.environ.get("APKRUN_JDK_SHA256")
+    if want and h.hexdigest() != want.strip().lower():
+        os.remove(tarball)
+        return False, f"JDK tarball sha256 mismatch: expected {want}, got {h.hexdigest()}"
+    stage = os.path.join(HOME, "jdk-extract")
+    shutil.rmtree(stage, ignore_errors=True); os.makedirs(stage)
+    try:
+        with tarfile.open(tarball) as tf:
+            tf.extractall(stage, filter="data")   # refuses absolute paths / links escaping the stage dir
+    except Exception as e:
+        shutil.rmtree(stage, ignore_errors=True)
+        return False, f"JDK tarball extraction failed: {e}"
+    finally:
+        if os.path.exists(tarball): os.remove(tarball)
+    roots = [os.path.join(stage, d) for d in os.listdir(stage)
+             if os.path.exists(os.path.join(stage, d, "bin", "javac"))]
+    if len(roots) != 1:
+        shutil.rmtree(stage, ignore_errors=True)
+        return False, "JDK tarball did not contain exactly one JDK root with bin/javac"
+    shutil.rmtree(os.path.join(HOME, "jdk"), ignore_errors=True)
+    os.replace(roots[0], os.path.join(HOME, "jdk"))
+    shutil.rmtree(stage, ignore_errors=True)
+    return (True, "") if _use_portable_jdk() else (False, "the JDK tarball has no bin/java")
+
 def ensure_java():
     if shutil.which("javac") and shutil.which("java"):
         return
-    log("javac not found; trying apt-get install openjdk-21-jdk-headless")
-    sh(["apt-get", "update"], timeout=300)
-    rc, out = sh(["apt-get", "install", "-y", "openjdk-21-jdk-headless"], timeout=900)
-    if not shutil.which("javac"):
-        sys.exit("ERROR: JDK 17+ is required (javac/java not found); apt-get said:\n" + out[-800:])
+    if _use_portable_jdk():
+        rc, v = sh(["javac", "-version"])
+        log("using portable JDK in", os.path.join(HOME, "jdk") + ":", clean(v).strip())
+        return
+    apt_out = ""
+    if shutil.which("apt-get") and not os.environ.get("APKRUN_SKIP_APT"):
+        log("javac not found; trying apt-get install openjdk-21-jdk-headless")
+        try:
+            rc, apt_out = sh(["apt-get", "update"], timeout=300)
+            if rc == 0:   # a failed/hung update means the archive is unreachable: do not burn another install attempt on it
+                rc, apt_out = sh(["apt-get", "install", "-y", "openjdk-21-jdk-headless"], timeout=900)
+        except subprocess.TimeoutExpired as e:
+            apt_out = f"{' '.join(e.cmd)} timed out after {e.timeout:.0f}s"
+        if shutil.which("javac") and shutil.which("java"):
+            rc, v = sh(["javac", "-version"])
+            log("JDK installed by apt-get:", clean(v).strip())
+            return
+        log("apt-get did not provide a JDK; falling back to a portable Temurin JDK")
+    ok, err = _install_portable_jdk()
+    if not ok:
+        sys.exit("ERROR: JDK 17+ is required (javac/java not found).\n"
+                 + (f"apt-get said:\n{apt_out[-800:]}\n" if apt_out else "")
+                 + f"portable JDK fallback: {err}")
     rc, v = sh(["javac", "-version"])
-    log("JDK installed by apt-get:", clean(v).strip())
+    log("portable JDK ready:", clean(v).strip())
 
 def cp_libs():
     jars = sorted(glob.glob(os.path.join(DEPS, "libs", "*.jar"))) + sorted(glob.glob(os.path.join(DEPS, "aar", "*.jar")))
@@ -1847,6 +1925,8 @@ def cmd_selftest(a):
     return 1 if bad else 0
 
 def main():
+    # setup() runs once, but every later command (smoke, run, dev ...) is a new process that needs the same JDK
+    if not (shutil.which("javac") and shutil.which("java")): _use_portable_jdk()
     if sys.argv[1:2] == ["dev"]:   # Android dev kit: build, decompile, modify, rebuild, sign, loop (py/devkit.py)
         sys.path.insert(0, os.path.join(ROOT, "py")); import devkit
         return devkit.main(sys.argv[2:])

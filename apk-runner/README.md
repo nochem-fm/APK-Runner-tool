@@ -18,6 +18,9 @@ python3 apkrun selftest                                 # proves it passes a goo
 ```
 
 If this folder lives outside the repo, set `APKRUN_HOME` to where deps should go (default: `./.apkrun`).
+With no JDK on `PATH`, `setup` tries apt-get and then downloads Temurin 21 (~200 MB, Adoptium) into `.apkrun/jdk`, which later
+commands use by themselves. `APKRUN_SKIP_APT=1` skips apt, `APKRUN_JDK_URL` sets another source (a mirror or `file://`),
+`APKRUN_JDK_SHA256` is checked before extraction (without it the download is not checked against a pinned hash).
 `setup` is also run automatically the first time a command needs it. Exit code is 1 when any scenario FAILs.
 Scenarios run in several JVMs at once (one per CPU, as many as free memory holds); `APKRUN_JOBS=N` sets the number, `1` = one JVM.
 

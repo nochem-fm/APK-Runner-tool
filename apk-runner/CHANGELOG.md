@@ -4,6 +4,13 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.39 (2026-12-31)
+
+- `setup` no longer depends on apt-get alone for a JDK. Where apt is blocked, hangs or has no root, it downloads Temurin 21
+  from Adoptium into `.apkrun/jdk` (x64 / aarch64), and every later command uses it. A failed `apt-get update` is not
+  followed by an install attempt on the same archive. `APKRUN_SKIP_APT=1` goes straight to the download,
+  `APKRUN_JDK_URL` / `APKRUN_JDK_SHA256` set another source and its checksum.
+
 ## 1.1.38 (2026-12-30)
 
 Tool bugs from the nightly F-Droid corpus run of 2026-12-30 (read from the branch nightly-results).
