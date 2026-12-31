@@ -19,7 +19,8 @@ user's yes (then: details, "GitHub Actions from the session").
 ## 3. Run the app
 - `robolectric` (the usual case): `python3 apkrun smoke app.apk --locale he --screens --explore`, or a scenario:
   `python3 apkrun run app.apk scen.json`. Setup is automatic on the first run (~0.6 GB, 20-50 s; on an image with no
-  `javac` it also installs a JDK with apt-get, which needs root and archive.ubuntu.com, ~1 min more).
+  `javac` it also installs a JDK: with apt-get, or, where apt is blocked or there is no root, Temurin 21 from Adoptium
+  into `.apkrun/jdk`, ~200 MB. If apt is known to be blocked, `APKRUN_SKIP_APT=1` saves its timeout of up to 300 s).
 - `emulator` (strong sandbox): `python3 apkrun android boot --wait 240` until BOOTED (it sets itself up first, ~4 GB),
   then `python3 apkrun android run app.apk --package <pkg> --explore 25`. Run the Robolectric smoke first for a fast result.
 - Weak sandbox and the user needs a real device: GitHub Actions (`GITHUB ROUTE`), not this session's emulator. Measured
