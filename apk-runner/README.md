@@ -51,7 +51,7 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 | sim_telephony, sim_network, sim_boot, assert_shell | see the Simulated device features table |
 | (clicks) | a `click` and each explore tap wait (up to 1.5 s, `-Dapkrun.tapwait`) while a thread the app started is still working (a `su` call, a sleep, a read), so a toast is reported under the tap that caused it. `assert_toast` also waits up to 1.5 s (`-Dapkrun.toastwait`) for a toast a background thread posts late. A Switch/CheckBox reports `checked false -> true` |
 | rotate, back, pause, resume, stop, destroy, recreate, lifecycle_full, idle, set_qualifiers (`value`) | |
-| grant | `permission` |
+| grant | `permission`: one the user must allow (CAMERA). Those Android grants at install time (INTERNET, the app's own signature permissions) are granted already |
 | dump | prints the view tree; any step may also have `"dump": true` |
 | fail | `message` (forces a failure) |
 | touch, long_press | `x`,`y` in screenshot coordinates, or `find` (a text on the screen): real touch events, also on a dialog or popup |

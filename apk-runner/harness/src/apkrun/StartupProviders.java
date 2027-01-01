@@ -41,6 +41,7 @@ public class StartupProviders extends ShadowInstrumentation {
         JvmKeyStore.install();
         systemPackages(app);
         phoneHardware(app);
+        installTimePermissions(app);
         newProcessSingletons(app);
         installProviders(app);
         app.onCreate();   // what Instrumentation.callApplicationOnCreate does on a device
@@ -110,6 +111,39 @@ public class StartupProviders extends ShadowInstrumentation {
                 }
             }
         } catch (Throwable ignored) { }
+    }
+
+    /** Permissions a phone grants when it installs the app, without asking: the "normal" ones it requests (INTERNET), and
+     *  the ones it declares itself with protection "normal" or "signature". Robolectric granted none, and androidx's
+     *  ContextCompat.registerReceiver, which guards a receiver with the app's own DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+     *  below Android 13, threw in onResume (NoNonsense Notes on API 28 and 30, 2027-01-01). Permissions the user must
+     *  allow (CAMERA) stay refused until the scenario's `grant` step. */
+    static void installTimePermissions(Application app) {
+        try {
+            PackageInfo pi = app.getPackageManager().getPackageInfo(app.getPackageName(), PackageManager.GET_PERMISSIONS);
+            if (pi.requestedPermissions == null) return;
+            java.util.Set<String> free = systemNormalPermissions();
+            if (pi.permissions != null) for (android.content.pm.PermissionInfo p : pi.permissions) {
+                int base = p.protectionLevel & android.content.pm.PermissionInfo.PROTECTION_MASK_BASE;
+                if (base == android.content.pm.PermissionInfo.PROTECTION_NORMAL || base == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE) free.add(p.name);
+            }
+            List<String> grant = new ArrayList<>(Arrays.asList(pi.requestedPermissions));
+            grant.retainAll(free);
+            org.robolectric.Shadows.shadowOf(app).grantPermissions(grant.toArray(new String[0]));
+        } catch (Throwable t) { REPORT.add("NOTE: the permissions a phone grants at install time could not be granted here (" + t + ")"); }
+    }
+
+    /** the "normal" permissions of this Android version, from the framework's own manifest */
+    private static java.util.Set<String> systemNormalPermissions() throws Exception {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        String ns = "http://schemas.android.com/apk/res/android";
+        try (android.content.res.XmlResourceParser x = android.content.res.Resources.getSystem().getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            for (int e = x.next(); e != org.xmlpull.v1.XmlPullParser.END_DOCUMENT; e = x.next())
+                if (e == org.xmlpull.v1.XmlPullParser.START_TAG && x.getName().equals("permission")
+                        && (x.getAttributeIntValue(ns, "protectionLevel", 0) & android.content.pm.PermissionInfo.PROTECTION_MASK_BASE) == 0)
+                    out.add(x.getAttributeValue(ns, "name"));
+        }
+        return out;
     }
 
     /** What every phone has and Robolectric leaves empty (F-Droid corpus 2026-12-30):

@@ -162,6 +162,11 @@ jobs:
         if: matrix.api == 34
         run: python3 .github/ci/check_samples.py
 
+      - name: Permissions granted at install time, and android.util.Xml's SAX parser
+        working-directory: apk-runner
+        run: |
+          python3 apkrun run samples/install.apk scenarios/install.json --api ${{ matrix.api }} --out /tmp/install | grep "RESULT: 1 pass, 0 fail"
+
       - name: Live session (one app, several commands, then its recording run as a scenario)
         working-directory: apk-runner
         run: |
