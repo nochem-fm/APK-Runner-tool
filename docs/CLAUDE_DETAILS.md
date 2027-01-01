@@ -44,6 +44,8 @@ Videos and logcat stay in the run's artifacts: give the user the run's link for 
   Look at every PNG yourself (Read tool), then deliver them to the user (copy to the outputs folder / send them).
 - THE GOAL IS TO USE THE APP (taps, flows), NOT ONLY TO OPEN IT. A launch-only result is partial: say so.
   Robolectric: `smoke --explore` (View and Compose buttons, then long press / drag / swipes as real touch events, screen by screen, follows the app's own activities, BACK when done) or a scenario (`apkrun run app.apk scen.json`).
+  To find your way in an app first, `apkrun live` (prototype) keeps it open and takes one command at a time (`live do screen
+  "tap Save" shot`, well under a second each); `live stop` writes `recorded.json`, the same steps as a scenario. Add asserts to it.
   Emulator: `apkrun android run app.apk --package <pkg> --explore 25` (sees Compose too, screenshot per tap in `screens/tap-NN.png`);
   `--tap "text:<button text>"` for a specific flow (e.g. onboarding); `--scenarios file.json` runs a scenario file
   (same format as Robolectric; typing in any language, simulated call/SMS/network/GPS/battery) on the device. Each tap costs ~12-30 s under emulation: run it in the background.

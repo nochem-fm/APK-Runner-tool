@@ -228,7 +228,8 @@ public class Harness {
     /** startedIntents before this index were already followed or belong to a step that does not follow */
     private int followed = 0;
     /** steps after which the screen the app opened is shown, and a screen that finished is closed (as a device does) */
-    private static final java.util.Set<String> FOLLOW_OPS = java.util.Set.of("click", "back", "set_text", "wait", "idle");
+    private static final java.util.Set<String> FOLLOW_OPS = java.util.Set.of("click", "back", "set_text", "wait", "idle",
+            "touch", "long_press", "swipe", "type", "enter", "back_press");
     /** the app's running services: one list with OwnServiceBinding, which adds the ones the app binds (it is cleared when
      *  the next Application starts, see StartupProviders) */
     private final List<ServiceController<? extends Service>> services = OwnServiceBinding.SERVICES;
@@ -535,9 +536,10 @@ public class Harness {
                       + "in the emulator.\n" + stack;
             events.add("ERROR " + t.getClass().getName() + ": " + t.getMessage());
             if (root != t) events.add("ROOT CAUSE " + root.getClass().getName() + ": " + root.getMessage());
+            if (liveFailed != null) failedStep = "live command " + liveFailed;
         }
         try { collect(); } catch (Throwable ignore) { }
-        if (!webViews.isEmpty() && Boolean.parseBoolean(System.getProperty("apkrun.webviewdrive", "true"))) {
+        if (!live && !webViews.isEmpty() && Boolean.parseBoolean(System.getProperty("apkrun.webviewdrive", "true"))) {
             try { driveWebViews(); } catch (Throwable t) { webViewRun.add("the WebView drive stopped: " + t); }
             try { collect(); } catch (Throwable ignore) { }
         }
@@ -652,6 +654,9 @@ public class Harness {
             case "rotate": {
                 org.robolectric.RuntimeEnvironment.setQualifiers("+land");
                 need().configurationChange();
+                // the controller made a new activity (the app does not handle the change itself): a live session goes on with
+                // it. Scenarios keep the old behaviour: their steps after rotate are skipped (smoke's baselines rest on it)
+                if (live || scenario.has("recorded")) { sameController(); turnedUnder.addAll(backStack); }
                 events.add("rotated to landscape");
                 break;
             }
@@ -694,8 +699,9 @@ public class Harness {
                     break;
                 }
                 Boolean was = v instanceof android.widget.Checkable ? ((android.widget.Checkable) v).isChecked() : null;
+                if (v instanceof android.widget.EditText && v.isEnabled()) v.requestFocus();   // a finger on a text field gives it the focus
                 String via = tap(v);
-                if (via == null) events.add("click: neither the view nor a view around it has a click handler: " + describe(v));
+                if (via == null && !(v instanceof android.widget.EditText)) events.add("click: neither the view nor a view around it has a click handler: " + describe(v));
                 idle();
                 collect();
                 long bg = settleBackground();
@@ -715,6 +721,7 @@ public class Harness {
                 }
                 if (!(v instanceof TextView)) throw new AssertionError("set_text: not a TextView: " + describe(v));
                 ((TextView) v).setText(str(st, "value"));
+                if (v instanceof android.widget.EditText) ((android.widget.EditText) v).setSelection(((TextView) v).length());   // as after typing it
                 events.add("set text on " + describe(v));
                 break;
             }
@@ -769,6 +776,11 @@ public class Harness {
             }
             case "screenshot": screenshot(st); break;
             case "explore": explore(st); break;
+            case "touch": case "long_press": case "swipe": pointer(op, st); break;
+            case "type": typeText(str(st, "value")); break;
+            case "enter": enter(); break;
+            case "back_press": backPress(); break;
+            case "live": live(st); break;
             case "fail": throw new AssertionError(st.has("message") ? str(st, "message") : "explicit fail step");
             default: throw new IllegalArgumentException("unknown op: " + op);
         }
@@ -1295,7 +1307,7 @@ public class Harness {
      *  ~16 ms ahead; idle() alone runs only what is due now, so Compose screens were rendered blank (K-tune). */
     private void frames(int n) {
         for (int i = 0; i < n; i++) {
-            try { Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16)); } catch (Throwable ignore) { }
+            try { Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16)); } catch (Throwable t) { if (loopError == null) loopError = t; }
         }
     }
 
@@ -1314,7 +1326,7 @@ public class Harness {
         if (!"true".equals(System.getProperty("apkrun.screens"))) { events.add("screenshot skipped (run with --screens)"); return; }
         frames(st.has("frames") ? st.get("frames").getAsInt() : 40);
         View v = activity().getWindow().getDecorView();
-        int w = st.has("width") ? st.get("width").getAsInt() : 720, h = st.has("height") ? st.get("height").getAsInt() : 1280;
+        int w = st.has("width") ? st.get("width").getAsInt() : screenSize()[0], h = st.has("height") ? st.get("height").getAsInt() : screenSize()[1];
         v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
         v.layout(0, 0, w, h);
         android.graphics.Bitmap bmp = render(v, w, h);
@@ -1520,21 +1532,31 @@ public class Harness {
     /** one touch gesture: DOWN at (x1,y1), hold, MOVE in steps to (x2,y2), UP; the looper clock is advanced so
      *  long-press timeouts and fling velocities behave as on a device */
     private void touch(float x1, float y1, float x2, float y2, long holdMs, int steps, long moveMs) {
-        Activity a = activity();
+        touch(null, x1, y1, x2, y2, holdMs, steps, moveMs);
+    }
+
+    private void send(View window, android.view.MotionEvent ev) {
+        ev.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        if (window != null) window.dispatchTouchEvent(ev); else activity().dispatchTouchEvent(ev);
+        ev.recycle();
+    }
+
+    /** window: the root view of a dialog / popup (coordinates relative to it), or null for the activity */
+    private void touch(View window, float x1, float y1, float x2, float y2, long holdMs, int steps, long moveMs) {
         long down = android.os.SystemClock.uptimeMillis();
         android.view.MotionEvent ev = android.view.MotionEvent.obtain(down, down, android.view.MotionEvent.ACTION_DOWN, x1, y1, 0);
-        ev.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN); a.dispatchTouchEvent(ev); ev.recycle();
+        send(window, ev);
         for (long h = 0; h < holdMs; h += 16) frames(1);
         for (int i = 1; i <= steps; i++) {
             try { Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(Math.max(1, moveMs / steps))); } catch (Throwable ignore) { }
             float f = (float) i / steps;
             long now = android.os.SystemClock.uptimeMillis();
             ev = android.view.MotionEvent.obtain(down, now, android.view.MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, 0);
-            ev.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN); a.dispatchTouchEvent(ev); ev.recycle();
+            send(window, ev);
         }
         long up = android.os.SystemClock.uptimeMillis();
         ev = android.view.MotionEvent.obtain(down, up, android.view.MotionEvent.ACTION_UP, x2, y2, 0);
-        ev.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN); a.dispatchTouchEvent(ev); ev.recycle();
+        send(window, ev);
     }
 
     private void gesture(Target t) {
@@ -1564,9 +1586,17 @@ public class Harness {
      *  nodes at 0x0 bounds (Windroid: the \"start\" button had OnClick but empty bounds) */
     private void layoutRoot() {
         View v = root();
-        v.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY));
-        v.layout(0, 0, 720, 1280);
+        int w = screenSize()[0], h = screenSize()[1];
+        v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+        v.layout(0, 0, w, h);
         frames(5);
+    }
+
+    /** the size screens are laid out and drawn at: 720 x 1280, or 1280 x 720 when the simulated display itself is that
+     *  phone turned sideways (`apkrun live` runs on such a display; Robolectric's default one is 320 x 470) */
+    private static int[] screenSize() {
+        android.util.DisplayMetrics m = RuntimeEnvironment.getApplication().getResources().getDisplayMetrics();
+        return m.widthPixels == 1280 && m.heightPixels == 720 ? new int[]{1280, 720} : new int[]{720, 1280};
     }
 
     /** texts of TextViews and Compose nodes: used to tell whether a tap changed the screen */
@@ -1863,6 +1893,24 @@ public class Harness {
         return out;
     }
 
+    /** measure and lay out a window on top of the screen; returns where the window manager puts it on a w x h screen */
+    private android.graphics.Rect placeOverlay(View v, android.view.WindowManager.LayoutParams p, int w, int h) {
+        int ws = p.width >= 0 ? View.MeasureSpec.makeMeasureSpec(Math.min(p.width, w), View.MeasureSpec.EXACTLY)
+                : p.width == android.view.ViewGroup.LayoutParams.MATCH_PARENT ? View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
+                : View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.AT_MOST);
+        int hs = p.height >= 0 ? View.MeasureSpec.makeMeasureSpec(Math.min(p.height, h), View.MeasureSpec.EXACTLY)
+                : p.height == android.view.ViewGroup.LayoutParams.MATCH_PARENT ? View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+                : View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.AT_MOST);
+        v.measure(ws, hs);
+        int mw = Math.max(1, v.getMeasuredWidth()), mh = Math.max(1, v.getMeasuredHeight());
+        v.layout(0, 0, mw, mh);
+        frames(5);
+        android.graphics.Rect r = new android.graphics.Rect();
+        android.view.Gravity.apply(p.gravity == 0 ? android.view.Gravity.CENTER : p.gravity, mw, mh,
+                new android.graphics.Rect(0, 0, w, h), p.x, p.y, r, v.getLayoutDirection());
+        return r;
+    }
+
     /** draw the windows on top of the screen (dialogs) into bmp, where the window manager puts them: the dim behind, the
      *  size from their LayoutParams, the gravity (a dialog's 0 = centered). A screenshot used to show the screen under an
      *  open AlertDialog as if there were none (notes app 2026-12-13). Returns how many were drawn. */
@@ -1875,20 +1923,8 @@ public class Harness {
                 View v = (View) o[0]; android.view.WindowManager.LayoutParams p = (android.view.WindowManager.LayoutParams) o[1];
                 if ((p.flags & android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0)
                     c.drawColor(android.graphics.Color.argb(Math.round(255 * Math.max(0f, Math.min(1f, p.dimAmount))), 0, 0, 0));
-                int ws = p.width >= 0 ? View.MeasureSpec.makeMeasureSpec(Math.min(p.width, w), View.MeasureSpec.EXACTLY)
-                        : p.width == android.view.ViewGroup.LayoutParams.MATCH_PARENT ? View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
-                        : View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.AT_MOST);
-                int hs = p.height >= 0 ? View.MeasureSpec.makeMeasureSpec(Math.min(p.height, h), View.MeasureSpec.EXACTLY)
-                        : p.height == android.view.ViewGroup.LayoutParams.MATCH_PARENT ? View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
-                        : View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.AT_MOST);
-                v.measure(ws, hs);
-                int mw = Math.max(1, v.getMeasuredWidth()), mh = Math.max(1, v.getMeasuredHeight());
-                v.layout(0, 0, mw, mh);
-                frames(5);
-                android.graphics.Rect r = new android.graphics.Rect();
-                android.view.Gravity.apply(p.gravity == 0 ? android.view.Gravity.CENTER : p.gravity, mw, mh,
-                        new android.graphics.Rect(0, 0, w, h), p.x, p.y, r, v.getLayoutDirection());
-                c.drawBitmap(render(v, mw, mh, false), r.left, r.top, null);
+                android.graphics.Rect r = placeOverlay(v, p, w, h);
+                c.drawBitmap(render(v, r.width(), r.height(), false), r.left, r.top, null);
                 n++;
             } catch (Throwable t) { events.add("NOTE: could not draw a window on top of the screen: " + rootCause(t)); }
         }
@@ -1965,6 +2001,23 @@ public class Harness {
         }
     }
 
+    private final java.util.Set<Object> turnedUnder = new java.util.HashSet<>();
+
+    private void turned() {
+        android.content.res.Resources r = RuntimeEnvironment.getApplication().getResources();
+        ctl.configurationChange(r.getConfiguration(), r.getDisplayMetrics(),
+                android.content.pm.ActivityInfo.CONFIG_ORIENTATION | android.content.pm.ActivityInfo.CONFIG_SCREEN_SIZE);
+        sameController();
+    }
+
+    /** goes on with the activity the controller made in place of the current one (a new one after a configuration change) */
+    private void sameController() {
+        Intent asked = openedWith.remove(activity);   // it still owes its result to the screen under it
+        activity = ctl.get();
+        if (asked != null) openedWith.put(activity, asked);
+        idle();
+    }
+
     private void closeFollowed() throws Throwable {
         ActivityController<? extends Activity> c = ctl;
         Activity a = activity;
@@ -1972,6 +2025,8 @@ public class Harness {
         String ev = a.getClass().getSimpleName() + " finished: onPause";
         if (!backStack.isEmpty()) {
             ctl = backStack.pop(); activity = ctl.get();
+            boolean stale = turnedUnder.remove(ctl);
+            if (stale) turned();   // rotated while it was covered: Android makes it again before it delivers the result
             Intent asked = openedWith.get(a);
             if (asked != null) {
                 try {   // only an Intent sent with startActivityForResult has a request code to answer
@@ -1979,7 +2034,8 @@ public class Harness {
                     ev += ", onActivityResult(" + Shadows.shadowOf(a).getResultCode() + ") of " + activity.getClass().getSimpleName();
                 } catch (Throwable notForResult) { }
             }
-            ctl.restart(); ctl.resume(); idle();
+            if (!stale) { ctl.restart(); ctl.resume(); }
+            idle();
             ev += ", back to " + activity.getClass().getSimpleName() + " (onRestart, onStart, onResume)";
         } else ev += " (no screen of the app under it: the app is closed, as on a device)";
         c.stop(); c.destroy(); idle();
@@ -2638,8 +2694,11 @@ public class Harness {
     }
 
     private void idle() {
-        try { Shadows.shadowOf(Looper.getMainLooper()).idle(); } catch (Throwable ignore) { }
+        try { Shadows.shadowOf(Looper.getMainLooper()).idle(); } catch (Throwable t) { if (loopError == null) loopError = t; }
     }
+
+    /** the first exception a message on the main looper threw since it was last cleared (idle() and frames() go on after it) */
+    private Throwable loopError;
 
     private ActivityController<? extends Activity> need() {
         if (ctl == null) throw new IllegalStateException("no activity launched yet (use launch / launch_main first)");
@@ -2748,5 +2807,351 @@ public class Harness {
             if (++kept > 80) { sb.append("  ... truncated\n"); break; }
         }
         return sb.toString();
+    }
+
+    // ---------------------------------------------------------------- live session (apkrun live, py/live.py)
+    private boolean live = false;
+    private String liveFailed;
+    private JsonArray recorded = new JsonArray();
+    private List<Elem> lastScreen;
+
+    /** one thing a person sees or can touch on the screen, in screenshot coordinates */
+    private static final class Elem {
+        android.graphics.Rect r; String kind, label = "", id = "", state = ""; boolean tap;
+        String key() { return label + state; }
+        String line(int n) {
+            return "@" + n + " " + kind + (label.isEmpty() ? "" : " \"" + clip(label, 100) + "\"") + (id.isEmpty() ? "" : " id:" + id)
+                    + (tap ? " [tap]" : "") + state + " (" + r.centerX() + "," + r.centerY() + ")";
+        }
+    }
+
+    /** the elements of the top window when it is modal (a dialog), else of every window from the top down */
+    private List<Elem> elements() {
+        List<Elem> out = new ArrayList<>();
+        if (activity == null || activity.isDestroyed()) return out;
+        layoutRoot();
+        List<Object[]> ov = overlays();
+        for (int i = ov.size() - 1; i >= 0; i--) {
+            android.view.WindowManager.LayoutParams p = (android.view.WindowManager.LayoutParams) ov.get(i)[1];
+            android.graphics.Rect r = placeOverlay((View) ov.get(i)[0], p, screenSize()[0], screenSize()[1]);
+            elements((View) ov.get(i)[0], r.left, r.top, false, out);
+            if (modal(p)) return out;
+        }
+        elements(root(), 0, 0, false, out);
+        return out;
+    }
+
+    private static boolean modal(android.view.WindowManager.LayoutParams p) {
+        return (p.flags & (android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0;
+    }
+
+    private void elements(View v, int dx, int dy, boolean named, List<Elem> out) {
+        if (v.getVisibility() != View.VISIBLE) return;
+        android.graphics.Rect r = new android.graphics.Rect();
+        boolean seen = v.getGlobalVisibleRect(r) && !r.isEmpty();
+        r.offset(dx, dy);
+        if (v.getClass().getName().equals("androidx.compose.ui.platform.AndroidComposeView")) {
+            try {
+                Object owner = v.getClass().getMethod("getSemanticsOwner").invoke(v);
+                int[] off = new int[2]; v.getLocationInWindow(off);
+                composeElements(owner.getClass().getMethod("getRootSemanticsNode").invoke(owner), off[0] + dx, off[1] + dy, out, 0);
+            } catch (Throwable t) { notes.add("live: could not read the Compose semantics tree: " + rootCause(t)); }
+        } else if (seen) {
+            boolean row = v.getParent() instanceof android.widget.AdapterView && !(v.getParent() instanceof android.widget.Spinner)
+                    && ((android.widget.AdapterView<?>) v.getParent()).getOnItemClickListener() != null;
+            boolean tap = v.isEnabled() && (v.isClickable() || v.isLongClickable() || row);
+            String own = v instanceof TextView ? String.valueOf(((TextView) v).getText()) : "";
+            if (own.trim().isEmpty() && v instanceof TextView && ((TextView) v).getHint() != null) own = "hint: " + ((TextView) v).getHint();
+            if (own.trim().isEmpty() && v.getContentDescription() != null) own = v.getContentDescription().toString();
+            boolean field = v instanceof android.widget.EditText, web = v instanceof android.webkit.WebView;
+            if (tap || field || web || (!own.trim().isEmpty() && !named)) {
+                Elem e = new Elem();
+                e.r = r; e.tap = tap; e.kind = v.getClass().getSimpleName().isEmpty() ? "View" : v.getClass().getSimpleName();
+                String l = own.trim().isEmpty() && v instanceof ViewGroup && !web ? shownText(v) : own;
+                e.label = l.trim().replaceAll("\\s*\n\\s*", " / ");
+                try { if (v.getId() != View.NO_ID) e.id = v.getResources().getResourceEntryName(v.getId()); } catch (Throwable ignore) { }
+                if (v instanceof android.widget.Checkable) e.state += ((android.widget.Checkable) v).isChecked() ? " [checked]" : " [not checked]";
+                if (!v.isEnabled()) e.state += " [disabled]";
+                if (v.isFocused() && field) e.state += " [focus]";
+                if (web) e.state += " [page not drawn here]";
+                // a plain clickable box with no name that only holds other elements (a root layout) says nothing
+                if (!(e.label.isEmpty() && e.id.isEmpty() && v instanceof ViewGroup && ((ViewGroup) v).getChildCount() > 0)) out.add(e);
+                if (tap && !e.label.isEmpty()) named = true;
+            }
+        }
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) elements(((ViewGroup) v).getChildAt(i), dx, dy, named, out);
+    }
+
+    private String shownText(View v) {
+        if (v.getVisibility() != View.VISIBLE) return "";
+        if (v instanceof TextView) return ((TextView) v).getText() + "\n";
+        StringBuilder b = new StringBuilder();
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) b.append(shownText(((ViewGroup) v).getChildAt(i)));
+        return b.toString();
+    }
+
+    private void composeElements(Object node, int dx, int dy, List<Elem> out, int depth) throws Exception {
+        if (depth > 80) return;
+        Elem e = new Elem(); e.kind = "compose"; List<String> t = new ArrayList<>(); boolean field = false;
+        for (Object o : (Iterable<?>) node.getClass().getMethod("getConfig").invoke(node)) {
+            java.util.Map.Entry<?, ?> en = (java.util.Map.Entry<?, ?>) o;
+            String k = String.valueOf(en.getKey().getClass().getMethod("getName").invoke(en.getKey())); Object val = en.getValue();
+            if (k.equals("OnClick")) e.tap = true;
+            else if (k.equals("SetText")) field = true;
+            else if (k.equals("TestTag")) e.id = String.valueOf(val);
+            else if (k.equals("Disabled")) e.state += " [disabled]";
+            else if (k.equals("ToggleableState")) e.state += " [" + val + "]";
+            else if (k.equals("Selected") && Boolean.TRUE.equals(val)) e.state += " [selected]";
+            else if (k.equals("Focused") && Boolean.TRUE.equals(val)) e.state += " [focus]";
+            else if (k.equals("Text") || k.equals("ContentDescription") || k.equals("EditableText")) {
+                if (val instanceof Iterable) { for (Object x : (Iterable<?>) val) if (x != null) t.add(x.toString().trim()); }
+                else if (val != null) t.add(val.toString().trim());
+            }
+        }
+        t.removeIf(String::isEmpty);
+        e.label = String.join(" / ", t).replace('\n', ' ');
+        if (field) e.kind = "compose field"; else e.state = e.state.replace(" [focus]", "");
+        if (e.tap || field || !e.label.isEmpty()) {
+            Object b = node.getClass().getMethod("getBoundsInRoot").invoke(node);
+            int[] q = new int[4]; String[] g = {"getLeft", "getTop", "getRight", "getBottom"};
+            for (int i = 0; i < 4; i++) q[i] = Math.round((Float) b.getClass().getMethod(g[i]).invoke(b));
+            e.r = new android.graphics.Rect(q[0] + dx, q[1] + dy, q[2] + dx, q[3] + dy);
+            if (!e.r.isEmpty()) out.add(e);
+        }
+        for (Object c : (List<?>) node.getClass().getMethod("getChildren").invoke(node)) composeElements(c, dx, dy, out, depth + 1);
+    }
+
+    /** touch / long_press at "x","y", at the element "find" names, or (live) at "node" = @n of the last screen list; swipe
+     *  from "x","y" to "x2","y2". A real touch sequence (MotionEvents) sent to the window under the finger. An exception of
+     *  the app's handler, which the looper runs after the finger is up, fails the step: on a phone it ends the app. */
+    private void pointer(String op, JsonObject st) throws Throwable {
+        if (st.has("node") || st.has("find")) {
+            List<Elem> now = elements(); Elem hit = null;
+            if (st.has("node")) {
+                int n = st.get("node").getAsInt();
+                if (lastScreen == null || n < 1 || n > lastScreen.size()) throw new AssertionError("no element @" + n + ": list the screen first");
+                Elem was = lastScreen.get(n - 1);
+                for (Elem e : now) if (hit == null && e.key().equals(was.key()) && e.id.equals(was.id) && e.r.equals(was.r)) hit = e;
+                if (hit == null) throw new AssertionError("the screen changed since it was listed: @" + n + " (" + was.label + ") is not there any more. List it again");
+            } else {
+                String f = str(st, "find");
+                for (Elem e : now) if (hit == null && e.label.equals(f)) hit = e;
+                for (Elem e : now) if (hit == null && e.label.contains(f)) hit = e;
+                if (hit == null) throw new AssertionError("nothing on the screen is named \"" + f + "\"");
+            }
+            st.remove("node"); st.remove("find");   // recorded as the place that was touched
+            st.addProperty("x", hit.r.centerX()); st.addProperty("y", hit.r.centerY());
+        } else layoutRoot();
+        if (st.has("dir")) {   // the finger crosses half of the screen's height, or most of its width
+            String d = str(st, "dir"); int w = screenSize()[0], h = screenSize()[1];
+            int[] q = d.equals("up") ? new int[]{w / 2, h * 3 / 4, w / 2, h / 4} : d.equals("down") ? new int[]{w / 2, h / 4, w / 2, h * 3 / 4}
+                    : d.equals("left") ? new int[]{w * 6 / 7, h / 2, w / 7, h / 2} : new int[]{w / 7, h / 2, w * 6 / 7, h / 2};
+            st.remove("dir"); st.addProperty("x", q[0]); st.addProperty("y", q[1]); st.addProperty("x2", q[2]); st.addProperty("y2", q[3]);
+        }
+        float x = st.get("x").getAsFloat(), y = st.get("y").getAsFloat();
+        float x2 = st.has("x2") ? st.get("x2").getAsFloat() : x, y2 = st.has("y2") ? st.get("y2").getAsFloat() : y;
+        if (x < 0 || y < 0 || x >= screenSize()[0] || y >= screenSize()[1])
+            throw new AssertionError("(" + x + "," + y + ") is outside the screen (" + screenSize()[0] + " x " + screenSize()[1] + ")");
+        View win = null; int ox = 0, oy = 0;
+        List<Object[]> ov = overlays();
+        for (int i = ov.size() - 1; i >= 0 && win == null; i--) {
+            android.view.WindowManager.LayoutParams p = (android.view.WindowManager.LayoutParams) ov.get(i)[1];
+            if ((p.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) continue;
+            android.graphics.Rect r = placeOverlay((View) ov.get(i)[0], p, screenSize()[0], screenSize()[1]);
+            if (r.contains((int) x, (int) y) || modal(p)) { win = (View) ov.get(i)[0]; ox = r.left; oy = r.top; }
+        }
+        loopError = null;
+        long hold = op.equals("long_press") ? android.view.ViewConfiguration.getLongPressTimeout() + 300 : 0;
+        boolean move = op.equals("swipe");
+        touch(win, x - ox, y - oy, x2 - ox, y2 - oy, hold, move ? 12 : 0, move ? (st.has("ms") ? st.get("ms").getAsLong() : 150) : 0);
+        events.add(op + " at " + Math.round(x) + "," + Math.round(y) + (move ? " to " + Math.round(x2) + "," + Math.round(y2) : "") + (win != null ? " (on the window on top)" : ""));
+        settleInput();
+    }
+
+    private void settleInput() throws Throwable {
+        idle(); frames(20); collect(); settleBackground(); collect();
+        if (loopError != null) { Throwable t = loopError; loopError = null; throw t; }
+    }
+
+    private View topWindow() {
+        List<Object[]> ov = overlays();
+        for (int i = ov.size() - 1; i >= 0; i--)
+            if ((((android.view.WindowManager.LayoutParams) ov.get(i)[1]).flags & android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0) return (View) ov.get(i)[0];
+        return root();
+    }
+
+    private SemHit composeFocus() {
+        List<SemHit> all = new ArrayList<>(); composeNodes(topWindow(), all);
+        for (SemHit h : all) if (Boolean.TRUE.equals(h.cfg.get("Focused")) && h.cfg.containsKey("SetText")) return h;
+        return null;
+    }
+
+    /** types into the field that has the focus, as a keyboard commits text (InputConnection): after what is there, or in
+     *  place of the selection. A Compose field gets its semantics SetText action with the old text and the new. */
+    private void typeText(String text) throws Throwable {
+        loopError = null;
+        SemHit h = composeFocus();
+        if (h != null) {
+            Object old = h.cfg.get("EditableText");
+            semAction(h.cfg.get("SetText"), annotated((old == null ? "" : old.toString()) + text));
+            events.add("typed into a compose field");
+        } else {
+            View f = topWindow().findFocus();
+            android.view.inputmethod.InputConnection ic = f == null ? null : f.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+            if (ic == null) throw new AssertionError("no text field has the focus: tap a field first");
+            ic.commitText(text, 1);
+            events.add("typed into " + describe(f));
+        }
+        settleInput();
+    }
+
+    /** the keyboard's action key (Done, Search, Next ...); a new line in a multi-line field */
+    private void enter() throws Throwable {
+        loopError = null;
+        SemHit h = composeFocus();
+        if (h != null) {
+            Object a = h.cfg.containsKey("OnImeAction") ? h.cfg.get("OnImeAction") : h.cfg.get("PerformImeAction");
+            if (a == null) throw new AssertionError("this Compose field has no keyboard action");
+            semAction(a); events.add("keyboard action of a compose field");
+        } else {
+            View f = topWindow().findFocus();
+            if (!(f instanceof TextView)) throw new AssertionError("no text field has the focus: tap a field first");
+            TextView t = (TextView) f;
+            if ((t.getInputType() & android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0) { typeText("\n"); return; }
+            int act = t.getImeOptions() & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
+            t.onEditorAction(act == 0 ? android.view.inputmethod.EditorInfo.IME_ACTION_DONE : act);
+            events.add("keyboard action on " + describe(f));
+        }
+        settleInput();
+    }
+
+    /** BACK as the system sends it: to the dialog or popup on top when there is one, else to the activity */
+    private void backPress() throws Throwable {
+        loopError = null;
+        View top = topWindow();
+        if (top == root()) { activity().onBackPressed(); events.add("BACK"); }
+        else {
+            android.app.Dialog d = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            if (d != null && d.isShowing() && d.getWindow() != null && d.getWindow().peekDecorView() == top) d.onBackPressed();
+            else for (int a : new int[]{android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP})
+                top.dispatchKeyEvent(new android.view.KeyEvent(a, android.view.KeyEvent.KEYCODE_BACK));
+            events.add("BACK, to the window on top");
+        }
+        settleInput();
+    }
+
+    private static void put(File f, String text) throws IOException {   // whole or not at all: the other side polls for it
+        File t = new File(f.getPath() + ".tmp");
+        Files.write(t.toPath(), text.getBytes(StandardCharsets.UTF_8));
+        Files.move(t.toPath(), f.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /** true when the command itself was wrong (nothing of that name, a failed assert, a bad value), not the app: the
+     *  exception was made by this class, or by the JDK / gson when called from it */
+    private static boolean commandError(Throwable t) {
+        for (StackTraceElement f : t.getStackTrace()) {
+            String c = f.getClassName();
+            if (c.equals("apkrun.Harness")) return true;
+            if (!c.startsWith("java.") && !c.startsWith("jdk.") && !c.startsWith("sun.") && !c.startsWith("com.google.gson.")) return false;
+        }
+        return false;
+    }
+
+    private boolean appClosed() { return activity == null || activity.isDestroyed() || activity.isFinishing(); }
+
+    /** Keeps the app open and runs one command at a time: DIR/cmd-N.json (a scenario step, or op screen / log / quit) is
+     *  answered in DIR/reply-N.json. The app's clock stands still between commands (its background threads do run). Ends on
+     *  quit, after "idle_minutes" without a command, or when the app crashes, as its process would. What was done is kept
+     *  in DIR/recorded.json as the steps of a scenario. */
+    private void live(JsonObject st) throws Throwable {
+        File dir = new File(str(st, "dir")), ready = new File(dir, "ready");
+        if (ready.exists()) throw new AssertionError("the JVM of the live session ended in the middle of it (see jvm-output.txt)");
+        long limit = (st.has("idle_minutes") ? st.get("idle_minutes").getAsLong() : 30) * 60_000L;
+        live = true;
+        collect(); followScreens();
+        put(ready, activity == null ? "" : activity.getClass().getName());
+        long last = System.currentTimeMillis();
+        for (int n = 1; ; n++) {
+            File f = new File(dir, "cmd-" + n + ".json");
+            while (!f.exists()) {
+                if (System.currentTimeMillis() - last > limit) { notes.add("live: closed after " + limit / 60_000 + " minutes without a command"); return; }
+                Thread.sleep(15);
+            }
+            long t0 = System.currentTimeMillis();
+            JsonObject cmd = JsonParser.parseString(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8)).getAsJsonObject();
+            String op = str(cmd, "op", "");
+            JsonObject rep = new JsonObject();
+            if (op.equals("quit")) { rep.addProperty("ok", true); put(new File(dir, "reply-" + n + ".json"), GSON.toJson(rep)); return; }
+            int e0 = events.size(), shots = screenshots.size(), toastsBefore = ShadowToast.shownToastCount(), notes0 = notes.size();
+            List<String> before = keys();
+            Throwable crash = null; boolean ok = true;
+            loopError = null;
+            try {
+                if (op.equals("screen")) { lastScreen = elements(); JsonArray a = new JsonArray(); int i = 1; for (Elem e : lastScreen) a.add(e.line(i++)); rep.add("screen", a); }
+                else if (op.equals("log")) rep.add("log", GSON.toJsonTree(logLines(str(cmd, "contains", ""), 40)));
+                else {
+                    if (appClosed() && !op.startsWith("launch")) throw new AssertionError("the app is closed: open it again first (open)");
+                    String asked = cmd.toString();
+                    if (op.equals("click") || op.equals("set_text")) reachable(cmd);
+                    try { step(cmd); } catch (Throwable t) { liveFailed = asked; throw t; }
+                    collect();
+                    if (FOLLOW_OPS.contains(op) || op.startsWith("launch")) followScreens();
+                    followed = startedIntents.size();
+                    recorded.add(cmd);
+                    put(new File(dir, "recorded.json"), GSON.toJson(recorded));
+                }
+            } catch (Throwable t) {
+                ok = false;
+                if (commandError(t)) { rep.addProperty("error", clip(String.valueOf(t.getMessage()), 3000)); liveFailed = null; }
+                else if (String.valueOf(t.getMessage()).startsWith("apkrun: System.exit(")) {   // the app ended itself: not a crash
+                    notes.add("live: the app called System.exit, which ends its process on a phone; the session ended there");
+                    liveFailed = null; ok = true; recorded.add(cmd); rep.addProperty("exit", trace(t));
+                    put(new File(dir, "recorded.json"), GSON.toJson(recorded));
+                } else { crash = t; rep.addProperty("crash", trace(t)); }
+            }
+            rep.addProperty("ok", ok);
+            if (crash == null) {
+                if (loopError != null) rep.addProperty("loop_error", clip(trace(loopError), 2000));
+                loopError = null;
+                List<String> after = keys(), added = new ArrayList<>(after), gone = new ArrayList<>(before);
+                for (String k : before) added.remove(k);
+                for (String k : after) gone.remove(k);
+                rep.add("appeared", GSON.toJsonTree(added)); rep.add("gone", GSON.toJsonTree(gone));
+                if (!rep.has("exit")) rep.addProperty("activity", appClosed() ? null : activity.getClass().getName());
+            }
+            if (ShadowToast.shownToastCount() > toastsBefore) rep.addProperty("toast", String.valueOf(ShadowToast.getTextOfLatestToast()));
+            rep.add("events", GSON.toJsonTree(events.subList(e0, events.size())));
+            rep.add("notes", GSON.toJsonTree(notes.subList(notes0, notes.size())));
+            if (screenshots.size() > shots) rep.addProperty("shot", new File(new File(System.getProperty("apkrun.outdir"), "screens"), screenshots.get(screenshots.size() - 1)).getPath());
+            last = System.currentTimeMillis();
+            rep.addProperty("ms", last - t0);
+            put(new File(dir, "reply-" + n + ".json"), GSON.toJson(rep));
+            if (crash != null) throw crash;
+            if (rep.has("exit")) return;
+        }
+    }
+
+    /** a scenario's click finds views behind an open dialog too; a finger does not reach them */
+    private void reachable(JsonObject cmd) {
+        View v = findOrNull(cmd), top = topWindow();
+        if (v != null && top != root() && v.getRootView() != top) for (Object[] o : overlays())
+            if (o[0] == top && modal((android.view.WindowManager.LayoutParams) o[1]))
+                throw new AssertionError(describe(v) + " is behind the open dialog: answer or close the dialog first (back)");
+    }
+
+    private List<String> keys() {
+        List<String> k = new ArrayList<>();
+        try { for (Elem e : elements()) if (!e.key().trim().isEmpty()) k.add(e.key()); } catch (Throwable ignore) { }
+        return k;
+    }
+
+    private List<String> logLines(String contains, int max) {
+        List<String> l = new ArrayList<>();
+        for (ShadowLog.LogItem i : ShadowLog.getLogs()) {
+            String s = level(i.type) + "/" + i.tag + ": " + i.msg + (i.throwable != null ? "  [" + i.throwable + "]" : "");
+            if (!"LifecycleMonitor".equals(i.tag) && s.contains(contains)) l.add(clip(s, 400));
+        }
+        return l.subList(Math.max(0, l.size() - max), l.size());
     }
 }
