@@ -1104,7 +1104,8 @@ def run_timeout(scenarios, timeout, jobs=1):
             + ("" if timeout else " (--timeout to change)") + ". Progress lines follow; if the run is lost, the same command with --resume runs only what is missing.")
     return t
 
-def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=False, resume=False, run_name="run"):
+def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=False, resume=False, run_name="run", native=None):
+    """native: what native_pass.prepare() returned (apkrun --native), or None"""
     need_setup(api)
     cfg = make_cfg(wd, meta, api, locale, screens)
     run_dir = os.path.join(wd, run_name); res_dir = os.path.join(run_dir, "results")
@@ -1131,7 +1132,7 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
                             + ", ".join(os.path.basename(j) for j in first) + ") is used instead, because the test runner needs it "
                             "before the app is loaded (these libraries keep their old APIs, so the app's calls still resolve)")
     first = graft_first(first, wd)
-    cp = [os.path.join(HOME, "harness-classes"), cfg] + first + [os.path.join(wd, "app.jar")] + app_cp_libs(os.path.join(wd, "app.jar")) + [os.path.join(HOME, "outside-classes"), os.path.join(DEPS, "android-platforms", "android-34.jar")]
+    cp = [os.path.join(HOME, "harness-classes"), cfg] + first + [native["jar"] if native else os.path.join(wd, "app.jar")] + app_cp_libs(os.path.join(wd, "app.jar")) + [os.path.join(HOME, "outside-classes"), os.path.join(DEPS, "android-platforms", "android-34.jar")]
     ensure_shellsim()
     for f in glob.glob(os.path.join(run_dir, "shell*.log")) + glob.glob(os.path.join(run_dir, "jvm-*.log")): os.remove(f)
     for d in glob.glob(os.path.join(run_dir, "hs-*")): shutil.rmtree(d, ignore_errors=True)
@@ -1160,8 +1161,8 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         hs = os.path.join(run_dir, f"hs-{tag}"); os.makedirs(hs, exist_ok=True)
         su_rules = os.path.join(run_dir, f"su-rules-{tag}.tsv")   # this JVM's: the base rules + the running scenario's sim_su
         shutil.copyfile(su_base, su_rules)
-        env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log, APKRUN_SU_RULES=su_rules)
-        cmd = ["java", f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.surules={su_rules}", f"-Dapkrun.surules.base={su_base}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-Djava.security.manager=allow"] + OPENS + [
+        env = dict(os.environ, PATH=os.path.join(ROOT, "shellsim") + ":" + os.environ.get("PATH", ""), APKRUN_SHELL_LOG=shell_log, APKRUN_SU_RULES=su_rules, **(native["env"] if native else {}))
+        cmd = ["java", *(native["java"] if native else []), f"-Xmx{xmx}", f"-Dapkrun.abis={','.join(abis)}", f"-Dapkrun.shelllog={shell_log}", f"-Dapkrun.surules={su_rules}", f"-Dapkrun.surules.base={su_base}", f"-Dapkrun.screens={'true' if screens else 'false'}", "-Djava.security.manager=allow"] + OPENS + [
                "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote", "-XX:-BytecodeVerificationLocal", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Drobolectric.offline=true", 
                # an app may declare a permission with a platform name in its own manifest (<permission android:name=
                # "android.permission.BLUETOOTH">); a phone ignores the duplicate, Robolectric refused to install the package
@@ -1177,6 +1178,7 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         # after it were lost. Now a JVM that writes no new result for APKRUN_SCENARIO_STALL s (default 180; 3x that before its
         # first result: start-up of a big app can be slow) is stopped; that scenario is reported as hung, the rest run again.
         stall = float(os.environ.get("APKRUN_SCENARIO_STALL", "180"))
+        if native: stall = min(stall, 60)   # these scenarios already have a result (SKIP): do not wait long for a better one
         mine = [x["_index"] for x in json.load(open(scen_file, encoding="utf-8"))["scenarios"]]
         logf = os.path.join(run_dir, f"jvm-{tag}.log")
         def nres(): return sum(os.path.exists(os.path.join(res_dir, f"result-{i}.json")) for i in mine)
@@ -1226,7 +1228,7 @@ def execute(wd, meta, scenarios, api, locale, timeout, xmx, outdir, screens=Fals
         # while the GC maps a Compose frame, K-tune 2026-12-10): every later scenario was lost. The scenario that was running
         # is marked as a JVM crash and the remaining ones run again in a new JVM.
         crashed, first_crash = {}, {}
-        for attempt in range(12):
+        for attempt in range(6 if native else 12):
             if timed_out or "Tests run:" in out or "OK (" in out: break
             missing = [i for i in idx if not os.path.exists(os.path.join(res_dir, f"result-{i}.json")) and i not in crashed]
             errs = sorted(glob.glob(os.path.join(hs, "hs_err_*.log")), key=os.path.getmtime)
@@ -1717,7 +1719,7 @@ def render(meta, results, api, locale, dur, mode):
                      "Test the no-root path with --su deny (or the step {\"op\":\"sim_su\",\"deny\":true}).")
     nl = meta.get("native_libs", {})
     if nl.get("count"):
-        L.append(f"NOTE: app ships {nl['count']} native .so file(s) for ABIs {nl['abis']}; native code does not run here.")
+        L.append(f"NOTE: app ships {nl['count']} native .so file(s) for ABIs {nl['abis']}; native code does not run here" + (" except in the scenarios --native ran again." if meta.get("native_pass") else "."))
     df = meta.get("device_first") or {}
     if df.get("device_first"):
         L.append(f"NOTE: {df['reason']}. Test it on the real emulator first: apkrun android run APP "
@@ -1833,6 +1835,42 @@ def coverage(scenarios, results):
 
 RETRY_SKIP = {"not_run", "manifest", "vendor-api", "native", "packed", "hang"}   # deterministic, or too slow to repeat
 
+def native_loader(args):
+    """--native: check the loader before the run, not after minutes of it"""
+    if not getattr(args, "native", False): return None
+    sys.path.insert(0, os.path.join(ROOT, "py")); import native_pass
+    ld = native_pass.loader(os.environ.get("APKRUN_BIONIC"))
+    if isinstance(ld, str): sys.exit(f"--native cannot run: {ld}. See docs/NATIVE.md; without --native the run works as usual.")
+    return ld
+
+def run_native(wd, meta, scenarios, results, api, locale, xmx, args, ld):
+    """--native: the SKIP [native] scenarios once more with the app's own x86_64 code (py/native_pass.py). Every other
+    result stays exactly as it is, and so does a SKIP the loader could not help."""
+    if not ld: return
+    import native_pass
+    idx = native_pass.candidates(results)
+    if not idx: return
+    try: nat = native_pass.prepare(wd, meta["apk"], ":".join([os.path.join(HOME, "harness-classes")] + asm_tools()), ROOT, HOME, ld)
+    except (RuntimeError, OSError) as e: nat = str(e)
+    if isinstance(nat, str):
+        log("--native: " + nat.splitlines()[0]); BUNDLE_NOTES.append("--native ran nothing: " + nat[:600]); return
+    log(f"--native: running {len(idx)} scenario(s) that were SKIP [native] again with the app's own x86_64 native code")
+    shell, notes = meta.get("_shell_all") or [], list(BUNDLE_NOTES)
+    new = execute(wd, meta, [scenarios[i] for i in idx], api, locale, args.timeout, xmx, None, args.screens, run_name="run-native", native=nat)[0]
+    meta["_shell_all"] = shell + (meta.get("_shell_all") or [])
+    BUNDLE_NOTES[:] = notes   # notes about the second run's JVM are not about the reported run
+    loads = open(nat["log"], encoding="utf-8", errors="replace").read().splitlines()
+    for i, n in zip(idx, new): results[i] = native_pass.merge(results[i], n, loads)
+    src, dst = (os.path.join(wd, d, "results", "screens") for d in ("run-native", "run"))
+    if os.path.isdir(src): shutil.copytree(src, dst, dirs_exist_ok=True)
+    c = collections.Counter(results[i]["status"] for i in idx)
+    ok = sorted({l[7:] for l in loads if l.startswith("loaded ")}); bad = sorted({l[7:] for l in loads if l.startswith("failed ")})
+    meta["native_pass"] = {"scenarios": len(idx), "pass": c["PASS"], "warn": c["WARN"], "still_skip": c["SKIP"], "loaded": ok, "failed": bad}
+    BUNDLE_NOTES.append(f"--native (experimental): {len(idx)} SKIP [native] scenario(s) ran again with the app's own x86_64 code: {c['PASS']} PASS, "
+                        f"{c['WARN']} WARN, {c['SKIP']} still SKIP. Loaded: {', '.join(ok) or 'nothing'}."
+                        + (" Not loaded: " + "; ".join(b[:200] for b in bad) + "." if bad else "")
+                        + " The Android loader is a stand-in, so a PASS says less than one on the emulator.")
+
 def retry_failures(wd, meta, scenarios, results, api, locale, xmx, args):
     """Run every FAIL once more, alone in a new JVM (Gesher does the same with its checks: a check that passes only on
     its retry is reported as intermittent, never as an ordinary pass). FAIL again: reproducible, stays FAIL. PASS now:
@@ -1862,16 +1900,19 @@ def retry_failures(wd, meta, scenarios, results, api, locale, xmx, args):
 
 def cmd_smoke(a):
     banner()
+    ld = native_loader(a)
     need_setup(a.api)
     wd, meta = prepare(a.apk, a)
     service_permissions(wd, meta)
     sc = smoke_scenarios(meta, a.only, a.screens, a.explore)
     res, dur, out = execute(wd, meta, sc, a.api, a.locale, a.timeout, a.xmx, a.out, a.screens, resume=a.resume)
     retry_failures(wd, meta, sc, res, a.api, a.locale, a.xmx, a)
+    run_native(wd, meta, sc, res, a.api, a.locale, a.xmx, a, ld)
     meta["coverage"] = coverage(sc, res)
     return finish(a, meta, res, dur, "smoke", a.api, a.locale, out)
 
 def cmd_run(a):
+    ld = native_loader(a)
     need_setup(a.api)
     wd, meta = prepare(a.apk, a)
     spec = json.load(open(a.scenarios, encoding="utf-8"))
@@ -1881,6 +1922,7 @@ def cmd_run(a):
         loc = loc or spec.get("locale")
     res, dur, out = execute(wd, meta, sc, api, loc, a.timeout, a.xmx, a.out, a.screens, resume=a.resume)
     retry_failures(wd, meta, sc, res, api, loc, a.xmx, a)
+    run_native(wd, meta, sc, res, api, loc, a.xmx, a, ld)
     meta["coverage"] = coverage(sc, res)
     return finish(a, meta, res, dur, "scenarios:" + os.path.basename(a.scenarios), api, loc, out)
 
@@ -1943,6 +1985,8 @@ def main():
         p.add_argument("--no-retry", action="store_true", help="do not run failed scenarios a 2nd time (a FAIL that passes on retry is WARN [flaky])")
         p.add_argument("--su", choices=("grant", "deny"), default=None, help="the fake root shell: grant (default: `su` answers as root) or deny (`su` exits 1 with no output, as when root is refused). Same as APKRUN_SU")
         p.add_argument("--su-answers", default=None, metavar="FILE.json", help='scripted answers of the fake `su`: [{"match": "<regex on the command line>", "stdout": "...", "exit": 0}]. Same as APKRUN_SU_ANSWERS')
+        p.add_argument("--native", action="store_true", help="experimental: run the SKIP [native] scenarios again with the app's own x86_64 .so files, "
+                       "through a bionic loader you build yourself (APKRUN_BIONIC=its install folder; docs/NATIVE.md)")
         p.add_argument("--no-gms-fake", action="store_true", help="simulate a phone WITHOUT Google Play services (default: Play services present, its availability check answers SUCCESS)")
     s = sp.add_parser("setup"); s.add_argument("--api", type=int, nargs="*", default=[34])
     i = sp.add_parser("inspect"); i.add_argument("apk"); i.add_argument("--api", type=int, default=34); i.add_argument("--json", action="store_true"); i.add_argument("--out", default=None)

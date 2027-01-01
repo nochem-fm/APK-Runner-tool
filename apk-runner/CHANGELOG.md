@@ -4,6 +4,14 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## 1.1.40 (2027-01-01)
+
+- `--native` (experimental, off by default): scenarios that were SKIP [native] run once more with the APK's own x86_64 `.so`
+  files, through an Android loader you build yourself (`APKRUN_BIONIC`; it is not included, see `docs/NATIVE.md`). Only
+  those results can change; a library that does not load, a JVM crash or a hang leaves the SKIP as it was, and a failure
+  behind the loader is WARN, never FAIL. 8 F-Droid apps: 148 of 153 SKIP became PASS, 5 WARN
+  (139 PASS with one JVM: RHVoice refuses a second start).
+
 ## 1.1.39 (2026-12-31)
 
 - `setup` no longer depends on apt-get alone for a JDK. Where apt is blocked, hangs or has no root, it downloads Temurin 21

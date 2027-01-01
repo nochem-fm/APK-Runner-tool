@@ -29,6 +29,9 @@ Scenarios run in several JVMs at once (one per CPU, as many as free memory holds
 Per scenario: PASS / FAIL / SKIP(native), failed step, stack trace, started activities/services, toasts, broadcasts,
 app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the report alone.
 
+`--native` (experimental) runs the SKIP(native) scenarios again with the APK's own x86_64 `.so` files. It needs a loader you
+build yourself: [docs/NATIVE.md](../docs/NATIVE.md).
+
 ## Scenario format (JSON)
 `{"locale":"he","scenarios":[{"name":"..","steps":[{"op":"..", ...}]}]}`  - a fresh app instance per scenario.
 
