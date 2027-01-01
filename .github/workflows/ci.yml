@@ -162,6 +162,23 @@ jobs:
         if: matrix.api == 34
         run: python3 .github/ci/check_samples.py
 
+      - name: Permissions granted at install time, and android.util.Xml's SAX parser
+        working-directory: apk-runner
+        run: |
+          python3 apkrun run samples/install.apk scenarios/install.json --api ${{ matrix.api }} --out /tmp/install | grep "RESULT: 1 pass, 0 fail"
+
+      - name: Live session (one app, several commands, then its recording run as a scenario)
+        working-directory: apk-runner
+        run: |
+          python3 apkrun live start samples/screens.apk --api ${{ matrix.api }} --out /tmp/live
+          python3 apkrun live do screen "tap bread" "set id:name = milk" "type !" "tap Delete" "shot dialog" back "tap Save" | tee /tmp/live.txt
+          python3 apkrun live do '{"op":"assert_text","contains":"saved: milk!"}'
+          grep -q "new on the screen: Delete this item?" /tmp/live.txt
+          test -s /tmp/live/screens/0-dialog.png
+          python3 apkrun live stop | tee /tmp/stop.txt
+          grep -q "RESULT: 1 pass, 0 fail" /tmp/stop.txt
+          python3 apkrun run samples/screens.apk /tmp/live/recorded.json --api ${{ matrix.api }} --out /tmp/replay | grep "RESULT: 1 pass, 0 fail"
+
       - name: --video (slideshow of the screenshots, captioned per tap)
         if: matrix.api == 34
         working-directory: apk-runner

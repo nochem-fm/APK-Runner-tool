@@ -4,6 +4,22 @@ The version is in `VERSION`; `apkrun --version` prints it, and every `report.jso
 together with `schema_version` (the report format). `schema_version` goes up only when a field of `report.json`
 changes meaning or is removed; new fields keep the number.
 
+## Unreleased
+
+- **`apkrun live` (prototype):** keeps an app open on Robolectric and uses it one command at a time, with no new start
+  per step: `live start app.apk [--api N]`, `live do "screen" "tap Save" "type milk" "shot"`, `live status`, `live stop`.
+  Works on every API level of the Robolectric backend. `stop` writes the usual report and `recorded.json`, the same
+  steps as a scenario. README: "Live session".
+- New scenario ops: `touch`, `long_press`, `swipe` (real touch events at x,y, also on a dialog or popup), `type`, `enter`
+  (the focused field) and `back_press` (BACK to the dialog on top, else the activity).
+- Permissions a phone grants at install time are granted: the "normal" ones the app requests (INTERNET) and the ones it
+  declares itself ("normal" or "signature"). Robolectric granted none; androidx's `ContextCompat.registerReceiver` then
+  threw in onResume below Android 13 (NoNonsense Notes on API 28 and 30). CAMERA and the like still need the `grant` step.
+- `android.util.Xml.parse` (SAX) works: its native parser is replaced by the JVM's, with the same handlers. Such apps were
+  SKIP native (billthefarmer's Currency). Nothing outside the document is loaded unless the app sets an EntityResolver.
+  Both are checked by `samples/install.apk` + `scenarios/install.json`.
+- `set_text` leaves the cursor after the text, and `click` on an EditText gives it the focus, as on a phone.
+
 ## 1.1.39 (2026-12-31)
 
 - `setup` no longer depends on apt-get alone for a JDK. Where apt is blocked, hangs or has no root, it downloads Temurin 21

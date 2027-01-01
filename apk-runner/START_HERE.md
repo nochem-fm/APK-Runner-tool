@@ -21,6 +21,8 @@ user's yes (then: details, "GitHub Actions from the session").
   `python3 apkrun run app.apk scen.json`. Setup is automatic on the first run (~0.6 GB, 20-50 s; on an image with no
   `javac` it also installs a JDK: with apt-get, or, where apt is blocked or there is no root, Temurin 21 from Adoptium
   into `.apkrun/jdk`, ~200 MB. If apt is known to be blocked, `APKRUN_SKIP_APT=1` saves its timeout of up to 300 s).
+- To try a flow step by step without a new start each time (prototype): `python3 apkrun live start app.apk`, then
+  `python3 apkrun live do screen "tap Save" shot`, then `live stop`. Commands: `apkrun live -h`.
 - `emulator` (strong sandbox): `python3 apkrun android boot --wait 240` until BOOTED (it sets itself up first, ~4 GB),
   then `python3 apkrun android run app.apk --package <pkg> --explore 25`. Run the Robolectric smoke first for a fast result.
 - Weak sandbox and the user needs a real device: GitHub Actions (`GITHUB ROUTE`), not this session's emulator. Measured

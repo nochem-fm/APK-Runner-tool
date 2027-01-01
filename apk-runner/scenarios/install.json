@@ -1,0 +1,11 @@
+{"scenarios": [{"name": "granted at install, SAX parser", "steps": [
+  {"op": "launch_main"},
+  {"op": "assert_log", "contains": "permission.INTERNET=true"},
+  {"op": "assert_log", "contains": "permission.CAMERA=false"},
+  {"op": "assert_log", "contains": "install.OWN=true"},
+  {"op": "assert_log", "contains": "install.NOT_ASKED=false"},
+  {"op": "assert_log", "contains": "install.ASK_ME=false"},
+  {"op": "assert_log", "contains": "stream: <urn:c|list|c:list<urn:c|rate|c:rate ILS=3.7שקל & co end"},
+  {"op": "assert_log", "contains": "reader: <urn:c|list|c:list<urn:c|rate|c:rate ILS=3.7שקל & co end"},
+  {"op": "assert_log", "contains": "dtd: <|a|a end"},
+  {"op": "assert_log", "contains": "broken xml refused"}]}]}

@@ -51,9 +51,13 @@ app log lines (`Log.*`), view tree dumps. A future Claude can iterate from the r
 | sim_telephony, sim_network, sim_boot, assert_shell | see the Simulated device features table |
 | (clicks) | a `click` and each explore tap wait (up to 1.5 s, `-Dapkrun.tapwait`) while a thread the app started is still working (a `su` call, a sleep, a read), so a toast is reported under the tap that caused it. `assert_toast` also waits up to 1.5 s (`-Dapkrun.toastwait`) for a toast a background thread posts late. A Switch/CheckBox reports `checked false -> true` |
 | rotate, back, pause, resume, stop, destroy, recreate, lifecycle_full, idle, set_qualifiers (`value`) | |
-| grant | `permission` |
+| grant | `permission`: one the user must allow (CAMERA). Those Android grants at install time (INTERNET, the app's own signature permissions) are granted already |
 | dump | prints the view tree; any step may also have `"dump": true` |
 | fail | `message` (forces a failure) |
+| touch, long_press | `x`,`y` in screenshot coordinates, or `find` (a text on the screen): real touch events, also on a dialog or popup |
+| swipe | `x`,`y`,`x2`,`y2`, or `dir`: `up` / `down` / `left` / `right` |
+| type, enter | `value` into the field that has the focus; the keyboard's action key |
+| back_press | BACK to the dialog or popup on top, else to the activity |
 | explore | optional `activity` (default: the screen the scenario is on, or the launcher activity), optional `max` (40): taps every clickable view once, the first 3 rows of a list with an OnItemClickListener, then gestures; records started activity / toast / dialog / finish / crash per tap (`smoke --explore` adds one per activity) |
 
 Jetpack Compose: `click`, `set_text`, `assert_text` and `assert_exists` also find Compose elements, through the semantics
@@ -66,6 +70,26 @@ The same file runs on the emulator: `apkrun android run app.apk --scenarios file
 Smoke mode generates: Application start; per Activity launch + view tree + rotate + full lifecycle; per Service start/stop;
 per Receiver deliver each declared action; per Provider create. Internal (non-exported) activities may legitimately need
 extras - read the failure before assuming a bug.
+
+### Live session (`apkrun live`, prototype)
+For trying an app by hand, step by step, without a new start per step:
+
+```bash
+python3 apkrun live start app.apk --api 30        # background process; returns when the first screen is up
+python3 apkrun live do screen "tap bread" "type !" "shot edited"
+python3 apkrun live do "tap @2"                   # element 2 of the last `screen` list
+python3 apkrun live stop                          # report + recorded.json (run it again: apkrun run app.apk recorded.json)
+```
+
+`apkrun live -h` lists the commands; any scenario step works too, as JSON. The app's state stays between calls. Each
+answer says what appeared and what went away, and shows toasts and a crash with its stack. A crash ends the session, as it
+ends the app's process; a wrong command does not.
+- The simulated display is a 720 x 1280 phone at xhdpi (`run` and `smoke` use Robolectric's default, 320 x 470 mdpi, and
+  lay out to 720 x 1280), so a screen can look different from the one in a smoke report.
+- The app's clock stands still between commands: `wait 3000` lets 3 s pass. Background threads do run.
+- `tap TEXT` runs the click handler of the element; `tap X,Y`, `tap @N`, `press` and `swipe` are touch events.
+- A session closes after 30 minutes without a command (`--idle-minutes`). Each one is a JVM of up to `--xmx` (2g).
+- The same limits as the rest of this backend: no WebView page, no ARM native code, no system UI, no other apps.
 
 ## How it works (so you can debug it)
 1. `apktool d -s` decodes the manifest to text; `dex2jar` (fallback: `enjarify`) converts `classes*.dex` to `app.jar`.

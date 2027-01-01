@@ -65,6 +65,14 @@ Gradle לא אפשרית שם, כי הרשת חוסמת את מאגרי Maven ו
 - **אמולטור:** `apkrun android run app.apk --explore 25` לוחץ עד 25 פעמים, מסך אחרי מסך, ורואה גם כפתורי Compose. מנסה גם לחיצה ארוכה, גרירה והחלקות (דרך שכבת הנגישות של אנדרואיד).
   `--tap "text:התחלת ההגדרה"` לוחץ על כפתור לפי הטקסט שלו. צילום מסך אחרי כל לחיצה נשמר ב-`screens/tap-NN.png`.
 
+### מצב חי (`apkrun live`, אב־טיפוס)
+האפליקציה נשארת פתוחה ב-Robolectric, ואפשר ללחוץ, להקליד ולצלם צעד אחרי צעד בלי להפעיל אותה מחדש בכל פעם. עובד בכל גרסאות האנדרואיד ש-Robolectric כאן תומך בהן (9 עד 16).
+```bash
+python3 apkrun live start app.apk --api 30
+python3 apkrun live do screen "tap שמור" "type חלב" shot
+python3 apkrun live stop      # דוח, וגם recorded.json: אותם צעדים כתרחיש להרצה חוזרת
+```
+
 ### סרטון של ההרצה (`--video`)
 - **אמולטור:** `apkrun android run app.apk --explore 25 --video` מקליט את המסך האמיתי של המכשיר (`screenrecord` של אנדרואיד),
   מהפתיחה ועד סוף ההרצה, לקובץ `video.mp4`. אמולטור בלי KVM איטי, ולכן הקלטה ארוכה מקבלת גם `video-fast.mp4`:

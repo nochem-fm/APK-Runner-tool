@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- what Android does when it installs and starts an app: permissions granted at install time, its SAX parser -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.install" android:versionCode="1" android:versionName="1.0">
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <uses-permission android:name="android.permission.CAMERA"/>
+  <permission android:name="com.example.install.OWN" android:protectionLevel="signature"/>
+  <uses-permission android:name="com.example.install.OWN"/>
+  <permission android:name="com.example.install.NOT_ASKED" android:protectionLevel="signature"/>
+  <permission android:name="com.example.install.ASK_ME" android:protectionLevel="dangerous"/>
+  <uses-permission android:name="com.example.install.ASK_ME"/>
+  <application android:label="@string/app_name">
+    <activity android:name=".MainActivity" android:exported="true">
+      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+    </activity>
+  </application>
+</manifest>
