@@ -1,0 +1,1 @@
+The last scheduled run of the corpus workflow (.github/workflows/corpus.yml on main) writes this branch: one commit that replaces the previous one. summary.md is the run's summary, latest.json its numbers.
